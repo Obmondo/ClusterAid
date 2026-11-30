@@ -2,6 +2,13 @@
 appConfig:
   kubeaidConfig:
     clusterName: {{ .ClusterConfig.Name }}
+{{- /*
+The project-role JWT is sealed into
+sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml (key "token").
+The name matches the chart default; it's set explicitly so overlays keep it.
+*/}}
+  argocd:
+    authTokenSecretName: argocd-project-role-kubeaid-agent
 
 {{- /*
 The security exporter follows the vulnerability-scanning answer rather than a

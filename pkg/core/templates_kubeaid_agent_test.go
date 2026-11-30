@@ -22,6 +22,8 @@ func TestKubeAidAgentValuesTemplate(t *testing.T) {
 appConfig:
   kubeaidConfig:
     clusterName: demo-cluster
+  argocd:
+    authTokenSecretName: argocd-project-role-kubeaid-agent
 kubeaid-security-exporter:
   enabled: %t
 `
