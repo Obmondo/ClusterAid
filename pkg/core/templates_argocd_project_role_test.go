@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
 // TestValuesArgoCDOwnsKubeAidAppProjectWhenObmondoMonitoring covers the
@@ -66,7 +67,7 @@ func TestArgoCDProjectRoleSecretTemplate(t *testing.T) {
 	})
 	assert.Contains(t, out, "name: argocd-project-role-kubeaid-agent")
 	assert.Contains(t, out, "namespace: obmondo")
-	assert.Contains(t, out, "token: "+fakeProjectRoleToken)
+	assert.Contains(t, out, `token: "`+fakeProjectRoleToken+`"`)
 }
 
 // TestArgoCDAppIgnoresAppProjectJWTTokens: create-token writes jwtTokens on
@@ -83,4 +84,14 @@ func TestArgoCDAppIgnoresAppProjectJWTTokens(t *testing.T) {
 	out := renderEmbeddedTemplate(t, tmplPath, tv)
 	assert.Contains(t, out, "name: kubeaid")
 	assert.Contains(t, out, `.spec.roles[]?.jwtTokens`)
+}
+
+func TestSealsProjectRoleToken(t *testing.T) {
+	// The main cluster's token always goes into kubeaid-config.
+	assert.True(t, sealsProjectRoleToken(constants.ClusterTypeMain, constants.CloudProviderHetzner))
+	// On Local, the management cluster is the cluster.
+	assert.True(t, sealsProjectRoleToken(constants.ClusterTypeManagement, constants.CloudProviderLocal))
+	// A cloud bootstrap's management cluster is temporary: its ArgoCD's token
+	// wouldn't work on the main cluster.
+	assert.False(t, sealsProjectRoleToken(constants.ClusterTypeManagement, constants.CloudProviderAWS))
 }
