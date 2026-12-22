@@ -28,7 +28,7 @@ func CreateLogger(isDebugModeEnabled bool, writers []io.Writer) {
 	if isDebugModeEnabled {
 		stdoutLevel = slog.LevelDebug
 	}
-	stdoutHandler := NewCustomTextHandler(writers[1], &slog.HandlerOptions{
+	stdoutHandler := NewCustomTextHandler(clearingRowOnTerminal(writers[1]), &slog.HandlerOptions{
 		Level: stdoutLevel,
 	})
 
