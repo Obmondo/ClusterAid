@@ -41,8 +41,9 @@ var GenerateCmd = &cobra.Command{
 hosts when applicable, Git / KubeAid fork URLs, etc.) and writes the
 resulting general.yaml and secrets.yaml under --configs-directory.
 
-cluster bootstrap consumes the files produced here; run config generate
-first, review the output, then bootstrap.`,
+cluster bootstrap consumes the files produced here. At the end, config
+generate offers to bootstrap straight away, which reuses its GitHub login;
+pick Later to review the files, run config check, then bootstrap.`,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()

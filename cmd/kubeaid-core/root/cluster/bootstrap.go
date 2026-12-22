@@ -74,6 +74,8 @@ var BootstrapCmd = &cobra.Command{
 
 // Bootstrap is 'cluster bootstrap' with its default flags, for config generate to go straight on to.
 func Bootstrap(ctx context.Context) error {
+	// Failure messages say which command to run again : this one, not config generate.
+	globals.CommandPath = BootstrapCmd.CommandPath()
 	if err := prepareBootstrap(ctx); err != nil {
 		return err
 	}

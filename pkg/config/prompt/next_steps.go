@@ -96,7 +96,8 @@ func promptBootstrapNow(written PromptResult) bool {
 	if written.GitHubApp {
 		description = "Now reuses your GitHub login, later asks for it again.\n" + description
 	}
-	now := true
+	// Bootstrap creates paid servers on every provider but Local, so Enter alone doesn't start it.
+	now := written.Local
 	err := ui.NewForm(
 		huh.NewGroup(
 			ui.NewConfirm().
