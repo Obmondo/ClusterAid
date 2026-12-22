@@ -11,6 +11,12 @@ Pick it for a cluster you keep, like a home server or a Raspberry Pi. Pick
 The CLI installs k0s itself, with [k0sctl](https://github.com/k0sproject/k0sctl)
 built in. You don't install `k0s` or `k0sctl`.
 
+Run clusteraid on the machine that becomes the cluster. For a machine you
+reach over the network, SSH into it first, with `ssh -A` so clusteraid can use
+your SSH agent there. To build a cluster on other machines from where you are,
+use [bare metal](../architecture/bare-metal-provisioning.md) or
+[BYOH](../architecture/byoh-provisioning.md) instead.
+
 ## Before you start
 
 - 64-bit Linux on amd64 or arm64. k0s is tested on Ubuntu, Debian, RHEL,
