@@ -61,8 +61,14 @@ jobs:
         with:
           command: get-version
 
+      # One list per section with no stray blank lines; a release after release candidates gets
+      # their changes under the same headings.
       - name: Generate Changelog
-        run: cog changelog --at ${{ github.ref_name }} -t full_hash > GITHUB_CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -o pipefail
+          cog changelog --at "$TAG" -t full_hash | .github/scripts/release-notes.awk > GITHUB_CHANGELOG.md
 
       - name: Upload github release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v0.1.15
