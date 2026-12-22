@@ -35,6 +35,8 @@ services:
         exec /usr/local/bin/docker-entrypoint.sh
     ports:
       - 3000:3000
+      # Gitea's own SSH server : clusteraid pushes and Argo CD clones over it.
+      - 2222:2222
     <<: *gitea-healthcheck
 
 networks:

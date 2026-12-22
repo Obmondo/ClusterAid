@@ -1,0 +1,79 @@
+name: E2E local
+
+# Installs local k0s and local K3D clusters on the runner with the clusteraid binary, against the
+# Gitea from e2e/compose: daily, on every release tag, and on pull requests touching the code they
+# cover. The runner is a throwaway VM with systemd and passwordless sudo, which k0s needs; the
+# tests break it on purpose, like hiding the kernel's modules.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  # Every release, like release.yaml.
+  push:
+    tags:
+      - "*"
+  pull_request:
+    paths:
+      - "pkg/core/**"
+      - "pkg/utils/kubernetes/**"
+      - "pkg/utils/kernel/**"
+      - "e2e/local/**"
+      - "e2e/compose/**"
+      - ".github/workflows/e2e-local.yaml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-local-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-local:
+    name: e2e-local (${{ matrix.distribution }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: k0s
+            test: TestLocalK0s
+          - distribution: k3d
+            test: TestLocalK3D
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build clusteraid
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/clusteraid" ./cmd/clusteraid
+          echo "E2E_CLUSTERAID=$RUNNER_TEMP/clusteraid" >> "$GITHUB_ENV"
+
+      - name: Start Gitea
+        working-directory: e2e/compose
+        run: docker compose up -d --wait --wait-timeout 300
+
+      - name: Pick the Git host and the KubeAid release
+        run: |
+          # The runner's own address : clusteraid and the cluster's pods reach Gitea on it.
+          echo "E2E_GIT_HOST=$(hostname -I | awk '{print $1}')" >> "$GITHUB_ENV"
+          version=$(git ls-remote --tags --refs https://github.com/Obmondo/kubeaid.git \
+            | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "KubeAid $version"
+          echo "E2E_KUBEAID_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Run the ${{ matrix.distribution }} tests
+        run: go test -tags e2e_local -run '^${{ matrix.test }}$' -count=1 -timeout 140m -v ./e2e/local/
+
+      - name: Show k0s and Gitea logs
+        if: failure()
+        run: |
+          sudo journalctl -u k0scontroller --no-pager -n 300 || true
+          docker compose -f e2e/compose/docker-compose.yaml logs --tail 200 || true
