@@ -28,6 +28,10 @@ services:
       - bash
       - -c
       - |
+        # Gitea makes RSA, ECDSA and ed25519 host keys when none of its configured ones exist:
+        # create the one ed25519 key it is configured with first, so it offers no other.
+        mkdir -p /var/lib/gitea/ssh
+        [ -f /var/lib/gitea/ssh/gitea.ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f /var/lib/gitea/ssh/gitea.ed25519
         gitea migrate
         gitea admin user create \
           --email e2e-admin@example.com --username e2e-admin --password password \
