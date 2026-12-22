@@ -39,6 +39,7 @@ type preflightParams struct {
 	StaleKernelCheck   string
 	StaleKernelProblem string
 	StaleKernelWarning string
+	NodeReadyFunc      string
 }
 
 // CheckHosts checks every host before anything is created on it (see templates/preflight.sh.tmpl),
@@ -76,6 +77,7 @@ func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnuse
 			StaleKernelCheck:   kernel.StaleCheck,
 			StaleKernelProblem: kernel.StaleProblem("${stale_kernel}"),
 			StaleKernelWarning: kernel.StaleWarning("${stale_kernel}"),
+			NodeReadyFunc:      kernel.NodeReadyFunc,
 		})
 		for _, p := range hostProblems {
 			reportedBy[p] = append(reportedBy[p], h.address)

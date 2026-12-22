@@ -48,24 +48,44 @@ func installedK0sBinary() string {
 	return ""
 }
 
-// staleLocalKernelFn is kernel.StaleLocal. Tests replace it.
-var staleLocalKernelFn = kernel.StaleLocal
+// Tests replace these.
+var (
+	staleLocalKernelFn    = kernel.StaleLocal
+	localNodeReadyFn      = localNodeReady
+	installedK0sVersionFn = installedK0sVersion
+)
 
-// checkLocalKernel stops a new install when the running kernel's modules are gone, since the node
-// would never get Ready. A node that runs already goes on with the modules it has loaded, so a rerun
-// only warns.
-func checkLocalKernel(ctx context.Context) error {
+// checkLocalKernel stops when the running kernel's modules are gone, unless k0s runs here already,
+// its node is Ready, and k0sVersion is the version installed. That node goes on with the modules it
+// has loaded, so a rerun only warns. A new install, or a node that isn't Ready, would never get
+// Ready. An upgrade restarts the network, which may need a module the node can't load, and on the
+// only node that takes the cluster down.
+func checkLocalKernel(ctx context.Context, k0sVersion string) error {
 	running, err := staleLocalKernelFn(ctx)
 	switch {
 	case err != nil:
 		return err
 	case running == "":
 		return nil
-	case k0sInstalledFn():
-		printWarning(ctx, "This machine "+kernel.StaleWarning(running), "")
-		return nil
+	case !k0sInstalledFn() || !localNodeReadyFn(ctx):
+		return errors.New("this machine " + kernel.StaleProblem(running))
+	case installedK0sVersionFn(ctx) != k0sVersion:
+		return errors.New("this machine " + kernel.StaleUpgradeProblem(running))
 	}
-	return errors.New("this machine " + kernel.StaleProblem(running))
+	printWarning(ctx, "This machine "+kernel.StaleWarning(running), "")
+	return nil
+}
+
+// localNodeReady reports whether the API of the k0s cluster on this machine answers, and its node
+// is Ready.
+func localNodeReady(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	clusterClient, err := kubernetes.CreateKubernetesClient(ctx, constants.OutputPathManagementClusterHostKubeconfig)
+	if err != nil {
+		return false
+	}
+	return kubernetes.AllNodesReady(ctx, clusterClient)
 }
 
 // applyLocalK0s installs k0s k0sVersion, the k0s release of cluster.k8sVersion, on this machine
@@ -74,7 +94,7 @@ func applyLocalK0s(ctx context.Context, k0sVersion string) error {
 	if err := checkK0sIsOurs(); err != nil {
 		return err
 	}
-	if err := checkLocalKernel(ctx); err != nil {
+	if err := checkLocalKernel(ctx, k0sVersion); err != nil {
 		return err
 	}
 	if pending := kernel.PendingUpdates(); len(pending) > 0 {

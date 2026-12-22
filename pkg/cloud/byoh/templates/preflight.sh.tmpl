@@ -22,10 +22,12 @@ arch=$(dpkg --print-architecture)
 [ "$(stat -fc %T /sys/fs/cgroup)" = "cgroup2fs" ] || problem "uses cgroup v1 : Kubernetes v1.35 and newer need cgroup v2"
 
 # A kernel update without a reboot leaves the CNI no modules to load (see pkg/utils/kernel). A
-# host that runs a node already keeps the modules it has loaded, so only a new one stops the run.
+# host whose node is Ready keeps the modules it has loaded, so it only warns. A new host, or one
+# whose node isn't Ready, would never get Ready.
+{{ .NodeReadyFunc }}
 stale_kernel=$({{ .StaleKernelCheck }})
 if [ -n "${stale_kernel}" ]; then
-  if [ -e /etc/kubernetes/kubelet.conf ]; then
+  if node_ready; then
     warning "{{ .StaleKernelWarning }}"
   else
     problem "{{ .StaleKernelProblem }}"

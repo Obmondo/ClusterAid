@@ -110,7 +110,7 @@ func SyncClusterUsingKubeOne(ctx context.Context, args SyncKubeOneClusterArgs) {
 	bar.Describe("Reconciling cluster with KubeOne")
 
 	assertControlPlaneHostsNotHalfInitialized(ctx)
-	assertBareMetalHostsHealthy(ctx)
+	assertBareMetalHostsHealthy(ctx, false)
 	bar.Substep("Bare Metal host preflights passed")
 
 	// Kubelet flags need KubeOne's per-node upgrade procedure - detect drift, then ask.

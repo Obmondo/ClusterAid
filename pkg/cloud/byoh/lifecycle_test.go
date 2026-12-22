@@ -320,7 +320,7 @@ func TestCheckHosts(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(err.Error(), "already answers"))
 	})
 
-	// A host that runs a node already only warns, so cluster sync goes on.
+	// A host whose node is Ready only warns, so cluster sync goes on.
 	t.Run("a warning doesn't stop the run", func(t *testing.T) {
 		sessions := map[string]*fakeSession{
 			"10.97.0.11": {hostName: "cp1", preflight: "WARNING: runs kernel 6.8.0-50, but its modules are gone\n"},
@@ -331,6 +331,12 @@ func TestCheckHosts(t *testing.T) {
 		assert.Equal(t, []string{"10.97.0.11 runs kernel 6.8.0-50, but its modules are gone"}, warnings)
 
 		script := sessions["10.97.0.11"].scripts[0]
+		if bash, err := exec.LookPath("bash"); err == nil {
+			out, err := exec.Command(bash, "-n", "-c", script).CombinedOutput() //nolint:gosec // bash -n only parses the rendered preflight
+			require.NoError(t, err, "the rendered preflight is valid bash: %s", out)
+		}
+		assert.Contains(t, script, "node_ready() {")
+		assert.Contains(t, script, "if node_ready; then")
 		assert.Contains(t, script, `warning "runs kernel ${stale_kernel}, but its modules are gone`)
 		assert.Contains(t, script, `problem "runs kernel ${stale_kernel}, but its modules are gone`)
 	})
