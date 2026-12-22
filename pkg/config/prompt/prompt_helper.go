@@ -36,7 +36,7 @@ func printSummary(cfg *PromptedConfig, state *promptState) {
 		lines = append(lines, obmondoRow(cfg))
 	}
 
-	if network := networkRows(cfg); len(network) > 0 {
+	if network := append(networkRows(cfg), lockdownRows(cfg)...); len(network) > 0 {
 		lines = append(lines, "", summarySection("Network"))
 		lines = append(lines, network...)
 	}
@@ -70,19 +70,12 @@ func stepSummary(cfg *PromptedConfig, step string) []string {
 	}
 	switch step {
 	case stepBasics:
-		if providerStepTitle(cfg.CloudProvider) == "" {
-			return append(clusterRows(cfg), providerRows(cfg)...)
-		}
 		return clusterRows(cfg)
 	case stepVPN, stepNetBird:
 		return networkRows(cfg)
 	case stepSecurity:
 		// Lockdown is asked in this step, though the review box lists it with the mesh.
-		rows := securityRows(cfg)
-		if cfg.ClusterType == constants.ClusterTypeWorkload && cfg.LockdownSet() {
-			rows = append([]string{summaryRow("Lockdown", lockdownSummary(cfg))}, rows...)
-		}
-		return rows
+		return append(lockdownRows(cfg), securityRows(cfg)...)
 	case stepGit:
 		return gitRows(cfg)
 	case stepObmondo:
@@ -216,11 +209,16 @@ func workloadNetBirdSummaryLines(cfg *PromptedConfig) []string {
 		fmt.Sprintf("  Mesh domain:   %s", cfg.NetBirdDNSZone),
 		fmt.Sprintf("  NetBird key:   %s", netbirdKey),
 	}
-	if cfg.LockdownSet() {
-		lines = append(lines, fmt.Sprintf("  Lockdown:      %s", lockdownSummary(cfg)))
-	}
-
 	return lines
+}
+
+// lockdownRows is the Lockdown answer, for a workload cluster in the mesh : without the mesh it isn't
+// asked, and a value left from an earlier pass doesn't apply.
+func lockdownRows(cfg *PromptedConfig) []string {
+	if cfg.ClusterType != constants.ClusterTypeWorkload || !cfg.NetBirdBlockEnabled() || !cfg.LockdownSet() {
+		return nil
+	}
+	return []string{summaryRow("Lockdown", lockdownSummary(cfg))}
 }
 
 func lockdownSummary(cfg *PromptedConfig) string {

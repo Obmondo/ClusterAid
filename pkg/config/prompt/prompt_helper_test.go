@@ -375,4 +375,18 @@ func TestStepSummary(t *testing.T) {
 	assert.Equal(t, []string{"    NetBird mesh:  no"}, stepSummary(cfg, stepNetBird))
 	assert.Equal(t, []string{"    Risk scans:    no", "    Tetragon:      yes"}, stepSummary(cfg, stepSecurity))
 	assert.Contains(t, strings.Join(stepSummary(cfg, stepGit), "\n"), "Config repo:   git@github.com:acme/kubeaid-config.git")
+
+	// In the mesh with lockdown on: the Security step shows it, the NetBird step doesn't.
+	cfg.NetBirdDNS, cfg.NetBirdDNSZone, cfg.Lockdown = "netbird.example.org", "mesh.example.org", &yes
+	assert.NotContains(t, strings.Join(stepSummary(cfg, stepNetBird), "\n"), "Lockdown")
+	assert.Equal(t, "    Lockdown:      yes — Host Firewall (CCNP) after bootstrap", stepSummary(cfg, stepSecurity)[0])
+
+	// A later pass left the mesh: the lockdown answer from before no longer applies.
+	cfg.NetBirdDNS, cfg.NetBirdDNSZone = "", ""
+	assert.NotContains(t, strings.Join(stepSummary(cfg, stepSecurity), "\n"), "Lockdown")
+	assert.Empty(t, lockdownRows(cfg))
+
+	// Not a workload cluster: no lockdown.
+	cfg.NetBirdDNSZone, cfg.ClusterType = "mesh.example.org", constants.ClusterTypeVPN
+	assert.Empty(t, lockdownRows(cfg))
 }

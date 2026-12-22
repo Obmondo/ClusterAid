@@ -402,7 +402,6 @@ func (s *promptSession) runPromptLoop() error {
 		// last-entered values so the form reopens pre-filled.
 		*s.state = promptState{}
 		s.askClusterName = true
-		s.lastStep = ""
 	}
 }
 
@@ -420,6 +419,8 @@ func (s *promptSession) runPromptSteps() error {
 			return err
 		}
 	}
+	// The basics' answers first, then what the version picked means for Local.
+	s.endStep()
 	s.adjustLocalK8sVersion()
 	if err := s.collectClusterAuthIfNeeded(); err != nil {
 		return err
