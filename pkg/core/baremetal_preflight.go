@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8c.io/kubeone/pkg/executor"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/kernel"
 )
 
 // kubeAPIServerLocalPort is kubeadm's local bind port for the kube-apiserver. The cluster
@@ -61,11 +63,13 @@ Clean the host and rerun :
 	}
 }
 
-// assertBareMetalHostsPackageStateHealthy SSHes into every Bare Metal host and fails fast
-// when the package manager state is broken ('apt-get check' fails) - an interrupted install
-// leaves unmet dependencies, and KubeOne's very first 'apt-get install' would die with
-// 'E: Unmet dependencies' minutes in. Non-Debian hosts (no apt-get) are skipped.
-func assertBareMetalHostsPackageStateHealthy(ctx context.Context) {
+// assertBareMetalHostsHealthy SSHes into every Bare Metal host and fails fast when :
+//   - the running kernel's modules are gone (see kernel.StaleCheck), so the nodes would never
+//     get Ready.
+//   - the package manager state is broken ('apt-get check' fails) - an interrupted install
+//     leaves unmet dependencies, and KubeOne's very first 'apt-get install' would die with
+//     'E: Unmet dependencies' minutes in. Non-Debian hosts (no apt-get) are skipped.
+func assertBareMetalHostsHealthy(ctx context.Context) {
 	bareMetalConfig := config.ParsedGeneralConfig.Cloud.BareMetal
 	connector := kubeonessh.NewConnector(ctx)
 
@@ -81,9 +85,12 @@ func assertBareMetalHostsPackageStateHealthy(ctx context.Context) {
 		_, stderr, _, err := connection.Exec(
 			"! command -v apt-get >/dev/null 2>&1 || sudo apt-get check -qq",
 		)
+		staleKernel, _, _, _ := connection.Exec(kernel.StaleCheck)
 		connection.Close()
 
 		hostAddress := bareMetalHostAddress(host)
+		staleKernel = strings.TrimSpace(staleKernel)
+		assert.Assert(ctx, staleKernel == "", "Host "+hostAddress+" "+kernel.StaleProblem(staleKernel))
 		assert.Assert(ctx, err == nil, fmt.Sprintf(
 			`Package manager state on host %s is broken ('apt-get check' failed) - an interrupted install left unmet dependencies, and KubeOne's package installation would die on it.
 

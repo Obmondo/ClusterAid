@@ -107,7 +107,7 @@ func UpgradeClusterUsingKubeOne(ctx context.Context, args UpgradeKubeOneClusterA
 	// (3) Run 'kubeone apply' against the updated manifest.
 
 	assertControlPlaneHostsNotHalfInitialized(ctx)
-	assertBareMetalHostsPackageStateHealthy(ctx)
+	assertBareMetalHostsHealthy(ctx)
 	bar.Substep("Bare Metal host preflights passed")
 
 	// On a single-node cluster, pod-selecting PodDisruptionBudgets deadlock KubeOne's drain

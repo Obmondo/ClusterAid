@@ -13,6 +13,7 @@ import (
 	"text/template"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/utils/kernel"
 )
 
 //go:embed templates/preflight.sh.tmpl
@@ -34,6 +35,9 @@ type preflightParams struct {
 
 	AgentService         string
 	NodeWithoutAgentHint string
+
+	StaleKernelCheck   string
+	StaleKernelProblem string
 }
 
 // CheckHosts checks every host before anything is created on it (see templates/preflight.sh.tmpl),
@@ -66,6 +70,9 @@ func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnuse
 
 			AgentService:         agentServiceName,
 			NodeWithoutAgentHint: nodeWithoutAgentHint,
+
+			StaleKernelCheck:   kernel.StaleCheck,
+			StaleKernelProblem: kernel.StaleProblem("${stale_kernel}"),
 		})
 		for _, p := range hostProblems {
 			reportedBy[p] = append(reportedBy[p], h.address)
