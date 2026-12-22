@@ -198,14 +198,87 @@ func TestCheckK0sIsOurs(t *testing.T) {
 	config.ParsedGeneralConfig.Cluster.Name = "home"
 	constants.OutputPathLocalK0sctlConfig = filepath.Join(t.TempDir(), "k0sctl.yaml")
 
+	origIsInstalled := isInstalledK0sClusterFn
+	t.Cleanup(func() { isInstalledK0sClusterFn = origIsInstalled })
+	var same, known bool
+	isInstalledK0sClusterFn = func(context.Context) (bool, bool, error) { return same, known, nil }
+	ctx := context.Background()
+
 	k0sIsInstalled(t, false)
-	require.NoError(t, checkK0sIsOurs(), "no k0s yet")
+	require.NoError(t, checkK0sIsOurs(ctx), "no k0s yet")
 
 	k0sIsInstalled(t, true)
-	require.ErrorContains(t, checkK0sIsOurs(), "k0s on this machine wasn't installed by this config")
+	require.ErrorContains(t, checkK0sIsOurs(ctx), "k0s on this machine wasn't installed by this config")
 
 	writeFile(t, constants.OutputPathLocalK0sctlConfig, testK0sctlConfig)
-	require.NoError(t, checkK0sIsOurs(), "this config installed it")
+	require.NoError(t, checkK0sIsOurs(ctx), "installed before its CA was kept")
+
+	same, known = true, true
+	require.NoError(t, checkK0sIsOurs(ctx), "this config installed it")
+
+	// This config's cluster was reset, and another config installed k0s: its k0sctl config is left.
+	same = false
+	require.ErrorContains(t, checkK0sIsOurs(ctx), "isn't the cluster this config installed")
+}
+
+// 'k0s reset' leaves the binary : k0s counts as installed only with its service.
+func TestK0sServiceInstalled(t *testing.T) {
+	// Mutates package vars — sequential only.
+	orig := k0sServicePaths
+	t.Cleanup(func() { k0sServicePaths = orig })
+	dir := t.TempDir()
+	openRC := filepath.Join(dir, "init.d-k0scontroller")
+	k0sServicePaths = []string{filepath.Join(dir, "k0scontroller.service"), openRC}
+
+	assert.False(t, k0sServiceInstalled())
+	writeFile(t, openRC, "#!/sbin/openrc-run\n")
+	assert.True(t, k0sServiceInstalled())
+}
+
+// The one minor version at a time check uses the binary's version when the cluster doesn't
+// answer, and nothing before k0s is installed, also when a K3D cluster answers.
+func TestRunningK0sVersion(t *testing.T) {
+	// Mutates package seams — sequential only.
+	origLive, origInstalled := liveLocalK0sVersionFn, installedK0sVersionFn
+	t.Cleanup(func() { liveLocalK0sVersionFn, installedK0sVersionFn = origLive, origInstalled })
+	live := ""
+	liveLocalK0sVersionFn = func(context.Context) (string, bool) { return live, live != "" }
+	installedK0sVersionFn = func(context.Context) string { return "v1.34.3+k0s.0" }
+	ctx := context.Background()
+
+	k0sIsInstalled(t, false)
+	live = "v1.37.1+k3s1"
+	current, _ := runningK0sVersion(ctx)
+	assert.Empty(t, current, "not installed")
+
+	k0sIsInstalled(t, true)
+	live = "v1.34.3+k0s"
+	current, isLive := runningK0sVersion(ctx)
+	assert.Equal(t, "v1.34.3+k0s", current)
+	assert.True(t, isLive)
+
+	live = ""
+	current, isLive = runningK0sVersion(ctx)
+	assert.Equal(t, "v1.34.3+k0s.0", current, "the cluster doesn't answer")
+	assert.False(t, isLive)
+	require.ErrorContains(t, validateK8sVersionHop(current, "v1.36.3+k0s.0"), "skip")
+}
+
+// After a switch from K3D, the kubeconfig is K3D's until k0sctl writes k0s's : it isn't used.
+func TestLocalK0sClientRefusesAnotherCluster(t *testing.T) {
+	// Mutates constants — sequential only.
+	orig := constants.OutputPathManagementClusterHostKubeconfig
+	t.Cleanup(func() { constants.OutputPathManagementClusterHostKubeconfig = orig })
+	constants.OutputPathManagementClusterHostKubeconfig = filepath.Join(t.TempDir(), "host.yaml")
+	writeFile(t, constants.OutputPathManagementClusterHostKubeconfig, `apiVersion: v1
+kind: Config
+clusters:
+  - name: k3d-management
+    cluster:
+      server: https://127.0.0.1:41027
+`)
+	_, err := localK0sClient(context.Background())
+	require.ErrorContains(t, err, "not k0s on this machine")
 }
 
 // testK0sctlConfig is the k0sctl config a bootstrap of this config wrote.

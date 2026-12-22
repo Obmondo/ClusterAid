@@ -199,9 +199,9 @@ clusteraid cluster delete main --configs-directory "$DEMO_DIR"
 ```
 
 `clusteraid` asks before it removes k0s from this machine, with the cluster's
-data under `/var/lib/k0s`, then asks again before it deletes the kubeconfigs
-and `k0sctl.yaml`. Add `--yes` to delete without asking. `cluster delete
-management`, as for K3D, does the same.
+data under `/var/lib/k0s`, then asks again before it deletes the kubeconfigs,
+`k0sctl.yaml` and the cluster's CA, `k0s-ca.crt`. Add `--yes` to delete without
+asking. `cluster delete management`, as for K3D, does the same.
 
 These stay, and the closing panel lists them: volumes under
 `/var/openebs/local`, the inotify limits in
@@ -220,6 +220,7 @@ The config repository, the deploy keys and `$DEMO_DIR` stay, as for K3D: see
 | `sudo needs your password, but there's no terminal to ask on` | Run the CLI in a terminal, or let your user run sudo without a password |
 | `port 6443 is taken, probably by another Kubernetes` | Another Kubernetes (k3s, microk8s, kind) runs on this machine. `sudo ss -ltnp sport = :6443` shows which. Stop it, or use [K3D](local-k3d.md) |
 | `k0s on this machine wasn't installed by this config` | It's another clusteraid config's cluster, or one installed by hand. Delete it with `clusteraid cluster delete main` and that config's `--configs-directory`, or `sudo k0s reset` |
+| `k0s on this machine isn't the cluster this config installed` | This config's cluster was reset, and another clusteraid config, or a hand install, put k0s here since: its CA isn't the one this config kept in `k0s-ca.crt`. Delete that cluster as above, or use the config that installed it |
 | `no node registered within 10m` | k0s's kubelet didn't start. `sudo journalctl -u k0scontroller` says why. `too many open files` there means the inotify limits are too low: `sudo sysctl -w fs.inotify.max_user_instances=8192` |
 | `its modules are gone from /lib/modules` | A kernel update replaced them and the machine wasn't rebooted. Reboot, then run it again. Once the node is Ready, a rerun at the same version only warns |
 | `A kernel update is waiting for a reboot` | Only a warning: k0s installs, but reboot first if you can |

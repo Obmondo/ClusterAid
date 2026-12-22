@@ -107,7 +107,7 @@ func CreateDevEnv(ctx context.Context, args *CreateDevEnvArgs) {
 	// k0s on this machine instead, its kubeconfig on the same path.
 	if config.LocalK0sEnabled() {
 		warnAboutK3DCluster(ctx, resolveManagementClusterName(args.ManagementClusterName))
-		k0sVersion, err := k0s.Release(ctx)
+		k0sVersion, err := k0s.Release(ctx, installedK0sVersionFn(ctx))
 		assert.AssertErrNil(ctx, err, "No k0s release for cluster.k8sVersion")
 		err = applyLocalK0sFn(ctx, k0sVersion)
 		assert.AssertErrNil(ctx, err, "Failed installing k0s on this machine")
