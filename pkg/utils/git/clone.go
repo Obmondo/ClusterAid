@@ -69,12 +69,7 @@ func CloneRepo(ctx context.Context, url string, authMethod transport.AuthMethod,
 	}
 
 	// When the repo is already cloned.
-	if _, err := os.ReadDir(path); err == nil {
-		repo, err := goGit.PlainOpen(path)
-		if err != nil && errors.Is(err, goGit.ErrRepositoryNotExists) {
-			assert.AssertErrNil(ctx, err, "Failed opening existing git repo")
-		}
-
+	if repo := openClone(ctx, path); repo != nil {
 		workTree, err := repo.Worktree()
 		assert.AssertErrNil(ctx, err, "Failed getting repo worktree")
 
@@ -166,6 +161,24 @@ func CloneRepo(ctx context.Context, url string, authMethod transport.AuthMethod,
 	}
 
 	return repo
+}
+
+// openClone opens the clone at path, or returns nil when there's none to reuse. A clone without a
+// HEAD is deleted: an earlier run stopped while cloning, or before its first commit to an empty
+// repo, and cloning again starts it over.
+func openClone(ctx context.Context, path string) *goGit.Repository {
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	repo, err := goGit.PlainOpen(path)
+	if err == nil {
+		if _, err = repo.Head(); err == nil {
+			return repo
+		}
+	}
+	slog.WarnContext(ctx, "Cloning again: an earlier run left this clone unfinished", logger.Error(err))
+	assert.AssertErrNil(ctx, os.RemoveAll(path), "Failed removing the unfinished clone")
+	return nil
 }
 
 // clonePinnedRef shallow-clones url at pinnedRef into path and returns

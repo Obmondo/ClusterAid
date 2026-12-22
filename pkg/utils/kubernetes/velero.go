@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	veleroV1 "github.com/vmware-tanzu/velero/pkg/apis/velero/v1"
+	k8sAPIErrors "k8s.io/apimachinery/pkg/api/errors"
 	metaV1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,7 +35,13 @@ func CreateBackup(ctx context.Context, name string, clusterClient client.Client)
 		Spec: veleroV1.BackupSpec{},
 	}
 
-	if err := clusterClient.Create(ctx, &backup, &client.CreateOptions{}); err != nil {
+	err := clusterClient.Create(ctx, &backup, &client.CreateOptions{})
+	// An earlier run, stopped after this step, took it already.
+	if k8sAPIErrors.IsAlreadyExists(err) {
+		slog.InfoContext(ctx, "Velero Backup exists already")
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("failed creating velero backup: %w", err)
 	}
 

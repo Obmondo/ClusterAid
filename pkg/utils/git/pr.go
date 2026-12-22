@@ -88,9 +88,7 @@ func AddCommitAndPushChanges(ctx context.Context,
 			RemoteName: "origin",
 			Auth:       authMethod,
 			CABundle:   config.ParsedGeneralConfig.Git.CABundle,
-			RefSpecs: []goGitConfig.RefSpec{
-				goGitConfig.RefSpec("refs/heads/" + branch + ":refs/heads/" + branch),
-			},
+			RefSpecs:   []goGitConfig.RefSpec{pushRefSpec(branch, defaultBranchName)},
 		})
 	})
 	releasePushTouch()
@@ -109,6 +107,16 @@ func AddCommitAndPushChanges(ctx context.Context,
 	}
 
 	return commitObject.Hash
+}
+
+// pushRefSpec replaces a pull request branch an earlier run pushed (see PRBranch). Never the
+// default branch: that's only ever added to.
+func pushRefSpec(branch, defaultBranchName string) goGitConfig.RefSpec {
+	refSpec := "refs/heads/" + branch + ":refs/heads/" + branch
+	if branch != defaultBranchName {
+		refSpec = "+" + refSpec
+	}
+	return goGitConfig.RefSpec(refSpec)
 }
 
 // commitWithGPGRetry wraps workTree.Commit so a transient GPG signing

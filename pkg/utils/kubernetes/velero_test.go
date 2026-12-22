@@ -41,6 +41,7 @@ func TestCreateBackup(t *testing.T) {
 		name            string
 		backupName      string
 		interceptCreate func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error
+		exists          bool
 		wantErr         bool
 		wantErrSubstr   string
 	}{
@@ -51,6 +52,12 @@ func TestCreateBackup(t *testing.T) {
 		{
 			name:       "creates a Velero Backup with another name",
 			backupName: "pre-upgrade-backup",
+		},
+		{
+			// An earlier run, stopped after this step, created it already.
+			name:       "Backup that exists already is fine",
+			backupName: "init",
+			exists:     true,
 		},
 		{
 			name:       "Create failure returns error",
@@ -69,6 +76,11 @@ func TestCreateBackup(t *testing.T) {
 
 			builder := crFake.NewClientBuilder().
 				WithScheme(scheme)
+			if tc.exists {
+				builder = builder.WithObjects(&veleroV1.Backup{ObjectMeta: metaV1.ObjectMeta{
+					Name: tc.backupName, Namespace: constants.NamespaceVelero,
+				}})
+			}
 
 			if tc.interceptCreate != nil {
 				builder = builder.WithInterceptorFuncs(interceptor.Funcs{

@@ -15,7 +15,6 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
-	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 )
 
@@ -92,8 +91,15 @@ func checkoutDefaultBranch(ctx context.Context,
 }
 
 // Discards all the changes in the current branch and checks out to the default branch first. Then,
-// checks out to a new branhc with the given name.
-// If a branch with that name already exists, then panics.
+// PRBranch is the branch a command's pull request comes from, the same every run: a rerun after a
+// stopped run updates that run's pull request rather than opening a second one. purpose keeps the
+// commands of one cluster apart, so an upgrade can't overwrite an open bootstrap pull request.
+func PRBranch(clusterName, purpose string) string {
+	return "kubeaid-" + clusterName + "-" + purpose
+}
+
+// CreateAndCheckoutToBranch checks out a new branch with the given name, from the default branch.
+// One an earlier run left is started over: the push replaces it on the remote too.
 func CreateAndCheckoutToBranch(ctx context.Context,
 	repo *goGit.Repository,
 	branch string,
@@ -108,15 +114,14 @@ func CreateAndCheckoutToBranch(ctx context.Context,
 	// already fetched). All changes in the current branch get discarded.
 	checkoutDefaultBranch(ctx, repo, workTree, authMethod)
 
-	// Error out if the branch already exists.
-	branchRef, err := repo.Reference(plumbing.ReferenceName("refs/heads/"+branch), true)
-	if err == nil && branchRef != nil {
-		slog.ErrorContext(ctx, "Branch already exists")
-		failure.Exit()
+	branchRef := plumbing.NewBranchReferenceName(branch)
+	if _, err := repo.Reference(branchRef, false); err == nil {
+		slog.InfoContext(ctx, "Starting over the branch an earlier run left")
+		assert.AssertErrNil(ctx, repo.Storer.RemoveReference(branchRef), "Failed removing the earlier run's branch")
 	}
 
-	err = workTree.Checkout(&goGit.CheckoutOptions{
-		Branch: plumbing.ReferenceName("refs/heads/" + branch),
+	err := workTree.Checkout(&goGit.CheckoutOptions{
+		Branch: branchRef,
 		Keep:   false,
 		Create: true,
 	})

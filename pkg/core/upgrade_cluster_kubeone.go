@@ -402,11 +402,7 @@ func pushKubeOneManifestChanges(ctx context.Context,
 
 	targetBranchName := defaultBranchName
 	if !skipPRWorkflow {
-		newBranchName := fmt.Sprintf(
-			"kubeaid-%s-%d",
-			config.ParsedGeneralConfig.Cluster.Name,
-			time.Now().Unix(),
-		)
+		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Cluster.Name, "upgrade")
 		git.CreateAndCheckoutToBranch(ctx, repo, newBranchName, workTree, gitAuthMethod)
 
 		targetBranchName = newBranchName
