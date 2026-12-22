@@ -383,6 +383,7 @@ func (s *promptSession) runPromptLoop() error {
 		if err := s.runPromptSteps(); err != nil {
 			return err
 		}
+		s.endStep()
 		printSummary(s.cfg, s.state)
 
 		confirmed, err := runConfirm()
@@ -393,6 +394,7 @@ func (s *promptSession) runPromptLoop() error {
 			if err := s.collectObmondoSupportIfNeeded(); err != nil {
 				return err
 			}
+			s.endStep()
 			return nil
 		}
 
@@ -1523,7 +1525,18 @@ func (s *promptSession) beginStep(step string) {
 	if step == s.lastStep {
 		return
 	}
+	s.endStep()
 	s.lastStep = step
 	fmt.Println()
 	fmt.Println(stepHeader(s.cfg, step))
+}
+
+// endStep shows what the step that's open came to, under its header: its forms cleared themselves
+// when answered.
+func (s *promptSession) endStep() {
+	width := ui.BoxContentWidth()
+	for _, row := range stepSummary(s.cfg, s.lastStep) {
+		fmt.Println(fitSummaryLine(strings.TrimPrefix(row, "  "), width))
+	}
+	s.lastStep = ""
 }

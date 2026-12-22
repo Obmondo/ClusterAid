@@ -13,12 +13,15 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
 // Summary rows get their label dimmed; a sentence with a colon in it isn't a row.
@@ -352,4 +355,24 @@ func TestValidateObmondoKeyPath(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// Each step shows what it took, in the review box's words; the version step prints its own line.
+func TestStepSummary(t *testing.T) {
+	yes, no := true, false
+	cfg := &PromptedConfig{
+		ClusterName: "test", ClusterType: constants.ClusterTypeWorkload,
+		CloudProvider: constants.CloudProviderLocal, LocalDistribution: constants.LocalDistributionK0s,
+		VulnerabilityScanning: &no, RuntimeDetection: &yes,
+		KubeaidConfigForkURL: "git@github.com:acme/kubeaid-config.git",
+	}
+
+	assert.Nil(t, stepSummary(cfg, stepK8sVersion))
+	basics := strings.Join(stepSummary(cfg, stepBasics), "\n")
+	assert.Contains(t, basics, "Name:          test")
+	assert.Contains(t, basics, "Provider:      local-k0s")
+	assert.NotEmpty(t, stepSummary(cfg, providerStepTitle(cfg.CloudProvider)), "the provider's own step")
+	assert.Equal(t, []string{"    NetBird mesh:  no"}, stepSummary(cfg, stepNetBird))
+	assert.Equal(t, []string{"    Risk scans:    no", "    Tetragon:      yes"}, stepSummary(cfg, stepSecurity))
+	assert.Contains(t, strings.Join(stepSummary(cfg, stepGit), "\n"), "Config repo:   git@github.com:acme/kubeaid-config.git")
 }
