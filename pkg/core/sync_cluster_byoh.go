@@ -274,7 +274,7 @@ func pushBYOHCapiClusterValues(ctx context.Context, skipPRWorkflow bool) {
 	defaultBranchName := git.GetDefaultBranchName(ctx, gitAuthMethod, repo)
 	targetBranchName := defaultBranchName
 	if !skipPRWorkflow {
-		targetBranchName = git.PRBranch(config.ParsedGeneralConfig.Cluster.Name, "sync")
+		targetBranchName = git.PRBranch(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory, "sync")
 		git.CreateAndCheckoutToBranch(ctx, repo, targetBranchName, workTree, gitAuthMethod)
 	}
 

@@ -90,12 +90,13 @@ func checkoutDefaultBranch(ctx context.Context,
 	slog.InfoContext(ctx, "Checked out to the default branch")
 }
 
-// Discards all the changes in the current branch and checks out to the default branch first. Then,
 // PRBranch is the branch a command's pull request comes from, the same every run: a rerun after a
-// stopped run updates that run's pull request rather than opening a second one. purpose keeps the
-// commands of one cluster apart, so an upgrade can't overwrite an open bootstrap pull request.
-func PRBranch(clusterName, purpose string) string {
-	return "kubeaid-" + clusterName + "-" + purpose
+// stopped run updates that run's pull request rather than opening a second one. directory is the
+// cluster's folder in the config repo (forks.kubeaidConfig.directory), unique in that repo where the
+// cluster name may not be. purpose keeps the commands of one cluster apart, so an upgrade can't
+// overwrite an open bootstrap pull request.
+func PRBranch(directory, purpose string) string {
+	return "kubeaid-" + directory + "-" + purpose
 }
 
 // CreateAndCheckoutToBranch checks out a new branch with the given name, from the default branch.

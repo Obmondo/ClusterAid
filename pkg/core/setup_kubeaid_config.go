@@ -96,7 +96,7 @@ func SetupKubeAidConfig(ctx context.Context, args SetupKubeAidConfigArgs) {
 	targetBranchName := defaultBranchName
 	if !args.SkipPRWorkflow {
 		// Create and checkout to a new branch.
-		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Cluster.Name, "setup")
+		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory, "setup")
 		git.CreateAndCheckoutToBranch(ctx, repo, newBranchName, workTree, args.GitAuthMethod)
 
 		targetBranchName = newBranchName

@@ -163,18 +163,22 @@ func CloneRepo(ctx context.Context, url string, authMethod transport.AuthMethod,
 	return repo
 }
 
-// openClone opens the clone at path, or returns nil when there's none to reuse. A clone without a
-// HEAD is deleted: an earlier run stopped while cloning, or before its first commit to an empty
-// repo, and cloning again starts it over.
+// openClone opens the clone at path, or returns nil when there's none to reuse. A clone with no
+// repository or no HEAD is deleted: an earlier run stopped while cloning, or before its first commit
+// to an empty repo, and cloning again starts it over. Any other error stops the run as it is.
 func openClone(ctx context.Context, path string) *goGit.Repository {
 	if _, err := os.Stat(path); err != nil {
 		return nil
 	}
 	repo, err := goGit.PlainOpen(path)
 	if err == nil {
-		if _, err = repo.Head(); err == nil {
+		_, err = repo.Head()
+		if err == nil {
 			return repo
 		}
+	}
+	if !errors.Is(err, goGit.ErrRepositoryNotExists) && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		assert.AssertErrNil(ctx, err, "Failed opening the existing clone", slog.String("path", path))
 	}
 	slog.WarnContext(ctx, "Cloning again: an earlier run left this clone unfinished", logger.Error(err))
 	assert.AssertErrNil(ctx, os.RemoveAll(path), "Failed removing the unfinished clone")

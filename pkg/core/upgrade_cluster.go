@@ -130,7 +130,7 @@ func updateCapiClusterValuesFile(ctx context.Context, args *UpgradeClusterArgs) 
 	targetBranchName := defaultBranchName
 	if !args.SkipPRWorkflow {
 		// Create and checkout to a new branch.
-		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Cluster.Name, "upgrade")
+		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory, "upgrade")
 		git.CreateAndCheckoutToBranch(ctx, repo, newBranchName, workTree, gitAuthMethod)
 
 		targetBranchName = newBranchName

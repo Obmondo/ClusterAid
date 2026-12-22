@@ -38,6 +38,8 @@ func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 
 	branch := PRBranch("test", "setup")
 	assert.Equal(t, "kubeaid-test-setup", branch)
+	assert.NotEqual(t, PRBranch("prod-eu", "setup"), PRBranch("prod-us", "setup"),
+		"two clusters named prod in different folders don't share a branch")
 	push := func(values string) plumbing.Hash {
 		CreateAndCheckoutToBranch(ctx, repo, branch, workTree, nil)
 		path := filepath.Join(clone, "k8s", "test", "values.yaml")
