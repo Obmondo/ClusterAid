@@ -64,6 +64,8 @@ type HelmActionFactory interface {
 	NewUpgrade(namespace string) HelmUpgradeRunner
 	// NewList returns a runner that lists releases matching the given filter.
 	NewList(filter string) HelmListRunner
+	// MarkFailed marks a release revision failed, so Helm can upgrade it.
+	MarkFailed(rel *release.Release) error
 	// LoadChart loads a Helm chart from the given filesystem path.
 	LoadChart(path string) (*chart.Chart, error)
 }
@@ -106,24 +108,24 @@ func (f *realHelmFactory) LoadChart(path string) (*chart.Chart, error) {
 	return loader.Load(path)
 }
 
-// Installs the Helm chart (if not already deployed), present at the given local path.
-// We clone the KubeAid repository locally and then use absolute path to one of it's Helm chart
-// (like argo-cd / sealed-secrets), to install that corresponding Helm chart.
-func HelmInstall(ctx context.Context, args *HelmInstallArgs) error {
-	settings := cli.New()
-
-	actionConfig := &action.Configuration{}
-	err := actionConfig.Init(
-		settings.RESTClientGetter(),
-		settings.Namespace(),
-		os.Getenv("HELM_DRIVER"),
-		logHelmSDK,
-	)
+func (f *realHelmFactory) MarkFailed(rel *release.Release) error {
+	stored, err := f.cfg.Releases.Get(rel.Name, rel.Version)
 	if err != nil {
-		return fmt.Errorf("failed initializing helm action config: %w", err)
+		return err
 	}
+	stored.SetStatus(release.StatusFailed, "an earlier clusteraid run stopped before it finished")
+	return f.cfg.Releases.Update(stored)
+}
 
-	return helmInstallWithFactory(ctx, &realHelmFactory{cfg: actionConfig}, args)
+// newHelmFactory talks to the cluster KUBECONFIG points at.
+func newHelmFactory() (*realHelmFactory, error) {
+	settings := cli.New()
+	actionConfig := &action.Configuration{}
+	err := actionConfig.Init(settings.RESTClientGetter(), settings.Namespace(), os.Getenv("HELM_DRIVER"), logHelmSDK)
+	if err != nil {
+		return nil, fmt.Errorf("failed initializing helm action config: %w", err)
+	}
+	return &realHelmFactory{cfg: actionConfig}, nil
 }
 
 // ErrReleaseExistsNonDeployed is returned by helmInstallWithFactory when a
@@ -135,21 +137,13 @@ type ErrReleaseExistsNonDeployed struct {
 }
 
 func (e *ErrReleaseExistsNonDeployed) Error() string {
-	return fmt.Sprintf(
-		"helm release %q already exists in state %q; this entry point is install-only, callers needing recovery should use helmUpgradeWithFactory",
-		e.ReleaseName, e.Status,
-	)
+	return fmt.Sprintf("helm release %q already exists in state %q", e.ReleaseName, e.Status)
 }
 
-// RecoverableByUpgrade reports whether `helm upgrade` can salvage the release:
-// failed/superseded yes; pending-*/uninstalling hold a lock it can't clear.
+// RecoverableByUpgrade reports whether helmUpgradeWithFactory can salvage the release: failed,
+// superseded, or pending from a run that stopped. Not one that's uninstalling.
 func (e *ErrReleaseExistsNonDeployed) RecoverableByUpgrade() bool {
-	switch e.Status { //nolint:exhaustive // only failed/superseded are recoverable; every other status intentionally falls to false.
-	case release.StatusFailed, release.StatusSuperseded:
-		return true
-	default:
-		return false
-	}
+	return e.Status == release.StatusFailed || e.Status == release.StatusSuperseded || e.Status.IsPending()
 }
 
 // helmInstallWithFactory is the unit-testable core of HelmInstall.
@@ -169,11 +163,9 @@ func helmInstallWithFactory(ctx context.Context, factory HelmActionFactory, args
 	// CASE : Helm chart release exists in a non-deployed state
 	//        (pending-install, pending-upgrade, pending-rollback, failed,
 	//        uninstalling, superseded). A naive install would fail with
-	//        "cannot re-use a name that is still in use". For these
-	//        states the right tool is `helm upgrade` (see
-	//        helmUpgradeWithFactory) — install just isn't the right
-	//        operation here. Surface a clear error so the caller can
-	//        decide whether to upgrade-recover or bail.
+	//        "cannot re-use a name that is still in use". Surface a clear
+	//        error so the caller can decide whether to recover it with
+	//        helmUpgradeWithFactory or bail.
 	if existingHelmRelease != nil {
 		return &ErrReleaseExistsNonDeployed{
 			ReleaseName: args.ReleaseName,
@@ -220,9 +212,8 @@ func helmInstallWithFactory(ctx context.Context, factory HelmActionFactory, args
 //
 // Unlike `helm install`, `helm upgrade` works regardless of the
 // release's current status (deployed, failed, superseded — all fine).
-// Pending-* states will refuse because they hold a release lock; the
-// caller is responsible for surfacing that as a recoverable error if
-// it cares.
+// Helm refuses a pending-* release, the lock a run that stopped mid-way,
+// like on Ctrl+C, leaves behind: it's marked failed first.
 //
 // Requires that the release already exists (caller's invariant);
 // returns an error otherwise instead of falling back to install.
@@ -237,6 +228,18 @@ func helmUpgradeWithFactory(ctx context.Context, factory HelmActionFactory, args
 			"helm release %q not found; helmUpgradeWithFactory requires a pre-existing release (use helmInstallWithFactory for first-time install)",
 			args.ReleaseName,
 		)
+	}
+
+	// ponytail: assumes one clusteraid run per cluster. A pending release from a run still going
+	// would be taken over; check the release's age if two runs ever share a cluster.
+	if existingHelmRelease.Info.Status.IsPending() {
+		slog.WarnContext(ctx, "An earlier run stopped while Helm was working on this release, taking it over",
+			slog.String("status", string(existingHelmRelease.Info.Status)),
+		)
+		if err := factory.MarkFailed(existingHelmRelease); err != nil {
+			return fmt.Errorf("failed clearing the %s helm release %q left by an earlier run: %w",
+				existingHelmRelease.Info.Status, args.ReleaseName, err)
+		}
 	}
 
 	valuesMap := make(map[string]any)
@@ -267,24 +270,13 @@ func helmUpgradeWithFactory(ctx context.Context, factory HelmActionFactory, args
 
 // HelmInstallOrUpgrade installs the Helm chart, recovering via `helm
 // upgrade` when a prior run left the release in a non-deployed state
-// (failed, superseded) that install-only can't reuse. Callers needing
-// the stricter install-only contract (error out instead of recovering)
-// should use HelmInstall.
+// (failed, superseded, or pending because the run stopped mid-way).
 func HelmInstallOrUpgrade(ctx context.Context, args *HelmInstallArgs) error {
-	settings := cli.New()
-
-	actionConfig := &action.Configuration{}
-	err := actionConfig.Init(
-		settings.RESTClientGetter(),
-		settings.Namespace(),
-		os.Getenv("HELM_DRIVER"),
-		logHelmSDK,
-	)
+	factory, err := newHelmFactory()
 	if err != nil {
-		return fmt.Errorf("failed initializing helm action config: %w", err)
+		return err
 	}
-
-	return helmInstallOrUpgradeWithFactory(ctx, &realHelmFactory{cfg: actionConfig}, args)
+	return helmInstallOrUpgradeWithFactory(ctx, factory, args)
 }
 
 // helmInstallOrUpgradeWithFactory is the unit-testable core of HelmInstallOrUpgrade.
