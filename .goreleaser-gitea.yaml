@@ -12,6 +12,8 @@ changelog:
   disable: true
 
 release:
+  # Marks a tag with a suffix, like vX.Y.Z-rc.N, as a pre-release, as on GitHub.
+  prerelease: auto
   extra_files:
     - glob: CHANGELOG.md
 
