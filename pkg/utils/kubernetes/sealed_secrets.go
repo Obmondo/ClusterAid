@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	sealedSecretsV1Aplha1 "github.com/bitnami-labs/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
 	"github.com/bitnami-labs/sealed-secrets/pkg/kubeseal"
@@ -24,6 +25,7 @@ import (
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/cli/values"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -59,6 +61,10 @@ var (
 	}
 
 	renameTempFileFn = renameio.TempFile
+
+	// How long to wait for the controller's certificate, and how often to ask for it.
+	sealingCertWait         = 2 * time.Minute
+	sealingCertPollInterval = 2 * time.Second
 )
 
 // InstallSealedSecrets performs a minimal installation of Sealed Secrets in the underlying
@@ -284,18 +290,9 @@ func sealPlaintextToBytes(ctx context.Context, plaintextBytes []byte) ([]byte, e
 // (once for hashing, once for sealing), which doubles the bootstrap-time
 // network calls per sealed secret.
 func loadSealingCert(ctx context.Context) ([]byte, *rsa.PublicKey, error) {
-	kubesealClientConfig := newKubesealClientConfigFn()
-	certReader, err := openCertFn(ctx, kubesealClientConfig,
-		constants.NamespaceSealedSecrets, constants.SealedSecretsControllerName, "",
-	)
+	certBytes, err := readSealingCert(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading sealed secrets controller's certificate: %w", err)
-	}
-	defer certReader.Close()
-
-	certBytes, err := io.ReadAll(certReader)
-	if err != nil {
-		return nil, nil, fmt.Errorf("reading sealed secrets controller's certificate bytes: %w", err)
 	}
 
 	publicKey, err := parseKeyFn(bytes.NewReader(certBytes))
@@ -303,6 +300,53 @@ func loadSealingCert(ctx context.Context) ([]byte, *rsa.PublicKey, error) {
 		return nil, nil, fmt.Errorf("retrieving sealed secrets controller's public key: %w", err)
 	}
 	return certBytes, publicKey, nil
+}
+
+// readSealingCert asks the controller for its certificate through the API server's service proxy,
+// for up to sealingCertWait. Right after an install, the proxy can fail until the node's network
+// is up: on k0s, until the konnectivity agent connects ("No agent available"). On timeout, it
+// returns the last error. The certificate is read inside each attempt: the response is tied to
+// the attempt's context, which ends with the polling.
+func readSealingCert(ctx context.Context) ([]byte, error) {
+	kubesealClientConfig := newKubesealClientConfigFn()
+
+	var (
+		certBytes []byte
+		lastErr   error
+		warned    bool
+	)
+	pollErr := wait.PollUntilContextTimeout(ctx, sealingCertPollInterval, sealingCertWait, true,
+		func(ctx context.Context) (bool, error) {
+			certBytes, lastErr = readSealingCertOnce(ctx, kubesealClientConfig)
+			if lastErr == nil {
+				return true, nil
+			}
+			if !warned {
+				slog.WarnContext(ctx, "Waiting for the sealed secrets controller's certificate",
+					logger.Error(lastErr))
+				warned = true
+			}
+			return false, nil
+		},
+	)
+	if pollErr == nil {
+		return certBytes, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, pollErr
+}
+
+func readSealingCertOnce(ctx context.Context, clientConfig clientcmd.ClientConfig) ([]byte, error) {
+	certReader, err := openCertFn(ctx, clientConfig,
+		constants.NamespaceSealedSecrets, constants.SealedSecretsControllerName, "",
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer certReader.Close()
+	return io.ReadAll(certReader)
 }
 
 // sealPlaintextWithKey runs kubeseal against plaintextBytes using the
