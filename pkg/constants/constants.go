@@ -691,6 +691,12 @@ const (
 	// We get the latest K8s version from the K8s release API.
 	K8sReleaseAPIURL = "https://dl.k8s.io/release/stable.txt"
 
+	// The newest K8s minor version the Cluster API version KubeAid pins supports for workload
+	// clusters (Cluster API v1.13.8 : v1.37). AWS, Azure, Hetzner and BYOH run Cluster API, so
+	// config generate doesn't offer a newer one. Bump it with KubeAid's Cluster API.
+	// REFER : https://cluster-api.sigs.k8s.io/reference/versions.
+	MaxCAPISupportedK8sVersion = "v1.37"
+
 	// URL pattern for fetching the latest patch of a specific minor version.
 	// Use fmt.Sprintf with the minor version number, e.g. fmt.Sprintf(K8sStableMinorURLFmt, 34)
 	// yields "https://dl.k8s.io/release/stable-1.34.txt".

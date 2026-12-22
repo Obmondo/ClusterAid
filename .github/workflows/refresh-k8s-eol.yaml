@@ -1,0 +1,36 @@
+name: Refresh K8s EOL data
+
+# Opens a pull request when the K8s end-of-life data or the built-in K3s images built into the
+# binary are out of date, so a new Kubernetes minor version or K3s image reaches the next release.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Refresh the embedded K8s EOL data and K3s images
+        run: make fetch-k8s-eol
+
+      - name: Open a pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/refresh-k8s-eol
+          delete-branch: true
+          commit-message: "chore(config): refresh the embedded K8s EOL snapshot"
+          title: "chore(config): refresh the embedded K8s EOL snapshot"
+          body: |
+            `make fetch-k8s-eol` found newer end-of-life data or K3s images.
+            `config generate` offers a new minor version once it's in a release.
+          add-paths: |
+            pkg/config/parser/k8s-eol.json
+            pkg/config/parser/k3s-images.json

@@ -43,6 +43,7 @@ SSH agent, the push check may need a YubiKey touch.`,
 		// Bootstrap's rules, so a config that passes here isn't refused there.
 		parser.RejectEOLK8sVersion = true
 		parser.RejectSharedGitKey = true
+		parser.CheckProviderK8sVersion = true
 
 		// Parse and validation failures stop here, with the same message bootstrap gives.
 		if err := configSetup.Prepare(ctx); err != nil {

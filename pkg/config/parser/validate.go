@@ -516,7 +516,7 @@ func validateK8sVersion(ctx context.Context, k8sVersion string) error {
 	if err := checkK8sLifecycle(ctx, k8sVersion); err != nil {
 		return fmt.Errorf("K8s version is not supported: %w", err)
 	}
-	return nil
+	return providerK8sVersionCheck(ctx, k8sVersion)
 }
 
 func validateAWSConfig() error {

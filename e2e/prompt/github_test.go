@@ -137,12 +137,13 @@ func TestLocal_PromptFlow_GitHub(t *testing.T) {
 	// Over SSH, the login is a device code and no browser opens: right for a test.
 	c, cmd := newConsole(t, binary, outputDir, "SSH_CONNECTION=e2e")
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-gh")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
 
@@ -201,12 +202,13 @@ func TestLocal_PromptFlow_GitHubAppOtherServer(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_CONNECTION=e2e")
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-gitea")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
 
@@ -247,12 +249,13 @@ func TestLocal_PromptFlow_GitHubAgent(t *testing.T) {
 			outputDir := t.TempDir()
 			c, cmd := newConsole(t, binary, outputDir, "SSH_CONNECTION=e2e", "SSH_AUTH_SOCK="+startSSHAgent(t, yubiKey))
 
-			c.expectString("K8s version profile:")
-			c.acceptDefault()
 			c.expectString("Cloud provider:")
 			c.selectOption(4)
 			c.expectString("Cluster name:")
 			c.sendLine("e2e-gh")
+			// The version comes once the provider is known.
+			c.expectString("K8s version profile:")
+			c.acceptDefault()
 			c.expectString("Who should reach the cluster's API?")
 			c.acceptDefault()
 			c.expectString("Git host for kubeaid-config:")
@@ -308,12 +311,13 @@ func TestLocal_PromptFlow_GitHubNewUser(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_CONNECTION=e2e")
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-new")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
 	c.expectString("Git host for kubeaid-config:")
@@ -354,12 +358,13 @@ func TestLocal_PromptFlow_GitHubManyRepos(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_CONNECTION=e2e")
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-many")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
 	c.expectString("Git host for kubeaid-config:")
@@ -394,12 +399,13 @@ func TestLocal_PromptFlow_GitHubAppOtherServerWithGitHubURL(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_CONNECTION=e2e")
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-by-hand")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
 	c.expectString("Git host for kubeaid-config:")

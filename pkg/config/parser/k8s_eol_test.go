@@ -70,11 +70,11 @@ func TestCheckK8sLifecycle(t *testing.T) {
 			absent:   []string{"leaves active support"},
 		},
 		{
-			name:      "unknown_cycle",
-			now:       date(2030, 1, 1),
-			version:   "v8.0.0",
-			wantError: true,
-			contains:  []string{"not supported by clusteraid"},
+			// Released (checkK8sNotReleased ran first) but newer than the end-of-life data.
+			name:     "unknown_cycle_warns",
+			now:      date(2030, 1, 1),
+			version:  "v8.0.0",
+			contains: []string{"No end-of-life data for this K8s minor yet"},
 		},
 		{
 			name:    "healthy",

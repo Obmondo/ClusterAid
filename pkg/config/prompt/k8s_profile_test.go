@@ -4,162 +4,130 @@
 package prompt
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Obmondo/clusteraid/pkg/config/parser"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
-func TestBuildK8sProfiles_HappyPath(t *testing.T) {
-	t.Parallel()
-
-	// current minor = 36, latestPerCycle covers the two prior
-	// minors → all four profiles resolve cleanly.
-	latest := map[string]string{
-		"1.34": "1.34.7",
-		"1.35": "1.35.4",
-		"1.36": "1.36.0",
+// k0sVersions is local-k0s five days after upstream released 1.38.0.
+func k0sVersions() parser.K8sVersions {
+	return parser.K8sVersions{
+		Newest: map[string]string{
+			"1.37": "v1.37.4", "1.36": "v1.36.8", "1.35": "v1.35.12", "1.34": "v1.34.13",
+		},
+		Unavailable: map[string]string{"1.38": "k0s hasn't released 1.38 yet"},
+		EOL: map[string]string{
+			"1.37": "2099-10-28", "1.36": "2099-06-28", "1.35": "2099-02-28", "1.34": "2001-10-27",
+		},
 	}
-
-	got := buildK8sProfiles(36, latest)
-
-	assert.Len(t, got, 4)
-
-	assert.Equal(t, "third", got[0].Name)
-	assert.Equal(t, "Proven", got[0].Label)
-	assert.Equal(t, "v1.34.7", got[0].Version)
-	assert.False(t, got[0].Disabled)
-
-	assert.Equal(t, "second", got[1].Name)
-	assert.Equal(t, "Balanced", got[1].Label)
-	assert.Equal(t, "v1.35.4", got[1].Version)
-	assert.False(t, got[1].Disabled)
-
-	assert.Equal(t, "after-first-dot", got[2].Name)
-	assert.Equal(t, "Early Adopter", got[2].Label)
-	assert.Equal(t, "v1.36.1", got[2].Version)
-
-	assert.Equal(t, "latest", got[3].Name)
-	assert.Equal(t, "Bleeding Edge", got[3].Label)
-	assert.Equal(t, "v1.36.0", got[3].Version)
 }
 
-func TestBuildK8sProfiles_MissingPriorMinors_DisablesProvenAndBalanced(t *testing.T) {
-	t.Parallel()
+func TestBuildK8sProfiles(t *testing.T) {
+	got := buildK8sProfiles(k0sVersions())
 
-	// EOL data only carries the current cycle — operator's machine
-	// has stale embedded data that hasn't caught up to the live
-	// release. Proven + Balanced should be marked disabled with a
-	// note; Early Adopter + Bleeding Edge still resolve from
-	// current minor alone.
-	latest := map[string]string{
-		"1.36": "1.36.0",
+	assert.Equal(t, []K8sProfile{
+		{Name: "latest", Label: "Latest", Version: "v1.37.4", EOL: "2099-10-28", Note: "next upgrade is a new minor version"},
+		{Name: "balanced", Label: "Balanced", Version: "v1.36.8", EOL: "2099-06-28", Note: "fixes only, until end of life"},
+		{Name: "proven", Label: "Proven", Version: "v1.35.12", EOL: "2099-02-28", Note: "fixes only, until end of life"},
+	}, got, "the newest three, never 1.38 or the end-of-life 1.34")
+	assert.Equal(t, "balanced", defaultPickedProfile(got))
+}
+
+func TestBuildK8sProfiles_NearEOLAndUnknownEOL(t *testing.T) {
+	versions := k0sVersions()
+	versions.EOL["1.35"] = time.Now().Add(30 * 24 * time.Hour).Format(time.DateOnly)
+	versions.EOL["1.37"] = ""
+
+	got := buildK8sProfiles(versions)
+	assert.Equal(t, "end of life in under 90 days", got[2].Note)
+	assert.Equal(t, "", got[0].EOL)
+	assert.Contains(t, renderK8sProfileTable(got), "not known yet")
+}
+
+func TestBuildK8sProfiles_OneMinor(t *testing.T) {
+	got := buildK8sProfiles(parser.K8sVersions{Newest: map[string]string{"1.36": "v1.36.8"}})
+	assert.Len(t, got, 1)
+	assert.Equal(t, "latest", defaultPickedProfile(got), "the only row is the default")
+
+	assert.Empty(t, buildK8sProfiles(parser.K8sVersions{}))
+	assert.Empty(t, defaultPickedProfile(nil))
+}
+
+func TestProfileForVersion(t *testing.T) {
+	profiles := buildK8sProfiles(k0sVersions())
+	assert.Equal(t, "balanced", profileForVersion(profiles, "v1.36.0"), "matches on the minor")
+	assert.Equal(t, "latest", profileForVersion(profiles, "v1.37.9"))
+	assert.Empty(t, profileForVersion(profiles, "v1.38.1"), "not offered")
+	assert.Empty(t, profileForVersion(profiles, ""))
+}
+
+func TestHuhOptionsForProfiles_DefaultFirst(t *testing.T) {
+	options := huhOptionsForProfiles(buildK8sProfiles(k0sVersions()))
+	assert.Equal(t, "balanced", options[0].Value)
+	assert.Equal(t, "Balanced   (v1.36.8)", options[0].Key)
+	assert.Equal(t, "latest", options[1].Value)
+}
+
+func TestRenderK8sProfileTable(t *testing.T) {
+	table := renderK8sProfileTable(buildK8sProfiles(k0sVersions()))
+	assert.Contains(t, table, "Balanced ★")
+	assert.Contains(t, table, "v1.37.4")
+	for _, line := range splitLines(table) {
+		assert.LessOrEqual(t, len([]rune(line)), 78, "fits an 80-column terminal, indented by 2")
 	}
-
-	got := buildK8sProfiles(36, latest)
-
-	assert.True(t, got[0].Disabled, "Proven should be disabled with no 1.34 entry")
-	assert.Equal(t, "no EOL entry", got[0].Note)
-
-	assert.True(t, got[1].Disabled, "Balanced should be disabled with no 1.35 entry")
-	assert.Equal(t, "no EOL entry", got[1].Note)
-
-	assert.False(t, got[2].Disabled)
-	assert.Equal(t, "v1.36.1", got[2].Version)
-
-	assert.False(t, got[3].Disabled)
-	assert.Equal(t, "v1.36.0", got[3].Version)
 }
 
-func TestDefaultPickedProfile_PrefersBalanced(t *testing.T) {
-	t.Parallel()
-
-	profiles := buildK8sProfiles(36, map[string]string{
-		"1.34": "1.34.7",
-		"1.35": "1.35.4",
-		"1.36": "1.36.0",
-	})
-
-	assert.Equal(t, "second", defaultPickedProfile(profiles))
+func TestRenderUnavailableK8sMinors(t *testing.T) {
+	assert.Contains(t, renderUnavailableK8sMinors(k0sVersions()),
+		"1.38 isn't offered : k0s hasn't released 1.38 yet.")
+	assert.Empty(t, renderUnavailableK8sMinors(parser.K8sVersions{}))
 }
 
-func TestDefaultPickedProfile_FallsThroughWhenBalancedDisabled(t *testing.T) {
-	t.Parallel()
-
-	// No 1.35 entry — Balanced is disabled. Default should fall
-	// through to the next non-disabled profile (Proven, the first
-	// in table order).
-	profiles := buildK8sProfiles(36, map[string]string{
-		"1.34": "1.34.7",
-		"1.36": "1.36.0",
-	})
-
-	assert.Equal(t, "third", defaultPickedProfile(profiles))
+func splitLines(s string) []string {
+	return strings.Split(s, "\n")
 }
 
-func TestDefaultPickedProfile_AllDisabled_ReturnsEmpty(t *testing.T) {
-	t.Parallel()
+// A new provider may not run the version picked for the old one, so the version is asked again.
+func TestNewProviderAsksTheVersionAgain(t *testing.T) {
+	restore := runBasicsFormFn
+	t.Cleanup(func() { runBasicsFormFn = restore })
 
-	// Pathological: no EOL entries at all → only the two
-	// current-minor profiles are usable, but in this test we
-	// force all to disabled to exercise the fallback.
-	profiles := []K8sProfile{
-		{Name: "third", Disabled: true},
-		{Name: "second", Disabled: true},
-		{Name: "after-first-dot", Disabled: true},
-		{Name: "latest", Disabled: true},
+	for _, tc := range []struct {
+		name         string
+		newProvider  string
+		distribution string
+		askAgain     bool
+	}{
+		{name: "same provider", newProvider: constants.CloudProviderHetzner},
+		{name: "another provider", newProvider: constants.CloudProviderAWS, askAgain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runBasicsFormFn = func(cfg *PromptedConfig, _ bool) error {
+				cfg.CloudProvider, cfg.LocalDistribution = tc.newProvider, tc.distribution
+				return nil
+			}
+			session := &promptSession{
+				cfg:   &PromptedConfig{CloudProvider: constants.CloudProviderHetzner, K8sVersion: "v1.37.4"},
+				state: &promptState{K8sProfile: true},
+			}
+			require.NoError(t, session.collectBasicsIfNeeded())
+			assert.Equal(t, !tc.askAgain, session.state.K8sProfile)
+		})
 	}
-
-	assert.Equal(t, "", defaultPickedProfile(profiles))
 }
 
-func TestResolveCurrentK8sMinor_LiveOverridesEOL(t *testing.T) {
-	t.Parallel()
+// The auto-detected version isn't a pick : prefilled, the picker would start on its row, Latest
+// once upstream is a minor ahead of the provider, instead of Balanced.
+func TestDefaultPromptedConfigLeavesTheK8sVersionToThePicker(t *testing.T) {
+	cfg := defaultPromptedConfig(&autoDetectedConfig{K8sVersion: "v1.37.4"})
+	assert.Empty(t, cfg.K8sVersion)
 
-	// detected.K8sVersion is "latest-1 minor" — live autodetect
-	// resolved it as v1.35.4. Embedded EOL data only goes up to
-	// 1.34. Live should win → currentMinor = 36.
-	detected := &autoDetectedConfig{K8sVersion: "v1.35.4"}
-	latest := map[string]string{"1.33": "1.33.11", "1.34": "1.34.7"}
-
-	got, source := resolveCurrentK8sMinor(detected, latest)
-	assert.Equal(t, 36, got)
-	assert.Equal(t, k8sCurrentSourceLive, source)
-}
-
-func TestResolveCurrentK8sMinor_FallbackToEOLOnEmptyLive(t *testing.T) {
-	t.Parallel()
-
-	// detected.K8sVersion empty (network failed during autodetect).
-	// Use the highest cycle in embedded EOL as current.
-	detected := &autoDetectedConfig{K8sVersion: ""}
-	latest := map[string]string{
-		"1.33": "1.33.11",
-		"1.34": "1.34.7",
-		"1.35": "1.35.4",
-	}
-
-	got, source := resolveCurrentK8sMinor(detected, latest)
-	assert.Equal(t, 35, got)
-	assert.Equal(t, k8sCurrentSourceEOL, source)
-}
-
-func TestResolveCurrentK8sMinor_NoDataAtAll_ReturnsZero(t *testing.T) {
-	t.Parallel()
-
-	got, source := resolveCurrentK8sMinor(&autoDetectedConfig{}, map[string]string{})
-	assert.Equal(t, 0, got)
-	assert.Equal(t, "", source)
-}
-
-func TestResolveCurrentK8sMinor_LiveParseFailure_FallsBackToEOL(t *testing.T) {
-	t.Parallel()
-
-	// detected.K8sVersion has a non-semver shape — the live parse
-	// fails, fallback to EOL.
-	detected := &autoDetectedConfig{K8sVersion: "garbage"}
-	latest := map[string]string{"1.34": "1.34.7"}
-
-	got, source := resolveCurrentK8sMinor(detected, latest)
-	assert.Equal(t, 34, got)
-	assert.Equal(t, k8sCurrentSourceEOL, source)
+	profiles := buildK8sProfiles(k0sVersions())
+	assert.Empty(t, profileForVersion(profiles, cfg.K8sVersion), "so the picker starts on Balanced")
 }

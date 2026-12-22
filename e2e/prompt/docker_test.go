@@ -22,15 +22,12 @@ func TestLocal_StopsAfterProviderWithoutDocker(t *testing.T) {
 	binary := buildTestBinary(t)
 	c, cmd := newConsole(t, binary, t.TempDir())
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(4) // local
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-no-docker")
 
+	// Docker is checked before the version.
 	c.expectString("local clusters need Docker: docker isn't running")
 
 	var exitErr *exec.ExitError
@@ -49,14 +46,13 @@ func TestBareMetal_ContinuesWithoutDocker(t *testing.T) {
 		_ = cmd.Wait()
 	})
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(bareMetalOption())
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-no-docker")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("joining a NetBird mesh")
 }
@@ -74,12 +70,13 @@ func TestLocalK0s_ContinuesWithoutDocker(t *testing.T) {
 		_ = cmd.Wait()
 	})
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(5) // local-k0s
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-no-docker")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("joining a NetBird mesh")
 }

@@ -1,0 +1,358 @@
+// Copyright 2026 Obmondo
+// SPDX-License-Identifier: Apache-2.0
+
+package parser
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/version"
+
+	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
+	"github.com/Obmondo/clusteraid/pkg/globals"
+	"github.com/Obmondo/clusteraid/pkg/utils"
+	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k0s"
+)
+
+// K8sVersions is what one provider can install, from MinSupportedK8sVersion up.
+type K8sVersions struct {
+	// Newest is the newest patch the provider can install, per minor version : "1.37" is
+	// "v1.37.4". It has minor versions past their end of life too : EOL says which.
+	Newest map[string]string
+	// Unavailable says why the provider can't install a minor version upstream has released,
+	// like "k0s hasn't released 1.38 yet".
+	Unavailable map[string]string
+	// EOL is each minor version's end-of-life date, like "2027-10-28", "" when unknown.
+	EOL map[string]string
+	// Offline is set when upstream or the provider's releases couldn't be reached, even for one
+	// minor version : some versions are the ones built into clusteraid, and may be stale.
+	Offline bool
+}
+
+// Minors lists the minor versions the provider can install, newest first.
+func (v K8sVersions) Minors() []string {
+	minors := make([]string, 0, len(v.Newest))
+	for minor := range v.Newest {
+		minors = append(minors, minor)
+	}
+	sortMinorsNewestFirst(minors)
+	return minors
+}
+
+// UnavailableMinors lists the minor versions the provider can't install yet, newest first.
+func (v K8sVersions) UnavailableMinors() []string {
+	minors := make([]string, 0, len(v.Unavailable))
+	for minor := range v.Unavailable {
+		minors = append(minors, minor)
+	}
+	sortMinorsNewestFirst(minors)
+	return minors
+}
+
+// PastEOL reports whether minor has reached its end-of-life date.
+func (v K8sVersions) PastEOL(minor string) bool {
+	eol, err := time.Parse(k8sEOLDateLayout, v.EOL[minor])
+	return err == nil && nowFn().After(eol)
+}
+
+// Swapped in tests.
+var (
+	stableMinorK8sReleaseFn = stableMinorK8sRelease
+	k0sNewestReleaseFn      = k0s.NewestRelease
+	builtInK3sImagesFn      = BuiltInK3sImages
+	availableK8sVersionsFn  = AvailableK8sVersions
+)
+
+// ProviderLabel is how a provider is named to the operator : Local is local-k3d or local-k0s.
+func ProviderLabel(provider, localDistribution string) string {
+	if provider != constants.CloudProviderLocal {
+		return provider
+	}
+	if localDistribution == constants.LocalDistributionK0s {
+		return constants.CloudProviderLocalK0sLabel
+	}
+	return constants.CloudProviderLocalLabel
+}
+
+// AvailableK8sVersions returns the Kubernetes versions provider can install. Upstream's newest
+// patches come from dl.k8s.io, falling back to the end-of-life data. Then each provider keeps
+// what it can run :
+//   - AWS, Azure, Hetzner and BYOH run Cluster API, up to MaxCAPISupportedK8sVersion. They
+//     install upstream's packages, out the same day. BYOH's bundles are checked by validation,
+//     once the hosts' Ubuntu version is known.
+//   - Bare Metal runs KubeOne, up to MaxKubeOneSupportedK8sVersion.
+//   - Local K3D runs the K3s images built into clusteraid.
+//   - Local k0s runs what k0s has released, a few days to weeks after upstream, from .1.
+//
+// Every provider installs kube-prometheus, so a minor version no kube-prometheus release supports
+// isn't offered either.
+func AvailableK8sVersions(ctx context.Context, provider, localDistribution string) (K8sVersions, error) {
+	versions, err := upstreamK8sVersions()
+	if err != nil {
+		return K8sVersions{}, err
+	}
+
+	switch provider {
+	case constants.CloudProviderAWS, constants.CloudProviderAzure, constants.CloudProviderHetzner,
+		constants.CloudProviderBYOH:
+		capK8sVersions(&versions, constants.MaxCAPISupportedK8sVersion,
+			"KubeAid's Cluster API supports Kubernetes up to "+constants.MaxCAPISupportedK8sVersion)
+
+	case constants.CloudProviderBareMetal:
+		capK8sVersions(&versions, constants.MaxKubeOneSupportedK8sVersion,
+			"KubeOne supports Kubernetes up to "+constants.MaxKubeOneSupportedK8sVersion)
+
+	case constants.CloudProviderLocal:
+		if localDistribution == constants.LocalDistributionK0s {
+			k0sK8sVersions(ctx, &versions)
+			break
+		}
+		if err := k3sK8sVersions(&versions); err != nil {
+			return K8sVersions{}, err
+		}
+	}
+	kubePrometheusK8sVersions(&versions)
+	return versions, nil
+}
+
+// upstreamK8sVersions is upstream's newest patch of each minor version, from MinSupportedK8sVersion
+// up to the newest release.
+func upstreamK8sVersions() (K8sVersions, error) {
+	lifecycles, err := lifecyclesFn()
+	if err != nil {
+		return K8sVersions{}, err
+	}
+	versions := K8sVersions{
+		Newest:      map[string]string{},
+		Unavailable: map[string]string{},
+		EOL:         map[string]string{},
+	}
+
+	minSupported := version.MustParseGeneric(constants.MinSupportedK8sVersion)
+	newestMinor := 0
+	if latest, err := latestStableK8sReleaseFn(); err == nil {
+		if parsed, err := version.ParseSemantic(latest); err == nil {
+			newestMinor = int(parsed.Minor())
+		}
+	}
+	upstreamUnreachable := newestMinor == 0
+	if upstreamUnreachable {
+		versions.Offline = true
+		for cycle := range lifecycles {
+			if minor, ok := minorOf(cycle); ok && minor > newestMinor {
+				newestMinor = minor
+			}
+		}
+	}
+
+	for minor := newestMinor; minor >= int(minSupported.Minor()); minor-- {
+		cycle := fmt.Sprintf("%d.%d", minSupported.Major(), minor)
+		entry := lifecycles[cycle]
+		versions.EOL[cycle] = entry.EOL
+
+		// Unreachable when stable.txt was : each minor version is fetched on its own otherwise, so
+		// one failed fetch only makes that minor version fall back to the built-in data.
+		patch := ""
+		if !upstreamUnreachable {
+			if released, err := stableMinorK8sReleaseFn(minor); err == nil {
+				patch = released
+			} else {
+				slog.Warn("Couldn't fetch the newest K8s patch, using the built-in one",
+					slog.String("minor", cycle), slog.Any("error", err))
+				versions.Offline = true
+			}
+		}
+		if patch == "" && entry.Latest != "" {
+			patch = "v" + entry.Latest
+		}
+		if _, err := version.ParseSemantic(patch); err == nil {
+			versions.Newest[cycle] = patch
+		}
+	}
+	return versions, nil
+}
+
+// capK8sVersions moves the minor versions newer than maxMinor to Unavailable.
+func capK8sVersions(versions *K8sVersions, maxMinor, why string) {
+	max := version.MustParseGeneric(maxMinor)
+	for cycle := range versions.Newest {
+		if minor, ok := minorOf(cycle); ok && minor > int(max.Minor()) {
+			delete(versions.Newest, cycle)
+			versions.Unavailable[cycle] = why
+		}
+	}
+}
+
+// kubePrometheusK8sVersions moves the minor versions missing from the kube-prometheus
+// compatibility matrix to Unavailable : bootstrap picks kube-prometheus from it, and fails without
+// one. Minor versions past their end of life are dropped, as they aren't offered anyway.
+func kubePrometheusK8sVersions(versions *K8sVersions) {
+	for cycle := range versions.Newest {
+		if _, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix["v"+cycle]; ok {
+			continue
+		}
+		delete(versions.Newest, cycle)
+		if !versions.PastEOL(cycle) {
+			versions.Unavailable[cycle] = "no kube-prometheus release supports " + cycle + " yet"
+		}
+	}
+}
+
+// k3sK8sVersions keeps the minor versions with a K3s image built into clusteraid, at the newest
+// patch it has an image for.
+func k3sK8sVersions(versions *K8sVersions) error {
+	images, err := builtInK3sImagesFn()
+	if err != nil {
+		return err
+	}
+	for cycle := range versions.Newest {
+		image, ok := images[cycle]
+		if !ok && versions.PastEOL(cycle) {
+			// Only supported minor versions get images. checkK8sLifecycle says what's wrong.
+			delete(versions.Newest, cycle)
+			continue
+		}
+		if !ok {
+			delete(versions.Newest, cycle)
+			versions.Unavailable[cycle] = "this clusteraid has no K3s image for " + cycle + " yet"
+			continue
+		}
+		versions.Newest[cycle] = image.K8sVersion
+	}
+	return nil
+}
+
+// k0sK8sVersions keeps the minor versions k0s has released, at the newest patch it has. k0s's
+// releases are checked even when upstream couldn't be reached. When they can't be, the versions
+// stay upstream's without a .0, and Offline is set : bootstrap checks the release again.
+func k0sK8sVersions(ctx context.Context, versions *K8sVersions) {
+	k0sReachable := true
+	for _, cycle := range versions.Minors() {
+		upstream := versions.Newest[cycle]
+		if versions.PastEOL(cycle) {
+			continue
+		}
+
+		if k0sReachable {
+			newest, found, err := k0sNewestReleaseFn(ctx, upstream)
+			switch {
+			case err == nil && !found:
+				delete(versions.Newest, cycle)
+				versions.Unavailable[cycle] = "k0s hasn't released " + cycle + " yet"
+				continue
+			case err == nil:
+				versions.Newest[cycle] = newest
+				continue
+			}
+			slog.WarnContext(ctx, "Couldn't check which K8s versions k0s has released",
+				slog.String("minor", cycle), slog.Any("error", err))
+			k0sReachable = false
+			versions.Offline = true
+		}
+
+		if strings.HasSuffix(upstream, ".0") {
+			delete(versions.Newest, cycle)
+			versions.Unavailable[cycle] = "k0s releases each minor version from .1"
+		}
+	}
+}
+
+// checkProviderK8sVersion fails when the provider can't install k8sVersion : a minor version it
+// doesn't run yet, or a patch newer than the newest it has. When that can't be checked, it warns.
+func checkProviderK8sVersion(ctx context.Context, provider, localDistribution, k8sVersion string) error {
+	parsed, err := version.ParseSemantic(k8sVersion)
+	if err != nil {
+		return err
+	}
+	cycle := fmt.Sprintf("%d.%d", parsed.Major(), parsed.Minor())
+	label := ProviderLabel(provider, localDistribution)
+
+	versions, err := availableK8sVersionsFn(ctx, provider, localDistribution)
+	if err != nil {
+		slog.WarnContext(ctx, "Couldn't check that the provider can install the K8s version",
+			slog.String("provider", label), slog.Any("error", err))
+		return nil
+	}
+
+	if why, ok := versions.Unavailable[cycle]; ok {
+		return fmt.Errorf("%s can't run Kubernetes %s : %s. %s", label, k8sVersion, why, newestHint(versions))
+	}
+	newest, ok := versions.Newest[cycle]
+	if !ok {
+		return nil
+	}
+	if parsed.GreaterThan(version.MustParseSemantic(newest)) {
+		msg := fmt.Sprintf("%s has no Kubernetes %s yet : the newest %s patch it has is %s",
+			label, k8sVersion, cycle, newest)
+		if versions.Offline {
+			warnOperator(ctx, msg+" (from the versions built into clusteraid, upstream couldn't be reached)")
+			return nil
+		}
+		return fmt.Errorf("%s. Set cluster.k8sVersion to %s", msg, newest)
+	}
+	return nil
+}
+
+// newestHint points at the newest version the provider has, if any.
+func newestHint(versions K8sVersions) string {
+	minors := versions.Minors()
+	if len(minors) == 0 {
+		return ""
+	}
+	return "The newest it has is " + versions.Newest[minors[0]] + "."
+}
+
+func stableMinorK8sRelease(minor int) (string, error) {
+	body, err := utils.FetchURLBytes(fmt.Sprintf(constants.K8sStableMinorURLFmt, minor))
+	if err != nil {
+		return "", utils.WrapError("fetching the newest K8s patch", err)
+	}
+	released := strings.TrimSpace(string(body))
+	if _, err := version.ParseSemantic(released); err != nil {
+		return "", fmt.Errorf("parsing the newest K8s patch %q: %w", released, err)
+	}
+	return released, nil
+}
+
+// minorOf is the minor version of a cycle like "1.37".
+func minorOf(cycle string) (int, bool) {
+	_, minor, ok := strings.Cut(cycle, ".")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(minor)
+	return n, err == nil
+}
+
+func sortMinorsNewestFirst(minors []string) {
+	sort.Slice(minors, func(i, j int) bool {
+		a, _ := minorOf(minors[i])
+		b, _ := minorOf(minors[j])
+		return a > b
+	})
+}
+
+// CheckProviderK8sVersion makes validation check that the provider can install the K8s version.
+// Only `cluster bootstrap` and `config check` set it : the other commands run on a cluster that
+// already exists, which a newer release elsewhere mustn't lock out, and skip the network calls.
+var CheckProviderK8sVersion bool
+
+// providerK8sVersionCheck runs checkProviderK8sVersion for the config being validated, when
+// CheckProviderK8sVersion is set.
+func providerK8sVersionCheck(ctx context.Context, k8sVersion string) error {
+	if !CheckProviderK8sVersion {
+		return nil
+	}
+	distribution := ""
+	if general := config.ParsedGeneralConfig; general != nil && general.Cloud.Local != nil {
+		distribution = general.Cloud.Local.Distribution
+	}
+	return checkProviderK8sVersion(ctx, globals.CloudProviderName, distribution, k8sVersion)
+}

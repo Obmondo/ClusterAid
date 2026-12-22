@@ -3,8 +3,10 @@
 Every `cluster` command validates the Kubernetes version in `general.yaml`. It must:
 
 - **start with `v`** — for example `v1.36.2`;
-- be a **released** version, found in the [endoflife.date](https://endoflife.date/kubernetes) data baked
-  into the binary (refresh it with `make fetch-k8s-eol`);
+- be a **released** version: not newer than upstream's `stable.txt`;
+- be a version **your provider has released**: k0s and K3s ship a few days to weeks after upstream, and
+  Cluster API and KubeOne stop at a maximum (see below). Only `cluster bootstrap` and `config check` check
+  this;
 - be **`v1.35` or newer**, and **within the range supported for your provider**:
 
 | ClusterAid | AWS · Azure · Hetzner (Cluster API) | Bare metal (KubeOne, deprecated) |
@@ -12,11 +14,36 @@ Every `cluster` command validates the Kubernetes version in `general.yaml`. It m
 | `v0.34.x` | `v1.35` – `v1.37` | `v1.35` – `v1.36` |
 | `v0.31.11` – `v0.33.x` | `v1.32` – `v1.36` | `v1.34` – `v1.36` |
 
-**New clusters.** `config generate` asks for a Kubernetes version profile first, the same for every provider,
-and preselects the second-newest minor (latest − 1): `v1.36` while `v1.37` is the newest. It offers the newest
-upstream patches. A `local` cluster runs on K3s, which ships a few days after upstream: when K3s has no image for
-the version picked, `config generate` writes the newest version K3s has before it, and says so. `cluster bootstrap`
-accepts anything from `v1.35` up, except a version past its end-of-life date: `v1.35` reaches it on 2027-02-28.
+**New clusters.** `config generate` asks for the provider first, then offers the versions that provider can
+install:
+
+| Row | Version |
+|---|---|
+| **Latest** | the newest minor the provider has, at its newest patch. Its next upgrade is a new minor version. |
+| **Balanced** ★ | the minor before it, preselected. Fixes only, until its end-of-life date. |
+| **Proven** | the minor before that, marked when its end of life is under 90 days away. |
+
+Where each provider's versions come from:
+
+| Provider | Versions |
+|---|---|
+| AWS, Azure, Hetzner, BYOH | upstream's `stable-1.N.txt`, out the same day, up to the newest minor KubeAid's Cluster API supports |
+| Bare metal | upstream's, up to KubeOne's maximum |
+| `local-k3d` | the K3s images built into clusteraid (`make fetch-k8s-eol` refreshes them) |
+| `local-k0s` | the k0s releases on GitHub, from `.1`: k0s releases no `.0` |
+
+Every provider also stops at the newest minor a kube-prometheus release supports, as every cluster runs it.
+
+A newer minor upstream has released but the provider can't install yet is listed under the table with the
+reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet". End-of-life dates come from
+[endoflife.date](https://endoflife.date/kubernetes), with the copy built into the binary as the fallback
+offline. Offline, the rows come from that copy too, and say so. `cluster bootstrap` refuses a version past its
+end-of-life date: `v1.35` reaches it on 2027-02-28.
+
+`cluster bootstrap` and `config check` run the same check: a `general.yaml` asking for a version the provider
+hasn't released, like `v1.38.1` on `local-k0s`, fails with the newest version it has. When the provider's
+releases can't be reached, it only warns. The other commands skip it, so a newer release elsewhere doesn't lock
+out a cluster that already runs.
 
 **End-of-life versions.** The other commands (`upgrade`, `sync`, `recover`, `delete`, `test` and
 `devenv create`) only warn, so a cluster that has fallen behind can still be recovered, deleted, or upgraded

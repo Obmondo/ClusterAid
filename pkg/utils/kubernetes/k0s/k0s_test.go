@@ -190,9 +190,18 @@ func TestRelease(t *testing.T) {
 	_, err = Release(context.Background(), "")
 	require.ErrorContains(t, err, "k0s hasn't released v1.36.9+k0s.0 yet")
 
-	assert.Equal(t, "v1.36.8", NewestReleasedPatch(context.Background(), "v1.36.10"), "not out yet: the newest before it")
-	assert.Equal(t, "v1.36.6", NewestReleasedPatch(context.Background(), "v1.36.7"), "skipped: the one before")
-	assert.Equal(t, "v1.37.1", NewestReleasedPatch(context.Background(), "v1.37.1"), "none in its minor: kept")
+	newest := func(k8sVersion string) string {
+		v, found, err := NewestRelease(context.Background(), k8sVersion)
+		require.NoError(t, err)
+		if !found {
+			return "none"
+		}
+		return v
+	}
+	assert.Equal(t, "v1.36.8", newest("v1.36.10"), "not out yet: the newest before it")
+	assert.Equal(t, "v1.36.6", newest("v1.36.7"), "skipped: the one before")
+	assert.Equal(t, "none", newest("v1.37.1"), "none in its minor")
+	assert.Equal(t, "none", newest("v1.37.0"), "k0s starts at .1")
 
 	// Offline, k0sctl's download says what's wrong.
 	useTestCluster(t, "v1.36.9", "")
@@ -200,7 +209,8 @@ func TestRelease(t *testing.T) {
 	version, err = Release(context.Background(), "")
 	require.NoError(t, err)
 	assert.Equal(t, "v1.36.9+k0s.0", version)
-	assert.Equal(t, "v1.36.9", NewestReleasedPatch(context.Background(), "v1.36.9"), "offline: kept")
+	_, _, err = NewestRelease(context.Background(), "v1.36.9")
+	require.Error(t, err, "offline: an error, not a missing release")
 
 	// Rate limited or down, GitHub says nothing about the release: not an unreleased patch.
 	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -211,7 +221,8 @@ func TestRelease(t *testing.T) {
 	version, err = Release(context.Background(), "")
 	require.NoError(t, err)
 	assert.Equal(t, "v1.36.9+k0s.0", version)
-	assert.Equal(t, "v1.36.9", NewestReleasedPatch(context.Background(), "v1.36.9"))
+	_, _, err = NewestRelease(context.Background(), "v1.36.9")
+	require.Error(t, err)
 
 	// The machine runs a later build than GitHub showed: it's kept, as k0sctl refuses a downgrade.
 	version, err = Release(context.Background(), "v1.36.9+k0s.1")

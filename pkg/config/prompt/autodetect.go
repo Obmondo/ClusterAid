@@ -20,10 +20,8 @@ import (
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/storage/memory"
 
-	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils"
-	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k0s"
 )
 
 // autoDetectedConfig holds values resolved automatically without user interaction.
@@ -136,54 +134,6 @@ func kubePrometheusFor(k8sVersion, current string) string {
 		return current
 	}
 	return compatible[len(compatible)-1]
-}
-
-// builtInK3sImagesFn returns the K3s images built into clusteraid. Tests replace it.
-var builtInK3sImagesFn = parser.BuiltInK3sImages
-
-// k0sNewestReleasedPatchFn is k0s.NewestReleasedPatch. Tests replace it.
-var k0sNewestReleasedPatchFn = k0s.NewestReleasedPatch
-
-// k0sK8sVersion is the version local-k0s runs for version: k0s releases each Kubernetes minor
-// version from .1, so a .0 moves to the .1, and a patch k0s hasn't released yet moves to the
-// newest one it has.
-func k0sK8sVersion(version string) string {
-	if v, err := semver.NewVersion(version); err == nil && v.Patch() == 0 {
-		version = fmt.Sprintf("v%d.%d.1", v.Major(), v.Minor())
-	}
-	return k0sNewestReleasedPatchFn(context.Background(), version)
-}
-
-// localK8sVersion is the version Local runs for version: version itself when K3s has released it,
-// else the newest one K3s has released before it. Upstream ships a patch, or a minor version, days
-// before K3s does, and K3s skips some, like v1.34.0. The K3s versions are the images built into
-// clusteraid. Without one before version, version is left alone and bootstrap says what it runs.
-func localK8sVersion(version string) string {
-	wanted, err := semver.NewVersion(version)
-	if err != nil {
-		return version
-	}
-	images, err := builtInK3sImagesFn()
-	if err != nil {
-		return version
-	}
-
-	local, localVersion := version, (*semver.Version)(nil)
-	for _, image := range images {
-		for released := range image.Tags {
-			v, err := semver.NewVersion(released)
-			if err != nil || v.GreaterThan(wanted) {
-				continue
-			}
-			if v.Equal(wanted) {
-				return version
-			}
-			if localVersion == nil || v.GreaterThan(localVersion) {
-				local, localVersion = released, v
-			}
-		}
-	}
-	return local
 }
 
 // parseMinorVersion extracts the minor version number from a semver string like "v1.35.1".
