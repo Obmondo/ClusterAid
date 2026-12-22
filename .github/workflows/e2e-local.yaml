@@ -21,6 +21,7 @@ on:
       - "e2e/local/**"
       - "e2e/compose/**"
       - ".github/workflows/e2e-local.yaml"
+      - ".github/scripts/e2e-local-issue.sh"
 
 permissions:
   contents: read
@@ -34,6 +35,10 @@ jobs:
     name: e2e-local (${{ matrix.distribution }})
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    permissions:
+      contents: read
+      # Opens, comments on and closes the failure issue, outside pull requests.
+      issues: write
     strategy:
       fail-fast: false
       matrix:
@@ -70,10 +75,21 @@ jobs:
           echo "E2E_KUBEAID_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Run the ${{ matrix.distribution }} tests
-        run: go test -tags e2e_local -run '^${{ matrix.test }}$' -count=1 -timeout 140m -v ./e2e/local/
+        run: |
+          # The tee must not hide the tests' exit status.
+          set -o pipefail
+          go test -tags e2e_local -run '^${{ matrix.test }}$' -count=1 -timeout 140m -v ./e2e/local/ \
+            2>&1 | tee "$RUNNER_TEMP/e2e.log"
 
       - name: Show k0s and Gitea logs
         if: failure()
         run: |
           sudo journalctl -u k0scontroller --no-pager -n 300 || true
           docker compose -f e2e/compose/docker-compose.yaml logs --tail 200 || true
+
+      # A pull request shows its failure in its checks; a run nobody watches gets an issue instead.
+      - name: Open or close the failure issue
+        if: always() && github.event_name != 'pull_request' && (job.status == 'success' || job.status == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/e2e-local-issue.sh "${{ matrix.distribution }}" "${{ job.status }}" "$RUNNER_TEMP/e2e.log"
