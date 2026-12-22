@@ -39,7 +39,7 @@ import (
 // The Gitea from e2e/compose, with the admin it creates.
 const (
 	giteaAPI      = "https://localhost:3000/api/v1"
-	giteaUser     = "anantharam"
+	giteaUser     = "e2e-admin"
 	giteaPassword = "password" // betterleaks:allow : the throwaway Gitea in e2e/compose
 	giteaSSHPort  = "2222"
 )
@@ -87,8 +87,20 @@ func newCluster(t *testing.T, name, distribution, k8sVersion string) *cluster {
 		"title": "argocd", "key": argoCDKey, "read_only": true,
 	})
 
-	knownHosts, err := exec.Command("ssh-keyscan", "-p", giteaSSHPort, "-t", "ed25519", gitHost).Output()
+	// All host key types the server offers: Gitea's built-in SSH server does not offer every type.
+	scanned, err := exec.Command("ssh-keyscan", "-p", giteaSSHPort, gitHost).Output()
 	require.NoError(t, err, "ssh-keyscan of Gitea")
+	// ssh-keyscan exits 0 with no output when it gets no host key.
+	var hostKeys []string
+	for line := range strings.Lines(string(scanned)) {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		hostKeys = append(hostKeys, line)
+	}
+	require.NotEmpty(t, hostKeys, "ssh-keyscan -p %s %s returned no host keys: is Gitea's SSH server up?", giteaSSHPort, gitHost)
+	knownHosts := strings.Join(hostKeys, "\n")
 
 	general := fmt.Sprintf(`git:
   sshUsername: git
@@ -114,7 +126,7 @@ cluster:
 cloud:
   local:
     distribution: %s
-`, filepath.Join(c.dir, "push-key"), indentLines(strings.TrimSpace(string(knownHosts)), "    - "),
+`, filepath.Join(c.dir, "push-key"), indentLines(knownHosts, "    - "),
 		env(t, "E2E_KUBEAID_VERSION"), gitHost, giteaSSHPort, giteaUser, repo,
 		name, k8sVersion, filepath.Join(c.dir, "argocd-key"), distribution)
 	require.NoError(t, os.WriteFile(filepath.Join(c.dir, "general.yaml"), []byte(general), 0o600))

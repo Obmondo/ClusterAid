@@ -1,4 +1,4 @@
-name: enableitdk-gitea
+name: clusteraid-e2e
 
 x-gitea-healthcheck: &gitea-healthcheck
   healthcheck:
@@ -8,19 +8,19 @@ x-gitea-healthcheck: &gitea-healthcheck
     retries: 3
 
 services:
-  enableitdk-gitea:
-    container_name: enableitdk-gitea
-    image: gitea/gitea:1.22.1-rootless
+  gitea:
+    container_name: clusteraid-e2e-gitea
+    image: gitea/gitea:28.5.0-rootless
     networks:
       - k3d-management-cluster
-    hostname: enableitdk-gitea
+    hostname: gitea
     environment:
       # Controls access to the installation page.
       # When set to true, the installation page is not accessible.
       GITEA__security__INSTALL_LOCK: true
     volumes:
       - type: bind
-        source: ./configs/gitea/enableitdk/app.ini
+        source: ./configs/gitea/app.ini
         target: /etc/gitea/app.ini
       - ./configs/certs/gitea/gitea.crt:/etc/ssl/certs/gitea.crt:ro
       - ./configs/certs/gitea/gitea.key:/etc/ssl/private/gitea.key:ro
@@ -30,8 +30,8 @@ services:
       - |
         gitea migrate
         gitea admin user create \
-          --email anantharam@obmondo.com --username anantharam --password password \
-          --admin
+          --email e2e-admin@example.com --username e2e-admin --password password \
+          --admin --must-change-password=false
         exec /usr/local/bin/docker-entrypoint.sh
     ports:
       - 3000:3000
