@@ -804,7 +804,7 @@ func provisionMainClusterUsingKubeOne(ctx context.Context) {
 	kubeoneDir := path.Join(utils.GetClusterDir(), "kubeone")
 
 	assertControlPlaneHostsNotHalfInitialized(ctx)
-	assertBareMetalHostsPackageStateHealthy(ctx)
+	assertBareMetalHostsHealthy(ctx, false)
 
 	slog.InfoContext(ctx, "Provisioning main cluster using Kubermatic KubeOne")
 

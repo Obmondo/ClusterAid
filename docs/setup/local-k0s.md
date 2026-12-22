@@ -221,6 +221,8 @@ The config repository, the deploy keys and `$DEMO_DIR` stay, as for K3D: see
 | `port 6443 is taken, probably by another Kubernetes` | Another Kubernetes (k3s, microk8s, kind) runs on this machine. `sudo ss -ltnp sport = :6443` shows which. Stop it, or use [K3D](local-k3d.md) |
 | `k0s on this machine wasn't installed by this config` | It's another clusteraid config's cluster, or one installed by hand. Delete it with `clusteraid cluster delete main` and that config's `--configs-directory`, or `sudo k0s reset` |
 | `no node registered within 10m` | k0s's kubelet didn't start. `sudo journalctl -u k0scontroller` says why. `too many open files` there means the inotify limits are too low: `sudo sysctl -w fs.inotify.max_user_instances=8192` |
+| `its modules are gone from /lib/modules` | A kernel update replaced them and the machine wasn't rebooted. Reboot, then run it again. Once the node is Ready, a rerun at the same version only warns |
+| `A kernel update is waiting for a reboot` | Only a warning: k0s installs, but reboot first if you can |
 | The node never gets Ready on a Raspberry Pi | The memory cgroup is off. Add `cgroup_enable=memory cgroup_memory=1` to `/boot/firmware/cmdline.txt` and reboot |
 | `k0s releases each minor version from .1` | `cluster.k8sVersion` is a `.0` patch. Set it to the `.1` patch the error names, or later |
 | `k0s hasn't released … yet` | k0s releases each Kubernetes patch a few days after upstream. Set `cluster.k8sVersion` to an earlier patch, or wait |

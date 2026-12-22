@@ -233,8 +233,8 @@ func TestCheckConfig_BYOHHosts(t *testing.T) {
 	stubGitAccess(t, false, nil, nil)
 	origProvider, origHosts := globals.CloudProviderName, byohHostsCheckFn
 	t.Cleanup(func() { globals.CloudProviderName, byohHostsCheckFn = origProvider, origHosts })
-	byohHostsCheckFn = func(context.Context) error {
-		return errors.New("10.0.0.5: the control-plane virtual IP answers already")
+	byohHostsCheckFn = func(context.Context) ([]string, error) {
+		return nil, errors.New("10.0.0.5: the control-plane virtual IP answers already")
 	}
 
 	globals.CloudProviderName = constants.CloudProviderBYOH
@@ -242,6 +242,15 @@ func TestCheckConfig_BYOHHosts(t *testing.T) {
 	last := checks[len(checks)-1]
 	assert.Equal(t, "The BYOH hosts are ready", last.Name)
 	assert.EqualError(t, last.Err, "10.0.0.5: the control-plane virtual IP answers already")
+
+	// A host that runs a node already only warns.
+	byohHostsCheckFn = func(context.Context) ([]string, error) {
+		return []string{"10.0.0.6 runs kernel 6.8.0-50, but its modules are gone"}, nil
+	}
+	checks = CheckConfig(t.Context(), CheckConfigArgs{})
+	last = checks[len(checks)-1]
+	require.NoError(t, last.Err)
+	assert.Equal(t, "Host 10.0.0.6 runs kernel 6.8.0-50, but its modules are gone", last.Warning)
 
 	globals.CloudProviderName = constants.CloudProviderLocal
 	for _, check := range CheckConfig(t.Context(), CheckConfigArgs{}) {

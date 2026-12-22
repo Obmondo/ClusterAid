@@ -441,6 +441,20 @@ const (
 	nodeReadyHintAfter    = 4 * time.Minute
 )
 
+// AllNodesReady reports whether the cluster has nodes, and every one is Ready.
+func AllNodesReady(ctx context.Context, clusterClient client.Client) bool {
+	nodes := &coreV1.NodeList{}
+	if err := clusterClient.List(ctx, nodes); err != nil || len(nodes.Items) == 0 {
+		return false
+	}
+	for i := range nodes.Items {
+		if nodeReadyStatus(&nodes.Items[i]) != statusReady {
+			return false
+		}
+	}
+	return true
+}
+
 // nodesReadySince reports whether the cluster has nodes, every one Ready, whose kubelet renewed
 // its Lease after since.
 func nodesReadySince(ctx context.Context, clusterClient client.Client, since time.Time) bool {

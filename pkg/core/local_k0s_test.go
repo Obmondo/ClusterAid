@@ -239,3 +239,50 @@ func TestInstalledK0sBinaryAndVersion(t *testing.T) {
 	assert.Equal(t, flatcar, installedK0sBinary())
 	assert.Equal(t, "v1.36.8+k0s.1", installedK0sVersion(context.Background()))
 }
+
+const (
+	runningKernel    = "6.18.40"
+	noOtherReadyNode = "no other Ready node"
+)
+
+// A kernel update without a reboot stops a new install, whose node would never get Ready. A node
+// that runs already keeps its loaded modules, so a rerun goes on.
+func TestCheckLocalKernel(t *testing.T) {
+	origStale, origReady, origVersion := staleLocalKernelFn, localNodeReadyFn, installedK0sVersionFn
+	t.Cleanup(func() {
+		staleLocalKernelFn, localNodeReadyFn, installedK0sVersionFn = origStale, origReady, origVersion
+	})
+	const installedVersion = "v1.36.8+k0s.0"
+
+	const gone = "this machine runs kernel " + runningKernel + ", but its modules are gone"
+	tests := []struct {
+		name      string
+		running   string
+		installed bool
+		ready     bool
+		target    string
+		wantErr   string
+	}{
+		{name: "modules there", target: installedVersion},
+		{name: "new install, modules gone", running: runningKernel, target: installedVersion, wantErr: gone},
+		// The first run failed on the stale kernel: a rerun would fail the same way.
+		{name: "k0s installed, node never Ready", running: runningKernel, installed: true, target: installedVersion, wantErr: gone},
+		{name: "k0s runs, node Ready", running: runningKernel, installed: true, ready: true, target: installedVersion},
+		{name: "upgrade of the only node", running: runningKernel, installed: true, ready: true, target: "v1.37.2+k0s.0", wantErr: noOtherReadyNode},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k0sIsInstalled(t, tt.installed)
+			staleLocalKernelFn = func(context.Context) (string, error) { return tt.running, nil }
+			localNodeReadyFn = func(context.Context) bool { return tt.ready }
+			installedK0sVersionFn = func(context.Context) string { return installedVersion }
+
+			err := checkLocalKernel(t.Context(), tt.target)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}

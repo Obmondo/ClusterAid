@@ -57,21 +57,26 @@ func CheckConfig(ctx context.Context, args CheckConfigArgs) []ConfigCheck {
 	checks = append(checks, dockerChecks(ctx, globals.CloudProviderName, args.SkipMonitoringSetup)...)
 	checks = append(checks, gitAccessChecks(ctx)...)
 	if globals.CloudProviderName == constants.CloudProviderBYOH {
-		checks = append(checks, ConfigCheck{Name: "The BYOH hosts are ready", Err: byohHostsCheckFn(ctx)})
+		warnings, err := byohHostsCheckFn(ctx)
+		check := ConfigCheck{Name: "The BYOH hosts are ready", Err: err}
+		if len(warnings) > 0 {
+			check.Warning = "Host " + strings.Join(warnings, "\nHost ")
+		}
+		checks = append(checks, check)
 	}
 	return checks
 }
 
 // byohHostsCheck is bootstrap's BYOH preflight, without stopping: every host is reachable and ready,
 // and the control-plane virtual IP is free unless a host runs a node already.
-func byohHostsCheck(ctx context.Context) error {
+func byohHostsCheck(ctx context.Context) ([]string, error) {
 	provider := byohProvider()
 	if provider == nil {
-		return errors.New("the BYOH cloud provider isn't set up")
+		return nil, errors.New("the BYOH cloud provider isn't set up")
 	}
 	clusterExists, err := provider.NodeRunningOnAnyHost(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return provider.CheckHosts(ctx, "", !clusterExists)
 }

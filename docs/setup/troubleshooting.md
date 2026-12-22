@@ -63,6 +63,25 @@ Common causes: a stalled image pull, an etcd port-bind failure, or a cert SAN mi
 toggle must set `delete` and `rebuild` together — if your `clusteraid` predates that
 fix, toggle protection off manually before deleting.
 
+## Your own machines (local-k0s, BYOH, bare metal)
+
+### `its modules are gone from /lib/modules`
+
+A kernel update replaced the running kernel's modules, and the machine wasn't
+rebooted. The CNI can't load the network modules it needs, so the nodes would never
+get Ready (on k0s, kube-router logs `ipset: Kernel error received: set type not
+supported`). Reboot the machine and run the command again.
+
+It stops the run when the machine's node isn't Ready: a new machine, or one where
+an earlier run failed on this. A machine whose node is Ready keeps the modules it
+has loaded, so `cluster bootstrap` reruns and `cluster sync` go on with a warning.
+Reboot it when you can.
+
+`cluster upgrade` stops too, unless another Ready node has a kernel with its
+modules. An upgrade restarts the network, which may need a module the machine
+can't load. On a single node, local k0s included, that would take the cluster
+down until a reboot, so reboot first.
+
 ## Sealed Secrets
 
 - The Sealed Secrets controller has **different keys on the management vs the main
