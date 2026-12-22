@@ -1,4 +1,89 @@
 - - -
+## v0.35.0 - 2026-12-22
+#### Features
+- (**baremetal,byoh**) run the same kernel check on every host - (1648103) - Shivam
+- (**k0s**) stop when a kernel update left the running kernel no modules - (e689055) - Shivam
+#### Bug Fixes
+- (**bootstrap**) never give ArgoCD's deploy key write access - (f9def09) - Ashish Jaiswal
+- (**byoh,baremetal**) warn instead of stopping for hosts that run a node - (47c2f69) - Ashish Jaiswal
+- (**config**) keep bootstrap off GitHub when the keys are added by hand - (8d02f9d) - Ashish Jaiswal
+- (**github**) stop retrying a merge once every attempt is spent - (05e5e7c) - Ashish Jaiswal
+- (**k0s**) tell this config's cluster from others, and keep versions safe - (f74aaa1) - Ashish Jaiswal
+- (**k0s**) only stop a new install when the kernel's modules are gone - (c85493e) - Ashish Jaiswal
+- (**kernel**) decide by whether the node is Ready, and stop upgrades of the only node - (2929b37) - Ashish Jaiswal
+- (**local**) ask who should reach the cluster's API for k0s too - (64bcd94) - Ashish Jaiswal
+#### Documentation
+- (**cluster-api**) describe worker capacity as it is, and the move back to K3D - (4ed9b89) - Ashish Jaiswal
+- (**local-k0s**) run clusteraid on the machine that becomes the cluster - (9fb14be) - Ashish Jaiswal
+- add the stale kernel error to troubleshooting - (59e3a43) - Shivam
+#### Tests
+- (**e2e**) say the k0s kernel-modules failure is expected - (8323131) - Ashish Jaiswal
+- (**e2e**) quote the Gitea host keys in the test config - (3bb2fa4) - Ashish Jaiswal
+- (**e2e**) give the test Gitea only an ed25519 SSH host key - (b7969b3) - Ashish Jaiswal
+- (**e2e**) run the latest Gitea, with neutral names - (aab0629) - Ashish Jaiswal
+- (**e2e**) ignore the test Gitea password in the commit before its allow comment - (b149436) - Ashish Jaiswal
+- (**e2e**) allow the test Gitea's password, and run on release tags - (3f288c2) - Ashish Jaiswal
+- (**e2e**) install local k0s and K3D clusters on a GitHub runner - (5183075) - Ashish Jaiswal
+#### Continuous Integration
+- (**e2e-local**) run the local e2e tests on arm64 too - (9a0a76c) - Ashish Jaiswal
+- (**e2e-local**) keep one issue open per distribution while its tests fail - (b82bb04) - Ashish Jaiswal
+- (**release**) publish rc tags as pre-releases - (42e71f7) - Shivam
+- pin Actions by commit, drop stored tokens, scope write access - (f05c29d) - Ashish Jaiswal
+- run only the checks a change needs - (6e51168) - Ashish Jaiswal
+#### Miscellaneous Chores
+- (**k8s**) refresh the EOL data now that Kubernetes 1.38 is out - (ce15d40) - Shivam
+
+- - -
+
+## v0.34.1-rc.1 - 2026-12-21
+#### Features
+- (**bootstrap**) add missing deploy keys on GitHub, and make ArgoCD's read-only - (7c59790) - Shivam
+- (**bootstrap**) open and merge the pull request on GitHub - (1c3c9b8) - Shivam
+- (**cluster**) upgrade a Local k0s cluster in place - (4fd90f8) - Shivam
+- (**config**) add cloud.local.distribution, k3d or k0s - (7dfd450) - Shivam
+- (**config**) pick the repo and add its deploy keys on GitHub, and show how by hand - (8a43649) - Shivam
+- (**config**) title deploy keys after their key files - (7d93980) - Shivam
+- (**core**) give a Local k0s cluster the LocalPV provisioner as its default StorageClass - (7aa69d4) - Shivam
+- (**core**) install and delete k0s on this machine for a Local k0s cluster - (70de03c) - Shivam
+- (**githubapp**) log in with the device code only, so releases carry no client secret - (8d140eb) - Shivam
+- (**githubapp**) log in as the clusteraid GitHub App, and add deploy keys and pull requests - (a786986) - Shivam
+- (**k0s**) write the k0sctl config, find k0s releases and write the kubeconfigs - (58e4a22) - Shivam
+- (**kubernetes**) wait for nodes Ready after a kubelet restart, and share the control-plane relabel - (851ddd0) - Shivam
+- (**lockdown**) open the pull request on GitHub, for review - (1603014) - Shivam
+- (**progress**) keep the spinner running under KubeOne and k0sctl output - (09c57c9) - Shivam
+- (**prompt**) number the first two steps before the provider is picked - (ba1169d) - Shivam
+- (**prompt**) ask local-k0s about NetBird, security and Obmondo support - (2801599) - Shivam
+- (**prompt**) offer local-k0s in config generate - (25d9eed) - Shivam
+- own dependency license checks - (f3aff64) - rishi
+- disclose platform and dependency licenses - (c24a494) - rishi
+#### Bug Fixes
+- (**argocd**) log the retries while ArgoCD restarts as warnings - (f6e1982) - Shivam
+- (**ci**) run the license check on Go 1.26.12, the version go.mod requires - (0521b80) - Shivam
+- (**config**) ask for the Git host, not an existing repo, since a new one can be created - (0f255f0) - Shivam
+- (**core**) keep the security Apps and Git CA bundle on Local clusters - (82463d0) - Shivam
+- (**github**) wait for the app install on public repos, keep ArgoCD's key, squash when merge commits are off - (4848ba1) - Shivam
+- (**githubapp**) wait for the install once, check merge state, keep keys on refusal, skip login without a terminal - (dff2d6f) - Shivam
+- (**k0s**) keep every inotify limit in the sysctl file, pick fresh CIDRs when k0s isn't installed, and resolve the release once - (26adece) - Shivam
+- (**k0s**) only take the k0s path on Local, keep bootstrap reruns to one minor version, and find k0s on Flatcar - (35d7556) - Shivam
+- (**progress**) erase a box by the rows it took, not a saved cursor - (55eebf4) - Shivam
+- remove duplicate license prompt - (ac39270) - rishi
+#### Documentation
+- (**k0s**) say where the kubeconfig is without --configs-directory, and how to use k0sctl with the saved config - (bbc7283) - Shivam
+- add the Local k0s guide - (381ca89) - Shivam
+- cover the GitHub App login, and adding deploy keys by hand - (a98c7f4) - Shivam
+- tighten the Cluster API doc after the rename - (6d83a6f) - Ashish Jaiswal
+- explain relationship with Cluster API - (7055020) - rishi
+- disclose default KubeAid license - (853b839) - rishi
+#### Tests
+- (**e2e**) drive the GitHub flow against a fake GitHub - (1eb211b) - Shivam
+#### Build system
+- replace k0sctl's aurora with a plain-text stand-in, as the Unlicense isn't on CNCF's allowlist - (9b6f486) - Shivam
+- pass the GitHub App client ID and secret to release builds - (1466634) - Shivam
+#### Miscellaneous Chores
+- (**version**) v0.34.1-rc.1 - (d3cba53) - Sidharth Jawale
+
+- - -
+
 ## v0.34.1-rc.1 - 2026-12-19
 #### Features
 - (**bootstrap**) add missing deploy keys on GitHub, and make ArgoCD's read-only - (7c59790) - Shivam
