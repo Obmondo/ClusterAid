@@ -40,7 +40,7 @@ import (
 const (
 	giteaAPI      = "https://localhost:3000/api/v1"
 	giteaUser     = "anantharam"
-	giteaPassword = "password"
+	giteaPassword = "password" // betterleaks:allow : the throwaway Gitea in e2e/compose
 	giteaSSHPort  = "2222"
 )
 

@@ -1,13 +1,18 @@
 name: E2E local
 
 # Installs local k0s and local K3D clusters on the runner with the clusteraid binary, against the
-# Gitea from e2e/compose. The runner is a throwaway VM with systemd and passwordless sudo, which
-# k0s needs; the tests break it on purpose, like hiding the kernel's modules.
+# Gitea from e2e/compose: daily, on every release tag, and on pull requests touching the code they
+# cover. The runner is a throwaway VM with systemd and passwordless sudo, which k0s needs; the
+# tests break it on purpose, like hiding the kernel's modules.
 
 on:
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
+  # Every release, like release.yaml.
+  push:
+    tags:
+      - "*"
   pull_request:
     paths:
       - "pkg/core/**"
