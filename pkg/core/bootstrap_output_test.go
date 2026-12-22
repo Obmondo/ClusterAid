@@ -350,15 +350,22 @@ func TestGitHubAppStep(t *testing.T) {
 	orig := appSettingsURLFn
 	t.Cleanup(func() { appSettingsURLFn = orig })
 
-	appSettingsURLFn = func(context.Context, string) string { return "" }
+	appSettingsURLFn = func(context.Context, string) (string, string) { return "", "" }
 	assert.Empty(t, githubAppStep(t.Context()))
 
-	appSettingsURLFn = func(_ context.Context, repoURL string) string {
+	appSettingsURLFn = func(_ context.Context, repoURL string) (string, string) {
 		assert.Equal(t, "git@github.com:acme/platform-config.git", repoURL)
-		return "https://github.com/organizations/acme/settings/installations/22"
+		return "https://github.com/organizations/acme/settings/installations/22", "acme"
 	}
 	out := ui.RenderSteps(githubAppStep(t.Context()))
 	assert.Contains(t, out, "Remove it, or its access to the config repo, here:")
 	assert.Contains(t, out, "     https://github.com/organizations/acme/settings/installations/22")
+	assert.Contains(t, out, "Only an owner of acme can open it")
 	assert.Contains(t, out, "didn't keep your GitHub login")
+
+	// A personal account opens its own page.
+	appSettingsURLFn = func(context.Context, string) (string, string) {
+		return "https://github.com/settings/installations/11", ""
+	}
+	assert.NotContains(t, ui.RenderSteps(githubAppStep(t.Context())), "Only an owner")
 }

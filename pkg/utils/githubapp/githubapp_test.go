@@ -620,14 +620,24 @@ func TestOldTokenFileIsDeleted(t *testing.T) {
 // The settings page of the repo owner's installation, and nothing when the run didn't log in.
 func TestAppSettingsURL(t *testing.T) {
 	useTestApp(t)
-	assert.Empty(t, AppSettingsURL(context.Background(), repoURL), "no login in this run, and it doesn't ask for one")
+	settingsURL, _ := AppSettingsURL(context.Background(), repoURL)
+	assert.Empty(t, settingsURL, "no login in this run, and it doesn't ask for one")
 
 	fakeAPI(t, map[string]http.HandlerFunc{
 		"GET /user/installations": reply(http.StatusOK, `{"installations":[
 			{"id":11,"account":{"login":"shivam","type":"User"}},
 			{"id":22,"account":{"login":"Acme","type":"Organization"}}]}`),
 	})
-	assert.Equal(t, webURL+"/organizations/Acme/settings/installations/22", AppSettingsURL(context.Background(), repoURL))
-	assert.Empty(t, AppSettingsURL(context.Background(), "git@github.com:someone-else/repo.git"))
-	assert.Empty(t, AppSettingsURL(context.Background(), "ssh://git@gitea.acme.com/ops/repo.git"))
+	settingsURL, org := AppSettingsURL(context.Background(), repoURL)
+	assert.Equal(t, webURL+"/organizations/Acme/settings/installations/22", settingsURL)
+	assert.Equal(t, "Acme", org, "only its owners can open the org's page")
+
+	settingsURL, org = AppSettingsURL(context.Background(), "git@github.com:shivam/kubeaid-config.git")
+	assert.Equal(t, webURL+"/settings/installations/11", settingsURL)
+	assert.Empty(t, org)
+
+	for _, other := range []string{"git@github.com:someone-else/repo.git", "ssh://git@gitea.acme.com/ops/repo.git"} {
+		settingsURL, _ = AppSettingsURL(context.Background(), other)
+		assert.Empty(t, settingsURL, other)
+	}
 }

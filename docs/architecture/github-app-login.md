@@ -26,7 +26,8 @@ On GitHub:
 1. Login. clusteraid logs in (see [Login](#login)). It keeps no login
    between runs. `config generate` ends by offering to bootstrap the
    cluster now, which reuses the login; `cluster bootstrap` run later asks
-   again.
+   again. Now is preselected only on Local: elsewhere bootstrap creates paid
+   servers, so it starts on Later.
 2. Pick the repository. The list has the repositories the user reaches
    through the app, sorted so the likely one comes first: `kubeaid` in the
    name, then `config`, then empty repositories, then the most recently
@@ -219,7 +220,7 @@ Obmondo registers the app once, under the Obmondo organization:
 |---|---|
 | Name | `clusteraid` (the install link uses it; change `githubapp.AppSlug` if it differs) |
 | Callback URL | None |
-| Expire user authorization tokens | Off. A login lasts one run anyway. With it on, a token also stops working 8 hours after the login; clusteraid refreshes it in a longer run, which a device code login can do without the client secret |
+| Expire user authorization tokens | On. A token stops working 8 hours after the login, so one that leaks out of a run doesn't last. clusteraid refreshes it in a longer run, which a device code login can do without the client secret |
 | Enable Device Flow | On |
 | Webhook | Off |
 | Repository permissions | Administration: write (deploy keys), Contents: write, Pull requests: write |

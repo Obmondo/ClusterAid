@@ -352,16 +352,20 @@ var appSettingsURLFn = githubapp.AppSettingsURL
 // githubAppStep says where to remove the clusteraid GitHub App from the config repo, when this run
 // used it.
 func githubAppStep(ctx context.Context) []ui.Step {
-	settingsURL := appSettingsURLFn(ctx, config.ParsedGeneralConfig.Forks.KubeaidConfigFork.URL)
+	settingsURL, org := appSettingsURLFn(ctx, config.ParsedGeneralConfig.Forks.KubeaidConfigFork.URL)
 	if settingsURL == "" {
 		return nil
 	}
+	notes := []string{
+		"clusteraid didn't keep your GitHub login. The deploy keys stay, so ArgoCD keeps syncing.",
+		"Without the app, later commands give you a link to open each pull request yourself.",
+	}
+	if org != "" {
+		notes = append([]string{"Only an owner of " + org + " can open it: ask one if it doesn't open for you."}, notes...)
+	}
 	return []ui.Step{{
-		Text: "Done with the " + githubapp.AppSlug + " GitHub App? Remove it, or its access to the config repo, here:",
-		Body: []string{"     " + settingsURL},
-		Notes: []string{
-			"clusteraid didn't keep your GitHub login. The deploy keys stay, so ArgoCD keeps syncing.",
-			"Without the app, later commands give you a link to open each pull request yourself.",
-		},
+		Text:  "Done with the " + githubapp.AppSlug + " GitHub App? Remove it, or its access to the config repo, here:",
+		Body:  []string{"     " + settingsURL},
+		Notes: notes,
 	}}
 }
