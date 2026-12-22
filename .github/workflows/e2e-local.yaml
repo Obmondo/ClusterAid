@@ -32,8 +32,8 @@ concurrency:
 
 jobs:
   e2e-local:
-    name: e2e-local (${{ matrix.distribution }})
-    runs-on: ubuntu-latest
+    name: e2e-local (${{ matrix.distribution }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
       contents: read
@@ -42,11 +42,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        distribution: [k0s, k3d]
+        arch: [amd64, arm64]
         include:
           - distribution: k0s
             test: TestLocalK0s
           - distribution: k3d
             test: TestLocalK3D
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -92,4 +98,4 @@ jobs:
         if: always() && github.event_name != 'pull_request' && (job.status == 'success' || job.status == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/e2e-local-issue.sh "${{ matrix.distribution }}" "${{ job.status }}" "$RUNNER_TEMP/e2e.log"
+        run: .github/scripts/e2e-local-issue.sh "${{ matrix.distribution }}" "${{ matrix.arch }}" "${{ job.status }}" "$RUNNER_TEMP/e2e.log"
