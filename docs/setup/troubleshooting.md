@@ -72,6 +72,10 @@ rebooted. The CNI can't load the network modules it needs, so the nodes would ne
 get Ready (on k0s, kube-router logs `ipset: Kernel error received: set type not
 supported`). Reboot the machine and run the command again.
 
+This stops only a machine that doesn't run a Kubernetes node yet. One that does
+keeps the modules it has loaded, so `cluster bootstrap` reruns, `cluster sync` and
+`cluster upgrade` go on with a warning. Reboot it when you can.
+
 ## Sealed Secrets
 
 - The Sealed Secrets controller has **different keys on the management vs the main

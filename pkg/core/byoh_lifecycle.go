@@ -108,10 +108,18 @@ func preflightBYOHHosts(ctx context.Context, provider *byoh.BYOH) {
 	assert.AssertErrNil(ctx, err, "Failed checking the BYOH hosts")
 
 	release := bar.InProgress("Checking the BYOH hosts")
-	err = provider.CheckHosts(ctx, "", !clusterExists)
+	warnings, err := provider.CheckHosts(ctx, "", !clusterExists)
 	release()
 	assert.AssertErrNil(ctx, err, "The BYOH hosts aren't ready")
+	printHostWarnings(ctx, warnings)
 	bar.Substep("BYOH hosts ready")
+}
+
+// printHostWarnings prints what the host checks found that doesn't stop the run, one host a line.
+func printHostWarnings(ctx context.Context, warnings []string) {
+	for _, warning := range warnings {
+		printWarning(ctx, "Host "+warning, "")
+	}
 }
 
 // onboardBYOHHosts installs the BYOH agent on every host in general.yaml that doesn't run it yet.

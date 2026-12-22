@@ -297,7 +297,7 @@ func TestCheckHosts(t *testing.T) {
 		"10.97.0.11": {hostName: "node", preflight: "checking\nPROBLEM: uses cgroup v1 : Kubernetes v1.35 and newer need cgroup v2\n"},
 		"10.97.0.21": {hostName: "NODE"}, // the same host name once normalized
 	}
-	err := providerFor(sessions).CheckHosts(context.Background(), "https://10.97.0.1:6550", true)
+	_, err := providerFor(sessions).CheckHosts(context.Background(), "https://10.97.0.1:6550", true)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "10.97.0.11 : uses cgroup v1")
 	assert.Equal(t, 1, strings.Count(err.Error(), "uses cgroup v1"))
@@ -314,14 +314,31 @@ func TestCheckHosts(t *testing.T) {
 			"10.97.0.11": {hostName: "cp1", preflight: taken},
 			"10.97.0.21": {hostName: "w1", preflight: taken},
 		}
-		err := providerFor(sessions).CheckHosts(context.Background(), "", true)
+		_, err := providerFor(sessions).CheckHosts(context.Background(), "", true)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "10.97.0.11, 10.97.0.21 : something already answers")
 		assert.Equal(t, 1, strings.Count(err.Error(), "already answers"))
 	})
 
+	// A host that runs a node already only warns, so cluster sync goes on.
+	t.Run("a warning doesn't stop the run", func(t *testing.T) {
+		sessions := map[string]*fakeSession{
+			"10.97.0.11": {hostName: "cp1", preflight: "WARNING: runs kernel 6.8.0-50, but its modules are gone\n"},
+			"10.97.0.21": {hostName: "w1"},
+		}
+		warnings, err := providerFor(sessions).CheckHosts(context.Background(), "", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"10.97.0.11 runs kernel 6.8.0-50, but its modules are gone"}, warnings)
+
+		script := sessions["10.97.0.11"].scripts[0]
+		assert.Contains(t, script, `warning "runs kernel ${stale_kernel}, but its modules are gone`)
+		assert.Contains(t, script, `problem "runs kernel ${stale_kernel}, but its modules are gone`)
+	})
+
 	sessions = map[string]*fakeSession{"10.97.0.11": {hostName: "cp1"}, "10.97.0.21": {hostName: "w1"}}
-	require.NoError(t, providerFor(sessions).CheckHosts(context.Background(), "", false))
+	warnings, err := providerFor(sessions).CheckHosts(context.Background(), "", false)
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
 	assert.NotContains(t, sessions["10.97.0.11"].scripts[0], "ping -c 1")
 	assert.NotContains(t, sessions["10.97.0.11"].scripts[0], "/version")
 }

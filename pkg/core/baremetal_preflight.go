@@ -63,9 +63,13 @@ Clean the host and rerun :
 	}
 }
 
+// kubeletKubeconfigPath is there once kubeadm has joined the host as a node.
+const kubeletKubeconfigPath = "/etc/kubernetes/kubelet.conf"
+
 // assertBareMetalHostsHealthy SSHes into every Bare Metal host and fails fast when :
-//   - the running kernel's modules are gone (see kernel.StaleCheck), so the nodes would never
-//     get Ready.
+//   - the running kernel's modules are gone (see kernel.StaleCheck) on a host that doesn't run a
+//     node yet, so its node would never get Ready. A host that runs one keeps the modules it has
+//     loaded, so it only gets a warning, and sync and upgrade go on.
 //   - the package manager state is broken ('apt-get check' fails) - an interrupted install
 //     leaves unmet dependencies, and KubeOne's very first 'apt-get install' would die with
 //     'E: Unmet dependencies' minutes in. Non-Debian hosts (no apt-get) are skipped.
@@ -86,11 +90,19 @@ func assertBareMetalHostsHealthy(ctx context.Context) {
 			"! command -v apt-get >/dev/null 2>&1 || sudo apt-get check -qq",
 		)
 		staleKernel, _, _, _ := connection.Exec(kernel.StaleCheck)
+		staleKernel = strings.TrimSpace(staleKernel)
+		runsNode := false
+		if staleKernel != "" {
+			_, _, _, nodeErr := connection.Exec("test -e " + kubeletKubeconfigPath)
+			runsNode = nodeErr == nil
+		}
 		connection.Close()
 
 		hostAddress := bareMetalHostAddress(host)
-		staleKernel = strings.TrimSpace(staleKernel)
-		assert.Assert(ctx, staleKernel == "", "Host "+hostAddress+" "+kernel.StaleProblem(staleKernel))
+		if runsNode {
+			printWarning(ctx, "Host "+hostAddress+" "+kernel.StaleWarning(staleKernel), "")
+		}
+		assert.Assert(ctx, staleKernel == "" || runsNode, "Host "+hostAddress+" "+kernel.StaleProblem(staleKernel))
 		assert.Assert(ctx, err == nil, fmt.Sprintf(
 			`Package manager state on host %s is broken ('apt-get check' failed) - an interrupted install left unmet dependencies, and KubeOne's package installation would die on it.
 
