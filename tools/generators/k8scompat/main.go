@@ -1,0 +1,428 @@
+// Copyright 2026 Obmondo
+// SPDX-License-Identifier: Apache-2.0
+
+// k8scompat regenerates pkg/compatibility/k8s-compatibility.yaml from :
+//   - KubeAid's latest release : the Cluster API and BYOH versions its capi-cluster chart pins,
+//     and the kube-prometheus releases it vendors;
+//   - Cluster API's versions page, on main and on the pinned release's branch;
+//   - kube-prometheus's README, for the Kubernetes versions each release supports;
+//   - quay.io, for the BYOH agent bundle's digest.
+//
+// Rows it can't fetch again, like Cluster API releases no longer on the versions page, are kept.
+// When a source can't be reached, it keeps the file as it is. Run it with `make fetch-k8s-eol`.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/version"
+	"sigs.k8s.io/yaml"
+
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
+)
+
+const filePath = "pkg/compatibility/k8s-compatibility.yaml"
+
+// Sources, overridable for a fork of KubeAid.
+var (
+	kubeAidRepo        = envOr("KUBEAID_REPO", "Obmondo/KubeAid")
+	githubAPI          = envOr("GITHUB_API_URL", "https://api.github.com")
+	githubRaw          = envOr("GITHUB_RAW_URL", "https://raw.githubusercontent.com")
+	clusterAPIVersions = "kubernetes-sigs/cluster-api/%s/docs/book/src/reference/versions.md"
+	kubePrometheusDocs = "prometheus-operator/kube-prometheus/main/README.md"
+	byohAgentTagsURL   = "https://quay.io/api/v1/repository/platform9/cluster-api-provider-bringyourownhost/agent/tag/?specificTag="
+)
+
+func main() {
+	current, err := os.ReadFile(filePath)
+	if err != nil {
+		log.Fatalf("k8scompat: reading %s: %v", filePath, err)
+	}
+	existing, err := compatibility.Parse(current)
+	if err != nil {
+		log.Fatalf("k8scompat: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	refreshed, notes, err := refresh(ctx, existing)
+	cancel()
+	if err != nil {
+		log.Printf("k8scompat: %v, keeping %s", err, filePath)
+		return
+	}
+	for _, note := range notes {
+		log.Printf("k8scompat: %s", note)
+	}
+
+	out := render(refreshed)
+	if string(out) == string(current) {
+		return
+	}
+	if err := os.WriteFile(filePath, out, 0o600); err != nil {
+		log.Fatalf("k8scompat: writing %s: %v", filePath, err)
+	}
+	log.Printf("k8scompat: refreshed %s", filePath)
+}
+
+// refresh fetches every source, and returns the file they make with notes for the reviewer.
+func refresh(ctx context.Context, existing compatibility.File) (compatibility.File, []string, error) {
+	var notes []string
+	release, err := latestKubeAidRelease(ctx)
+	if err != nil {
+		return compatibility.File{}, nil, err
+	}
+
+	values, err := fetch(ctx, fmt.Sprintf("%s/%s/%s/argocd-helm-charts/capi-cluster/values.yaml", githubRaw, kubeAidRepo, release))
+	if err != nil {
+		return compatibility.File{}, nil, err
+	}
+	clusterAPI, byohVersion, err := parseCAPIClusterValues(values)
+	if err != nil {
+		return compatibility.File{}, nil, err
+	}
+
+	byoh := existing.KubeAid.BYOH
+	if byohVersion != byoh.Version {
+		digest, err := byohAgentDigest(ctx, byohVersion)
+		if err != nil {
+			return compatibility.File{}, nil, err
+		}
+		byoh = compatibility.BYOH{Version: byohVersion, AgentBundleDigest: digest}
+		notes = append(notes, "BYOH moved to "+byohVersion+" : check the agent bundle digest")
+	}
+
+	rows := existing.ClusterAPI
+	pinned := version.MustParseSemantic(clusterAPI)
+	for _, branch := range []string{"main", fmt.Sprintf("release-%d.%d", pinned.Major(), pinned.Minor())} {
+		page, err := fetch(ctx, githubRaw+"/"+fmt.Sprintf(clusterAPIVersions, branch))
+		if err != nil {
+			return compatibility.File{}, nil, err
+		}
+		rows = mergeClusterAPIRows(rows, parseClusterAPITable(page))
+	}
+
+	vendored, err := kubeAidKubePrometheusReleases(ctx, release)
+	if err != nil {
+		return compatibility.File{}, nil, err
+	}
+	readme, err := fetch(ctx, githubRaw+"/"+kubePrometheusDocs)
+	if err != nil {
+		return compatibility.File{}, nil, err
+	}
+	supported := parseKubePrometheusTable(readme)
+	kubePrometheus := map[string][]string{}
+	for _, release := range vendored {
+		parsed, err := version.ParseSemantic(release)
+		if err != nil {
+			continue
+		}
+		branch := fmt.Sprintf("release-%d.%d", parsed.Major(), parsed.Minor())
+		switch minors, ok := supported[branch]; {
+		case ok:
+			kubePrometheus[release] = minors
+			if !slices.Equal(minors, existing.KubePrometheus[release]) {
+				notes = append(notes, "kube-prometheus "+release+" : check its Kubernetes versions against kube-prometheus's README")
+			}
+		case existing.KubePrometheus[release] != nil:
+			kubePrometheus[release] = existing.KubePrometheus[release]
+		default:
+			kubePrometheus[release] = []string{}
+			notes = append(notes, "kube-prometheus "+release+" isn't in kube-prometheus's README : fill in its Kubernetes versions")
+		}
+	}
+
+	return compatibility.File{
+		KubeAid:        compatibility.KubeAid{Release: release, ClusterAPI: clusterAPI, BYOH: byoh},
+		ClusterAPI:     rows,
+		KubePrometheus: kubePrometheus,
+	}, notes, nil
+}
+
+func latestKubeAidRelease(ctx context.Context) (string, error) {
+	body, err := fetch(ctx, fmt.Sprintf("%s/repos/%s/releases/latest", githubAPI, kubeAidRepo))
+	if err != nil {
+		return "", err
+	}
+	var release struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.Unmarshal(body, &release); err != nil || release.TagName == "" {
+		return "", fmt.Errorf("reading KubeAid's latest release: %v", err)
+	}
+	return release.TagName, nil
+}
+
+func kubeAidKubePrometheusReleases(ctx context.Context, release string) ([]string, error) {
+	body, err := fetch(ctx, fmt.Sprintf("%s/repos/%s/contents/build/kube-prometheus/libraries?ref=%s",
+		githubAPI, kubeAidRepo, release))
+	if err != nil {
+		return nil, err
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(body, &entries); err != nil {
+		return nil, fmt.Errorf("listing KubeAid %s's kube-prometheus releases: %w", release, err)
+	}
+	var releases []string
+	for _, entry := range entries {
+		if entry.Type == "dir" && strings.HasPrefix(entry.Name, "v") {
+			releases = append(releases, entry.Name)
+		}
+	}
+	if len(releases) == 0 {
+		return nil, fmt.Errorf("KubeAid %s vendors no kube-prometheus release", release)
+	}
+	return releases, nil
+}
+
+func byohAgentDigest(ctx context.Context, tag string) (string, error) {
+	body, err := fetch(ctx, byohAgentTagsURL+tag)
+	if err != nil {
+		return "", err
+	}
+	var tags struct {
+		Tags []struct {
+			Name   string `json:"name"`
+			Digest string `json:"manifest_digest"`
+		} `json:"tags"`
+	}
+	if err := json.Unmarshal(body, &tags); err != nil {
+		return "", fmt.Errorf("reading the BYOH agent bundle's tags: %w", err)
+	}
+	for _, t := range tags.Tags {
+		if t.Name == tag && strings.HasPrefix(t.Digest, "sha256:") {
+			return t.Digest, nil
+		}
+	}
+	return "", fmt.Errorf("quay.io has no BYOH agent bundle %s", tag)
+}
+
+// parseCAPIClusterValues reads global.clusterAPI.version and global.byoh.version from KubeAid's
+// capi-cluster chart.
+func parseCAPIClusterValues(content []byte) (clusterAPI, byoh string, err error) {
+	var values struct {
+		Global struct {
+			ClusterAPI struct {
+				Version string `json:"version"`
+			} `json:"clusterAPI"`
+			BYOH struct {
+				Version string `json:"version"`
+			} `json:"byoh"`
+		} `json:"global"`
+	}
+	if err := yaml.Unmarshal(content, &values); err != nil {
+		return "", "", fmt.Errorf("parsing KubeAid's capi-cluster values: %w", err)
+	}
+	if _, err := version.ParseSemantic(values.Global.ClusterAPI.Version); err != nil {
+		return "", "", fmt.Errorf("KubeAid's capi-cluster values: global.clusterAPI.version: %w", err)
+	}
+	if values.Global.BYOH.Version == "" {
+		return "", "", fmt.Errorf("KubeAid's capi-cluster values have no global.byoh.version")
+	}
+	return values.Global.ClusterAPI.Version, values.Global.BYOH.Version, nil
+}
+
+var (
+	kubernetesRow = regexp.MustCompile(`Kubernetes (v1\.\d+)`)
+	atLeast       = regexp.MustCompile(`>= *(v\d+\.\d+\.\d+)`)
+	minorHeader   = regexp.MustCompile(`^(v\d+\.\d+)\b`)
+)
+
+// parseClusterAPITable reads the core provider table of Cluster API's versions page. A cell
+// supports both management and workload clusters when it has ✓ without "only workload", from the
+// release in ">= v1.13.6", or else from the minor version's .0.
+func parseClusterAPITable(page []byte) []compatibility.ClusterAPIRow {
+	var (
+		inTable bool
+		columns []string
+		rows    []compatibility.ClusterAPIRow
+	)
+	for _, line := range strings.Split(string(page), "\n") {
+		switch {
+		case strings.HasPrefix(line, "### Core provider"):
+			inTable = true
+			continue
+		case inTable && strings.HasPrefix(line, "### "):
+			return reduceClusterAPIRows(rows)
+		case !inTable || !strings.HasPrefix(line, "|"):
+			continue
+		}
+
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		if columns == nil {
+			for _, cell := range cells[1:] {
+				columns = append(columns, minorHeader.FindString(strings.TrimSpace(cell)))
+			}
+			continue
+		}
+		k8s := kubernetesRow.FindStringSubmatch(cells[0])
+		if k8s == nil {
+			continue
+		}
+		for i, cell := range cells[1:] {
+			if i >= len(columns) || columns[i] == "" || !strings.Contains(cell, "✓") ||
+				strings.Contains(cell, "only workload") {
+				continue
+			}
+			from := columns[i] + ".0"
+			if m := atLeast.FindStringSubmatch(cell); m != nil {
+				from = m[1]
+			}
+			rows = append(rows, compatibility.ClusterAPIRow{From: from, Kubernetes: k8s[1]})
+		}
+	}
+	return reduceClusterAPIRows(rows)
+}
+
+// mergeClusterAPIRows adds fetched to existing : rows for the same release keep the newer
+// Kubernetes version, and releases no longer on the versions page stay.
+func mergeClusterAPIRows(existing, fetched []compatibility.ClusterAPIRow) []compatibility.ClusterAPIRow {
+	return reduceClusterAPIRows(append(slices.Clone(existing), fetched...))
+}
+
+// reduceClusterAPIRows keeps the newest Kubernetes version of each release, sorted by release.
+func reduceClusterAPIRows(rows []compatibility.ClusterAPIRow) []compatibility.ClusterAPIRow {
+	newest := map[string]string{}
+	for _, row := range rows {
+		if current, ok := newest[row.From]; !ok || version.MustParseGeneric(row.Kubernetes).GreaterThan(version.MustParseGeneric(current)) {
+			newest[row.From] = row.Kubernetes
+		}
+	}
+	reduced := make([]compatibility.ClusterAPIRow, 0, len(newest))
+	for from, k8s := range newest {
+		reduced = append(reduced, compatibility.ClusterAPIRow{From: from, Kubernetes: k8s})
+	}
+	slices.SortFunc(reduced, func(a, b compatibility.ClusterAPIRow) int {
+		return compareSemantic(a.From, b.From)
+	})
+	return reduced
+}
+
+var (
+	kubePrometheusRelease = regexp.MustCompile("`(release-\\d+\\.\\d+)`")
+	kubernetesColumn      = regexp.MustCompile(`Kubernetes (1\.\d+)`)
+)
+
+// parseKubePrometheusTable reads kube-prometheus's README compatibility table : the Kubernetes
+// minor versions ("v1.37") each release branch ("release-0.19") supports.
+func parseKubePrometheusTable(readme []byte) map[string][]string {
+	supported := map[string][]string{}
+	var columns []string
+	for _, line := range strings.Split(string(readme), "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		if columns == nil && strings.Contains(line, "Kubernetes 1.") {
+			for _, cell := range cells[1:] {
+				minor := ""
+				if m := kubernetesColumn.FindStringSubmatch(cell); m != nil {
+					minor = "v" + m[1]
+				}
+				columns = append(columns, minor)
+			}
+			continue
+		}
+		release := kubePrometheusRelease.FindStringSubmatch(cells[0])
+		if columns == nil || release == nil {
+			continue
+		}
+		minors := []string{}
+		for i, cell := range cells[1:] {
+			if i < len(columns) && columns[i] != "" && strings.Contains(cell, "✔") {
+				minors = append(minors, columns[i])
+			}
+		}
+		supported[release[1]] = minors
+	}
+	return supported
+}
+
+// render writes the file in a fixed layout, so refreshing it only changes what changed.
+func render(file compatibility.File) []byte {
+	var b strings.Builder
+	b.WriteString(`# Generated by ` + "`make fetch-k8s-eol`" + ` (tools/generators/k8scompat). The daily refresh workflow opens a
+# pull request when it changes : check the kube-prometheus lists against kube-prometheus's README
+# before merging, as they're read from its compatibility table.
+
+# The KubeAid release this clusteraid is built against, and what it pins.
+kubeaid:
+`)
+	fmt.Fprintf(&b, "  release: %s\n  clusterAPI: %s\n  byoh:\n    version: %s\n", file.KubeAid.Release,
+		file.KubeAid.ClusterAPI, file.KubeAid.BYOH.Version)
+	b.WriteString("    # The agent bundle's digest for that version : it's installed as root, and tags can be moved.\n")
+	fmt.Fprintf(&b, "    agentBundleDigest: %s\n", file.KubeAid.BYOH.AgentBundleDigest)
+	b.WriteString(`
+# The newest Kubernetes minor version each Cluster API release supports for management and
+# workload clusters, from Cluster API's docs/book/src/reference/versions.md. A release supports
+# the newest row of its minor version it's at least the "from" of.
+clusterAPI:
+`)
+	for _, row := range file.ClusterAPI {
+		fmt.Fprintf(&b, "  - from: %s\n    kubernetes: %s\n", row.From, row.Kubernetes)
+	}
+	b.WriteString(`
+# The Kubernetes minor versions each kube-prometheus release KubeAid vendors supports, from
+# kube-prometheus's README.
+kubePrometheus:
+`)
+	releases := make([]string, 0, len(file.KubePrometheus))
+	for release := range file.KubePrometheus {
+		releases = append(releases, release)
+	}
+	slices.SortFunc(releases, compareSemantic)
+	for _, release := range releases {
+		fmt.Fprintf(&b, "  %s: [%s]\n", release, strings.Join(file.KubePrometheus[release], ", "))
+	}
+	return []byte(b.String())
+}
+
+func compareSemantic(a, b string) int {
+	switch va, vb := version.MustParseSemantic(a), version.MustParseSemantic(b); {
+	case va.LessThan(vb):
+		return -1
+	case vb.LessThan(va):
+		return 1
+	}
+	return 0
+}
+
+// fetch GETs url, with GITHUB_TOKEN for the GitHub API when it's set : CI shares the
+// unauthenticated rate limit with other jobs.
+func fetch(ctx context.Context, url string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	if token := os.Getenv("GITHUB_TOKEN"); token != "" && strings.HasPrefix(url, githubAPI) {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d from %s", response.StatusCode, url)
+	}
+	return io.ReadAll(io.LimitReader(response.Body, 4<<20))
+}
+
+func envOr(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}

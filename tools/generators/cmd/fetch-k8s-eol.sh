@@ -83,3 +83,8 @@ else
     echo "fetch-k8s-eol: jq failed, keeping existing ${K3S_DEST}" >&2
 fi
 rm -f "${K3S_TMP}"
+
+# The KubeAid release clusteraid is built against, what it pins, and the Kubernetes versions
+# Cluster API and kube-prometheus support. It keeps the file when a source can't be reached.
+(cd "${REPO_ROOT}" && go run ./tools/generators/k8scompat) ||
+    echo "fetch-k8s-eol: k8scompat failed, keeping existing pkg/compatibility/k8s-compatibility.yaml" >&2

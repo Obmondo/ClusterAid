@@ -326,7 +326,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
       - name: Verify embedded K8s EOL snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: make check-k8s-eol
 
   check-generated-fresh:

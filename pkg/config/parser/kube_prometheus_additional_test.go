@@ -14,6 +14,8 @@ import (
 )
 
 func TestValidateKubePrometheusVersion_Errors(t *testing.T) {
+	stubKubePrometheus(t)
+
 	ctx := context.Background()
 	tests := []struct {
 		name       string
@@ -57,6 +59,8 @@ func TestValidateKubePrometheusVersion_Errors(t *testing.T) {
 }
 
 func TestHydrateKubePrometheusVersion_Errors(t *testing.T) {
+	stubKubePrometheus(t)
+
 	ctx := context.Background()
 	tests := []struct {
 		name       string
@@ -93,6 +97,8 @@ func TestHydrateKubePrometheusVersion_Errors(t *testing.T) {
 }
 
 func TestValidateKubePrometheusVersion_ReturnsCanceledWhenContextDone(t *testing.T) {
+	stubKubePrometheus(t)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

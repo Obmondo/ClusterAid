@@ -1161,12 +1161,9 @@ func validateKubePrometheusVersion(ctx context.Context, kubePrometheusVersion, k
 	}
 
 	k8sMajorMinorVersion := fmt.Sprintf("v%d.%d", parsedK8sVersion.Major(), parsedK8sVersion.Minor())
-	compatibleKubePrometheusVersions, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix[k8sMajorMinorVersion]
-	if !ok {
-		return fmt.Errorf(
-			"unsupported Kubernetes version %s for KubePrometheus compatibility matrix",
-			k8sMajorMinorVersion,
-		)
+	compatibleKubePrometheusVersions, err := kubePrometheusVersionsFor(k8sMajorMinorVersion)
+	if err != nil {
+		return err
 	}
 
 	var sentinelErr error

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/render"
 )
@@ -123,7 +124,16 @@ func TestSecurityDefaults(t *testing.T) {
 }
 
 func TestKubePrometheusFor(t *testing.T) {
-	for minor, compatible := range constants.KubernetesKubePrometheusVersionCompatibilityMatrix {
+	file, err := compatibility.Load()
+	require.NoError(t, err)
+	minors := map[string]bool{}
+	for _, supported := range file.KubePrometheus {
+		for _, minor := range supported {
+			minors[minor] = true
+		}
+	}
+	for minor := range minors {
+		compatible := file.KubePrometheusFor(minor)
 		k8s := minor + ".0"
 		for _, version := range compatible {
 			assert.Equal(t, version, kubePrometheusFor(k8s, version), "a compatible version is kept")

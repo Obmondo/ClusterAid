@@ -20,6 +20,7 @@ import (
 	gitconfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/storage/memory"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils"
 )
@@ -109,8 +110,8 @@ func detectKubePrometheusVersion(k8sVersion string) string {
 	}
 
 	key := fmt.Sprintf("v1.%d", minor)
-	versions, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix[key]
-	if !ok || len(versions) == 0 {
+	versions := kubePrometheusReleasesFor(key)
+	if len(versions) == 0 {
 		slog.Warn("No compatible kube-prometheus version found",
 			slog.String("k8s", key))
 		return ""
@@ -129,11 +130,22 @@ func kubePrometheusFor(k8sVersion, current string) string {
 	if err != nil {
 		return current
 	}
-	compatible := constants.KubernetesKubePrometheusVersionCompatibilityMatrix[fmt.Sprintf("v1.%d", minor)]
+	compatible := kubePrometheusReleasesFor(fmt.Sprintf("v1.%d", minor))
 	if slices.Contains(compatible, current) || len(compatible) == 0 {
 		return current
 	}
 	return compatible[len(compatible)-1]
+}
+
+// kubePrometheusReleasesFor returns the kube-prometheus releases supporting the Kubernetes minor
+// version k8sMinor ("v1.37"), oldest first.
+func kubePrometheusReleasesFor(k8sMinor string) []string {
+	file, err := compatibility.Load()
+	if err != nil {
+		slog.Warn("Couldn't read the built-in K8s compatibility data", slog.Any("error", err))
+		return nil
+	}
+	return file.KubePrometheusFor(k8sMinor)
 }
 
 // parseMinorVersion extracts the minor version number from a semver string like "v1.35.1".

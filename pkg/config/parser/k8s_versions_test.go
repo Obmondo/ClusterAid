@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
@@ -48,6 +49,7 @@ func stubUpstream(t *testing.T, offline bool) {
 			"1.34": {Cycle: "1.34", EOL: "2026-10-27", Latest: "1.34.13"},
 		}, nil
 	}
+	stubCAPIK8sSupport(t, "v1.37")
 	upstream := map[int]string{38: "v1.38.0", 37: "v1.37.5", 36: "v1.36.9", 35: "v1.35.13"}
 	latestStableK8sReleaseFn = func() (string, error) {
 		if offline {
@@ -60,6 +62,24 @@ func stubUpstream(t *testing.T, offline bool) {
 			return "", errors.New("offline")
 		}
 		return upstream[minor], nil
+	}
+}
+
+// stubCAPIK8sSupport makes the Cluster API cap maxKubernetes, with kube-prometheus up to 1.37, so a
+// refresh of the built-in compatibility data doesn't change what these tests see.
+func stubCAPIK8sSupport(t *testing.T, maxKubernetes string) {
+	t.Helper()
+	prev := compatibilityFn
+	t.Cleanup(func() { compatibilityFn = prev })
+	compatibilityFn = func() (compatibility.File, error) {
+		return compatibility.File{
+			KubeAid:    compatibility.KubeAid{Release: "42.0.0", ClusterAPI: "v1.13.8"},
+			ClusterAPI: []compatibility.ClusterAPIRow{{From: "v1.13.0", Kubernetes: maxKubernetes}},
+			KubePrometheus: map[string][]string{
+				"v0.18.0": {"v1.33", "v1.34", "v1.35", "v1.36"},
+				"v0.19.0": {"v1.35", "v1.36", "v1.37"},
+			},
+		}, nil
 	}
 }
 
@@ -105,6 +125,15 @@ func TestAvailableK8sVersions(t *testing.T) {
 			assert.Equal(t, "", got.EOL["1.38"], "no end-of-life data yet")
 			assert.False(t, got.Offline)
 		}
+	})
+
+	t.Run("the Cluster API cap follows the built-in data", func(t *testing.T) {
+		stubUpstream(t, false)
+		stubCAPIK8sSupport(t, "v1.36")
+		got, err := AvailableK8sVersions(ctx, constants.CloudProviderHetzner, "")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.36", "1.35"}, got.Minors())
+		assert.Contains(t, got.Unavailable["1.37"], "Cluster API supports Kubernetes up to v1.36")
 	})
 
 	t.Run("bare metal stops at KubeOne's maximum", func(t *testing.T) {
@@ -188,6 +217,24 @@ func TestAvailableK8sVersions(t *testing.T) {
 		assert.Equal(t, "v1.35.13", got.Newest["1.35"], "still fetched after 1.36 failed")
 		assert.Equal(t, "v1.36.8", got.Newest["1.36"])
 		assert.Equal(t, "k0s hasn't released 1.38 yet", got.Unavailable["1.38"], "k0s was still asked")
+	})
+
+	t.Run("a minor version with no patch found still stops at the Cluster API maximum", func(t *testing.T) {
+		stubUpstream(t, false)
+		// stable-1.38.txt fails, and the end-of-life data has no 1.38 yet.
+		stableMinorK8sReleaseFn = func(minor int) (string, error) {
+			if minor == 38 {
+				return "", errors.New("timeout")
+			}
+			return map[int]string{37: "v1.37.5", 36: "v1.36.9", 35: "v1.35.13"}[minor], nil
+		}
+		got, err := AvailableK8sVersions(ctx, constants.CloudProviderAWS, "")
+		require.NoError(t, err)
+		assert.Contains(t, got.Unavailable["1.38"], "Cluster API supports Kubernetes up to v1.37")
+
+		stubAvailableK8sVersions(t, got)
+		err = checkProviderK8sVersion(ctx, constants.CloudProviderAWS, "", "v1.38.0")
+		require.ErrorContains(t, err, "Cluster API supports Kubernetes up to v1.37")
 	})
 
 	t.Run("upstream unreachable still asks k0s", func(t *testing.T) {

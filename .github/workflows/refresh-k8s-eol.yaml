@@ -1,10 +1,13 @@
-name: Refresh K8s EOL data
+name: Refresh K8s version data
 
-# Opens a pull request when the K8s end-of-life data or the built-in K3s images built into the
-# binary are out of date, so a new Kubernetes minor version or K3s image reaches the next release.
+# Opens a pull request when the data built into the binary is out of date : the K8s end-of-life
+# data, the built-in K3s images, or the K8s compatibility data (the KubeAid release clusteraid is
+# built against, its Cluster API, BYOH and kube-prometheus versions, and the Kubernetes versions
+# they support). A new Kubernetes minor version, K3s image or KubeAid bump then reaches the next
+# release.
 on:
   schedule:
-    - cron: "0 6 * * 1"
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -18,19 +21,45 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Refresh the embedded K8s EOL data and K3s images
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Refresh the built-in K8s version data
+        env:
+          # Only for the GitHub API's rate limit, when reading KubeAid's latest release.
+          GITHUB_TOKEN: ${{ github.token }}
         run: make fetch-k8s-eol
 
+      # A pull request opened with the default GITHUB_TOKEN doesn't run the CI workflow, so
+      # K8S_REFRESH_TOKEN, a GitHub App or fine-grained token with contents and pull requests
+      # write, is used when set. K8S_REFRESH_REVIEWERS, comma-separated GitHub users, get a
+      # review request.
       - name: Open a pull request
         uses: peter-evans/create-pull-request@v7
         with:
+          token: ${{ secrets.K8S_REFRESH_TOKEN || github.token }}
           branch: chore/refresh-k8s-eol
           delete-branch: true
-          commit-message: "chore(config): refresh the embedded K8s EOL snapshot"
-          title: "chore(config): refresh the embedded K8s EOL snapshot"
+          sign-commits: true
+          reviewers: ${{ vars.K8S_REFRESH_REVIEWERS }}
+          commit-message: "chore(config): refresh the built-in K8s version data"
+          title: "chore(config): refresh the built-in K8s version data"
           body: |
-            `make fetch-k8s-eol` found newer end-of-life data or K3s images.
-            `config generate` offers a new minor version once it's in a release.
+            `make fetch-k8s-eol` found newer data:
+            - `k8s-eol.json`: Kubernetes end-of-life dates, from endoflife.date
+            - `k3s-images.json`: the K3s images `local-k3d` runs
+            - `k8s-compatibility.yaml`: KubeAid's latest release, the Cluster API, BYOH and
+              kube-prometheus versions it pins, and the Kubernetes versions they support
+
+            For `k8s-compatibility.yaml`, check:
+            - a kube-prometheus release's Kubernetes versions against
+              https://github.com/prometheus-operator/kube-prometheus#compatibility
+            - a new BYOH agent bundle digest against quay.io
+
+            `config generate` offers what changed once it's in a release.
           add-paths: |
             pkg/config/parser/k8s-eol.json
             pkg/config/parser/k3s-images.json
+            pkg/compatibility/k8s-compatibility.yaml

@@ -72,14 +72,14 @@ run-generators: ## Generate config artifacts
 		./pkg/config/general.go ./pkg/config/secrets.go
 
 .PHONY: fetch-k8s-eol
-fetch-k8s-eol: ## Refresh embedded K8s EOL data and the built-in K3s images
+fetch-k8s-eol: ## Refresh embedded K8s EOL data, the built-in K3s images and the K8s compatibility data
 	@./tools/generators/cmd/fetch-k8s-eol.sh
 
 .PHONY: check-k8s-eol
-check-k8s-eol: ## Check that the embedded K8s EOL data and built-in K3s images are up to date
+check-k8s-eol: ## Check that the embedded K8s EOL data, built-in K3s images and K8s compatibility data are up to date
 	@./tools/generators/cmd/fetch-k8s-eol.sh
 	@stale=0; \
-	for file in pkg/config/parser/k8s-eol.json pkg/config/parser/k3s-images.json; do \
+	for file in pkg/config/parser/k8s-eol.json pkg/config/parser/k3s-images.json pkg/compatibility/k8s-compatibility.yaml; do \
 		if ! git diff --quiet -- "$$file"; then \
 			echo ""; \
 			echo "$$file is out of date."; \
@@ -92,7 +92,7 @@ check-k8s-eol: ## Check that the embedded K8s EOL data and built-in K3s images a
 		echo "Run 'make fetch-k8s-eol' locally and commit the refreshed files."; \
 		exit 1; \
 	fi
-	@echo "The K8s EOL data and built-in K3s images are up to date"
+	@echo "The K8s EOL data, built-in K3s images and K8s compatibility data are up to date"
 
 .PHONY: check-generated
 check-generated: ## Check that generated config artifacts are up to date with the config structs

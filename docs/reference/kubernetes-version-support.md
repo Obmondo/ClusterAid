@@ -27,12 +27,20 @@ Where each provider's versions come from:
 
 | Provider | Versions |
 |---|---|
-| AWS, Azure, Hetzner, BYOH | upstream's `stable-1.N.txt`, out the same day, up to the newest minor KubeAid's Cluster API supports |
+| AWS, Azure, Hetzner, BYOH | upstream's `stable-1.N.txt`, out the same day, up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports |
 | Bare metal | upstream's, up to KubeOne's maximum |
 | `local-k3d` | the K3s images built into clusteraid (`make fetch-k8s-eol` refreshes them) |
 | `local-k0s` | the k0s releases on GitHub, from `.1`: k0s releases no `.0` |
 
-Every provider also stops at the newest minor a kube-prometheus release supports, as every cluster runs it.
+Every provider also stops at the newest minor a kube-prometheus release KubeAid vendors supports, as every
+cluster runs it.
+
+Both limits come from `pkg/compatibility/k8s-compatibility.yaml`, built into the binary: the KubeAid release
+clusteraid is built against, the Cluster API, BYOH and kube-prometheus versions it pins, and the Kubernetes
+versions Cluster API and kube-prometheus support. Support for a new Kubernetes minor comes with a clusteraid
+release. `cluster bootstrap` also checks the KubeAid it clones (`forks.kubeaid.version`, or your fork): it
+refuses a Kubernetes version newer than its Cluster API supports, or a kube-prometheus version it doesn't
+vendor.
 
 A newer minor upstream has released but the provider can't install yet is listed under the table with the
 reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet". End-of-life dates come from
@@ -51,7 +59,8 @@ one minor at a time. Before `v0.34.0`, every command refused an end-of-life vers
 
 - **Cluster API clouds** — the Cluster API version your KubeAid release pins must support the Kubernetes
   version too. Use KubeAid `39.0.1` or newer: it pins Cluster API `v1.13.8`, which covers `v1.35` – `v1.37`.
-  KubeAid `39.0.0` pins Cluster API `v1.11`, which stops at `v1.34` and can't bootstrap `v1.36` or newer.
+  KubeAid `39.0.0` pins Cluster API `v1.11`, which stops at `v1.34`: `cluster bootstrap` refuses `v1.35` or
+  newer on it.
 - **Bare metal** — deprecated. Frozen at `v1.35` – `v1.36`: **KubeOne v1.14**, which won't be upgraded,
   stops at `v1.36`.
 - **BYOH** — exactly the patch versions Platform9 publishes a Kubernetes bundle for, per
@@ -61,8 +70,13 @@ one minor at a time. Before `v0.34.0`, every command refused an end-of-life vers
   versions it has, unless `cloud.byoh.installKubernetes` is `false`.
 - **KubePrometheus** — the newest release compatible with the Kubernetes version, unless
   `kubePrometheus.version` pins one. For `v1.35` – `v1.37` that's `v0.19.0`, which needs KubeAid `33.0.1`
-  or newer: on an older KubeAid, pin `v0.18.0` (`v1.35` and `v1.36` only).
+  or newer: on an older KubeAid, pin `v0.18.0` (`v1.35` and `v1.36` only). `cluster bootstrap` refuses a
+  version your KubeAid doesn't vendor under `build/kube-prometheus/libraries/`, and lists the ones it has.
 - **cgroup v2** — required on every node: kubelet `v1.35` and newer won't start on cgroup v1.
 
 > **Maintainers:** update the table each release when the supported range, KubeOne version, or a pinned
-> component changes.
+> component changes. The `Refresh K8s version data` workflow runs `make fetch-k8s-eol` every day and opens a
+> pull request when the end-of-life data, the K3s images or `k8s-compatibility.yaml` change. Review the
+> kube-prometheus lists against [its README](https://github.com/prometheus-operator/kube-prometheus#compatibility),
+> as they're read from its table, and a new BYOH agent bundle digest. Set the `K8S_REFRESH_TOKEN` secret so CI
+> runs on that pull request, and the `K8S_REFRESH_REVIEWERS` variable to get a review request.

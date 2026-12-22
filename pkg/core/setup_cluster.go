@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/core/netbird"
@@ -79,13 +80,7 @@ func SetupCluster(ctx context.Context, args SetupClusterArgs) {
 			config.ParsedGeneralConfig.Forks.KubeaidFork.Version,
 		)
 
-		// Before anything waits on the BYOH controller, check this KubeAid version has it.
-		if globals.CloudProviderName == constants.CloudProviderBYOH {
-			kubeAidFork := config.ParsedGeneralConfig.Forks.KubeaidFork
-			assert.AssertErrNil(ctx,
-				checkKubeAidHasBYOH(gitUtils.GetRepoDir(kubeAidFork.ParsedURL), kubeAidFork.Version),
-				"This KubeAid version can't run BYOH")
-		}
+		checkKubeAidCheckout(ctx)
 	}
 
 	// Create required namespaces before syncing all the ArgoCD Apps.
@@ -666,7 +661,7 @@ func infrastructureProviderSyncResources() []*argoCDV1Alpha1.SyncOperationResour
 			},
 			&argoCDV1Alpha1.SyncOperationResource{
 				Kind:      "ConfigMap",
-				Name:      "byoh-" + constants.BYOHVersion,
+				Name:      "byoh-" + compatibility.BYOHVersion(),
 				Namespace: constants.BYOHProviderNamespace,
 			},
 		)
@@ -810,4 +805,32 @@ func managementClusterRootChildResources() []*argoCDV1Alpha1.SyncOperationResour
 		})
 	}
 	return resources
+}
+
+// checkKubeAidCheckout fails when the cloned KubeAid can't run the cluster the config asks for.
+func checkKubeAidCheckout(ctx context.Context) {
+	kubeAidFork := config.ParsedGeneralConfig.Forks.KubeaidFork
+	kubeAidDir := gitUtils.GetRepoDir(kubeAidFork.ParsedURL)
+
+	// Before anything waits on the BYOH controller, check this KubeAid version has it.
+	if globals.CloudProviderName == constants.CloudProviderBYOH {
+		assert.AssertErrNil(ctx, checkKubeAidHasBYOH(kubeAidDir, kubeAidFork.Version),
+			"This KubeAid version can't run BYOH")
+	}
+
+	// The built-in compatibility data is for the KubeAid release clusteraid is built against :
+	// check this one, which can be older, newer or a fork, can run the cluster.
+	kubePrometheus := ""
+	if config.ParsedGeneralConfig.KubePrometheus != nil {
+		kubePrometheus = config.ParsedGeneralConfig.KubePrometheus.Version
+	}
+	assert.AssertErrNil(ctx,
+		checkKubeAidCanRun(ctx, kubeAidCheck{
+			Dir:            kubeAidDir,
+			Version:        kubeAidFork.Version,
+			Provider:       globals.CloudProviderName,
+			K8sVersion:     config.ParsedGeneralConfig.Cluster.K8sVersion,
+			KubePrometheus: kubePrometheus,
+		}),
+		"This KubeAid version can't run the cluster")
 }

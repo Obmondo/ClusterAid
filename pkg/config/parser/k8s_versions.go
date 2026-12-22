@@ -84,7 +84,8 @@ func ProviderLabel(provider, localDistribution string) string {
 // AvailableK8sVersions returns the Kubernetes versions provider can install. Upstream's newest
 // patches come from dl.k8s.io, falling back to the end-of-life data. Then each provider keeps
 // what it can run :
-//   - AWS, Azure, Hetzner and BYOH run Cluster API, up to MaxCAPISupportedK8sVersion. They
+//   - AWS, Azure, Hetzner and BYOH run Cluster API, up to the newest minor version the Cluster API
+//     of the KubeAid release clusteraid is built against supports (pkg/compatibility). They
 //     install upstream's packages, out the same day. BYOH's bundles are checked by validation,
 //     once the hosts' Ubuntu version is known.
 //   - Bare Metal runs KubeOne, up to MaxKubeOneSupportedK8sVersion.
@@ -102,8 +103,16 @@ func AvailableK8sVersions(ctx context.Context, provider, localDistribution strin
 	switch provider {
 	case constants.CloudProviderAWS, constants.CloudProviderAzure, constants.CloudProviderHetzner,
 		constants.CloudProviderBYOH:
-		capK8sVersions(&versions, constants.MaxCAPISupportedK8sVersion,
-			"KubeAid's Cluster API supports Kubernetes up to "+constants.MaxCAPISupportedK8sVersion)
+		file, err := compatibilityFn()
+		if err != nil {
+			return K8sVersions{}, err
+		}
+		maxK8s, ok := file.MaxK8s()
+		if !ok {
+			return K8sVersions{}, fmt.Errorf("the built-in K8s compatibility data has no row for Cluster API %s",
+				file.KubeAid.ClusterAPI)
+		}
+		capK8sVersions(&versions, maxK8s, "KubeAid's Cluster API supports Kubernetes up to "+maxK8s)
 
 	case constants.CloudProviderBareMetal:
 		capK8sVersions(&versions, constants.MaxKubeOneSupportedK8sVersion,
@@ -118,7 +127,9 @@ func AvailableK8sVersions(ctx context.Context, provider, localDistribution strin
 			return K8sVersions{}, err
 		}
 	}
-	kubePrometheusK8sVersions(&versions)
+	if err := kubePrometheusK8sVersions(&versions); err != nil {
+		return K8sVersions{}, err
+	}
 	return versions, nil
 }
 
@@ -179,10 +190,12 @@ func upstreamK8sVersions() (K8sVersions, error) {
 	return versions, nil
 }
 
-// capK8sVersions moves the minor versions newer than maxMinor to Unavailable.
+// capK8sVersions moves the minor versions newer than maxMinor to Unavailable. It goes through
+// every minor version upstream has, EOL's keys, not only the ones with a known patch : one whose
+// patch couldn't be found would otherwise pass the provider check above the maximum.
 func capK8sVersions(versions *K8sVersions, maxMinor, why string) {
 	max := version.MustParseGeneric(maxMinor)
-	for cycle := range versions.Newest {
+	for cycle := range versions.EOL {
 		if minor, ok := minorOf(cycle); ok && minor > int(max.Minor()) {
 			delete(versions.Newest, cycle)
 			versions.Unavailable[cycle] = why
@@ -193,16 +206,22 @@ func capK8sVersions(versions *K8sVersions, maxMinor, why string) {
 // kubePrometheusK8sVersions moves the minor versions missing from the kube-prometheus
 // compatibility matrix to Unavailable : bootstrap picks kube-prometheus from it, and fails without
 // one. Minor versions past their end of life are dropped, as they aren't offered anyway.
-func kubePrometheusK8sVersions(versions *K8sVersions) {
-	for cycle := range versions.Newest {
-		if _, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix["v"+cycle]; ok {
+// Like capK8sVersions, it goes through every minor version upstream has.
+func kubePrometheusK8sVersions(versions *K8sVersions) error {
+	file, err := compatibilityFn()
+	if err != nil {
+		return err
+	}
+	for cycle := range versions.EOL {
+		if len(file.KubePrometheusFor("v"+cycle)) > 0 {
 			continue
 		}
 		delete(versions.Newest, cycle)
-		if !versions.PastEOL(cycle) {
+		if _, ok := versions.Unavailable[cycle]; !ok && !versions.PastEOL(cycle) {
 			versions.Unavailable[cycle] = "no kube-prometheus release supports " + cycle + " yet"
 		}
 	}
+	return nil
 }
 
 // k3sK8sVersions keeps the minor versions with a K3s image built into clusteraid, at the newest

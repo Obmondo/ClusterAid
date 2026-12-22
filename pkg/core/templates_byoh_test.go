@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
@@ -23,7 +24,7 @@ func byohTV() TemplateValues {
 			Name: "demo", Type: constants.ClusterTypeWorkload, K8sVersion: "v1.35.6",
 			APIServer: config.APIServerConfig{ExtraArgs: map[string]string{"audit-log-maxage": "30"}},
 		},
-		BYOHVersion: constants.BYOHVersion,
+		BYOHVersion: compatibility.BYOHVersion(),
 		BYOHConfig: &config.BYOHConfig{
 			BundleRegistry:    "quay.io/platform9",
 			InstallKubernetes: &installKubernetes,
@@ -57,7 +58,7 @@ func TestCapiClusterValuesBYOH(t *testing.T) {
 	assert.Equal(t, map[string]any{"byoh": true}, values["provider"])
 	global, ok := values["global"].(map[string]any)
 	require.True(t, ok, out)
-	assert.Equal(t, map[string]any{"version": constants.BYOHVersion}, global["byoh"])
+	assert.Equal(t, map[string]any{"version": compatibility.BYOHVersion()}, global["byoh"])
 
 	byoh, ok := values["byoh"].(map[string]any)
 	require.True(t, ok, out)
@@ -203,7 +204,7 @@ byoh:
 func TestCheckKubeAidHasBYOH(t *testing.T) {
 	kubeAidDir := t.TempDir()
 	err := checkKubeAidHasBYOH(kubeAidDir, "39.0.1")
-	require.ErrorContains(t, err, "KubeAid 39.0.1 doesn't have the BYOH controller "+constants.BYOHVersion)
+	require.ErrorContains(t, err, "KubeAid 39.0.1 doesn't have the BYOH controller "+compatibility.BYOHVersion())
 
 	require.NoError(t, os.MkdirAll(kubeAidBYOHControllerDir(kubeAidDir), 0o750))
 	require.NoError(t, checkKubeAidHasBYOH(kubeAidDir, "byoh-lab"))

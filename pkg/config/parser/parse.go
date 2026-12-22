@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/creasty/defaults"
@@ -181,51 +180,13 @@ func hydrateKubePrometheusVersion(ctx context.Context) error {
 	}
 
 	k8sMajorMinorVersion := fmt.Sprintf("v%d.%d", parsedK8sVersion.Major(), parsedK8sVersion.Minor())
-	compatibleKubePrometheusVersions, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix[k8sMajorMinorVersion]
-	if !ok {
-		return fmt.Errorf(
-			"unsupported Kubernetes version %s for KubePrometheus compatibility matrix",
-			k8sMajorMinorVersion,
-		)
-	}
-	if len(compatibleKubePrometheusVersions) == 0 {
-		return fmt.Errorf(
-			"no compatible KubePrometheus versions found for Kubernetes version %s",
-			k8sMajorMinorVersion,
-		)
+	compatibleKubePrometheusVersions, err := kubePrometheusVersionsFor(k8sMajorMinorVersion)
+	if err != nil {
+		return err
 	}
 
-	sortedCompatibleKubePrometheusVersions := slices.Clone(compatibleKubePrometheusVersions)
-	var sortErr error
-	slices.SortFunc(sortedCompatibleKubePrometheusVersions, func(a, b string) int {
-		if sortErr != nil {
-			return 0
-		}
-		parsedA, err := version.ParseGeneric(a)
-		if err != nil {
-			sortErr = fmt.Errorf("failed parsing KubePrometheus semantic version %q: %w", a, err)
-			return 0
-		}
-
-		parsedB, err := version.ParseGeneric(b)
-		if err != nil {
-			sortErr = fmt.Errorf("failed parsing KubePrometheus semantic version %q: %w", b, err)
-			return 0
-		}
-
-		cmp, err := parsedA.Compare(parsedB.String())
-		if err != nil {
-			sortErr = fmt.Errorf("failed comparing KubePrometheus versions: %w", err)
-			return 0
-		}
-
-		return cmp
-	})
-	if sortErr != nil {
-		return sortErr
-	}
-
-	selected := sortedCompatibleKubePrometheusVersions[len(sortedCompatibleKubePrometheusVersions)-1]
+	// Oldest first, so the newest is the last.
+	selected := compatibleKubePrometheusVersions[len(compatibleKubePrometheusVersions)-1]
 	config.ParsedGeneralConfig.KubePrometheus = &config.KubePrometheusConfig{
 		Version: selected,
 	}
