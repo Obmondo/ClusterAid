@@ -239,3 +239,34 @@ func TestInstalledK0sBinaryAndVersion(t *testing.T) {
 	assert.Equal(t, flatcar, installedK0sBinary())
 	assert.Equal(t, "v1.36.8+k0s.1", installedK0sVersion(context.Background()))
 }
+
+// A kernel update without a reboot stops a new install, whose node would never get Ready. A node
+// that runs already keeps its loaded modules, so a rerun goes on.
+func TestCheckLocalKernel(t *testing.T) {
+	orig := staleLocalKernelFn
+	t.Cleanup(func() { staleLocalKernelFn = orig })
+
+	tests := []struct {
+		name      string
+		running   string
+		installed bool
+		wantErr   string
+	}{
+		{name: "modules there", installed: false},
+		{name: "new install, modules gone", running: "6.18.40", wantErr: "this machine runs kernel 6.18.40, but its modules are gone"},
+		{name: "k0s runs, modules gone", running: "6.18.40", installed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k0sIsInstalled(t, tt.installed)
+			staleLocalKernelFn = func(context.Context) (string, error) { return tt.running, nil }
+
+			err := checkLocalKernel(t.Context())
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}

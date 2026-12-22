@@ -48,13 +48,33 @@ func installedK0sBinary() string {
 	return ""
 }
 
+// staleLocalKernelFn is kernel.StaleLocal. Tests replace it.
+var staleLocalKernelFn = kernel.StaleLocal
+
+// checkLocalKernel stops a new install when the running kernel's modules are gone, since the node
+// would never get Ready. A node that runs already goes on with the modules it has loaded, so a rerun
+// only warns.
+func checkLocalKernel(ctx context.Context) error {
+	running, err := staleLocalKernelFn(ctx)
+	switch {
+	case err != nil:
+		return err
+	case running == "":
+		return nil
+	case k0sInstalledFn():
+		printWarning(ctx, "This machine "+kernel.StaleWarning(running), "")
+		return nil
+	}
+	return errors.New("this machine " + kernel.StaleProblem(running))
+}
+
 // applyLocalK0s installs k0s k0sVersion, the k0s release of cluster.k8sVersion, on this machine
 // with k0sctl, or upgrades it to that, then writes the kubeconfigs. Rerunning it converges the install.
 func applyLocalK0s(ctx context.Context, k0sVersion string) error {
 	if err := checkK0sIsOurs(); err != nil {
 		return err
 	}
-	if err := kernel.CheckLocal(ctx); err != nil {
+	if err := checkLocalKernel(ctx); err != nil {
 		return err
 	}
 	if pending := kernel.PendingUpdates(); len(pending) > 0 {

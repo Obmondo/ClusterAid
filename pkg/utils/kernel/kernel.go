@@ -6,7 +6,6 @@ package kernel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,16 +25,21 @@ func StaleProblem(running string) string {
 		"replaced them, and the CNI can't load the network modules it needs : reboot, then run this again", running)
 }
 
-// CheckLocal runs StaleCheck on this machine.
-func CheckLocal(ctx context.Context) error {
+// StaleWarning is the warning for a machine that runs a Kubernetes node already, where StaleCheck
+// printed running. Its node goes on with the modules it has loaded, so it isn't stopped.
+func StaleWarning(running string) string {
+	return fmt.Sprintf("runs kernel %s, but its modules are gone from /lib/modules, most likely a kernel update "+
+		"replaced them. Its node keeps the modules it has loaded, but can't load another : reboot it when you can", running)
+}
+
+// StaleLocal runs StaleCheck on this machine. It returns the running kernel when its modules are
+// gone, and "" when they're there.
+func StaleLocal(ctx context.Context) (string, error) {
 	output, err := exec.CommandContext(ctx, "sh", "-c", StaleCheck).Output()
 	if err != nil {
-		return fmt.Errorf("checking the running kernel: %w", err)
+		return "", fmt.Errorf("checking the running kernel: %w", err)
 	}
-	if running := strings.TrimSpace(string(output)); running != "" {
-		return errors.New("this machine " + StaleProblem(running))
-	}
-	return nil
+	return strings.TrimSpace(string(output)), nil
 }
 
 // rebootRequiredPkgs is where Debian and Ubuntu list the updates waiting for a reboot. Tests replace it.
