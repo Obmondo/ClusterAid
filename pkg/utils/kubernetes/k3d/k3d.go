@@ -148,18 +148,44 @@ func (dockerK3DRuntime) CreateUnfinished(ctx context.Context, name string) (bool
 	if err != nil {
 		return false, err
 	}
-	hasRole := func(role k3dTypes.Role) bool {
-		return slices.ContainsFunc(k3dCluster.Nodes, func(node *k3dTypes.Node) bool { return node.Role == role })
-	}
-	if !hasRole(k3dTypes.ServerRole) {
-		return true, nil
-	}
-	// k3d writes the load balancer's config near the end of a create.
-	if hasRole(k3dTypes.LoadBalancerRole) {
+	return createUnfinished(k3dCluster.Nodes, func() error {
 		_, err := k3dClient.GetLoadbalancerConfig(ctx, runtimes.Docker, k3dCluster)
-		return errors.Is(err, k3dRuntimeErrors.ErrRuntimeFileNotFound), nil
+		return err
+	}), nil
+}
+
+// createUnfinished decides CreateUnfinished from the cluster's nodes : no server, or a load
+// balancer whose config k3d never wrote (it does near the end of a create). readLBConfig is only
+// called when there's a load balancer. Any other error reading it isn't taken as unfinished : a
+// finished cluster is never deleted.
+func createUnfinished(nodes []*k3dTypes.Node, readLBConfig func() error) bool {
+	if !hasRole(nodes, k3dTypes.ServerRole) {
+		return true
 	}
-	return false, nil
+	if hasRole(nodes, k3dTypes.LoadBalancerRole) {
+		return errors.Is(readLBConfig(), k3dRuntimeErrors.ErrRuntimeFileNotFound)
+	}
+	return false
+}
+
+func hasRole(nodes []*k3dTypes.Node, role k3dTypes.Role) bool {
+	return slices.ContainsFunc(nodes, func(node *k3dTypes.Node) bool { return node.Role == role })
+}
+
+// hasStoppedNode reports whether any of the nodes isn't running.
+func hasStoppedNode(nodes []*k3dTypes.Node) bool {
+	return slices.ContainsFunc(nodes, func(node *k3dTypes.Node) bool { return !node.State.Running })
+}
+
+// registryNodes are the nodes that are registries.
+func registryNodes(nodes []*k3dTypes.Node) []*k3dTypes.Node {
+	var registries []*k3dTypes.Node
+	for _, node := range nodes {
+		if node.Role == k3dTypes.RegistryRole {
+			registries = append(registries, node)
+		}
+	}
+	return registries
 }
 
 // Through k3d's library, the way 'k3d cluster start' does it: that command exits the process on any
@@ -169,7 +195,7 @@ func (dockerK3DRuntime) ClusterStart(ctx context.Context, name string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if !slices.ContainsFunc(k3dCluster.Nodes, func(node *k3dTypes.Node) bool { return !node.State.Running }) {
+	if !hasStoppedNode(k3dCluster.Nodes) {
 		return false, nil
 	}
 
@@ -202,18 +228,14 @@ func deleteRegistryLeftBehind(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	deleted := false
-	for _, node := range remaining.Nodes {
-		if node.Role != k3dTypes.RegistryRole {
-			continue
-		}
+	registries := registryNodes(remaining.Nodes)
+	if len(registries) == 0 {
+		return nil
+	}
+	for _, node := range registries {
 		if err := k3dClient.NodeDelete(ctx, runtimes.Docker, node, k3dTypes.NodeDeleteOpts{SkipLBUpdate: true}); err != nil {
 			return fmt.Errorf("deleting registry %s: %w", node.Name, err)
 		}
-		deleted = true
-	}
-	if !deleted {
-		return nil
 	}
 
 	// k3d kept the network too, since the registry was on it. The K3D config names it.

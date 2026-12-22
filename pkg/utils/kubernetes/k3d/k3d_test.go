@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	k3dConfigTypes "github.com/k3d-io/k3d/v5/pkg/config/v1alpha5"
+	k3dRuntimeErrors "github.com/k3d-io/k3d/v5/pkg/runtimes/errors"
 	k3dTypes "github.com/k3d-io/k3d/v5/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -722,4 +723,47 @@ func TestGenerateK3DClusterConfigFileBindsTheBYOHAPI(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(contents, &k3dConfig))
 	assert.Equal(t, "10.97.0.1", k3dConfig.ExposeAPI.HostIP)
 	assert.Equal(t, "6550", k3dConfig.ExposeAPI.HostPort)
+}
+
+// Only a create that never finished is deleted : on Local the cluster is the user's own.
+func TestCreateUnfinished(t *testing.T) {
+	node := func(role k3dTypes.Role) *k3dTypes.Node { return &k3dTypes.Node{Role: role} }
+	// As k3d returns it : the runtime's error, wrapped twice.
+	lbNotWritten := fmt.Errorf("runtime failed to read loadbalancer config: %w",
+		fmt.Errorf("could not find the file: %w", k3dRuntimeErrors.ErrRuntimeFileNotFound))
+
+	serverAndLB := []*k3dTypes.Node{node(k3dTypes.ServerRole), node(k3dTypes.LoadBalancerRole)}
+	tests := []struct {
+		name     string
+		nodes    []*k3dTypes.Node
+		lbErr    error
+		want     bool
+		readsLBs int
+	}{
+		{name: "only k3d's helpers, no server", nodes: []*k3dTypes.Node{node(k3dTypes.RegistryRole), node("tools")}, want: true},
+		{name: "server, load balancer never configured", nodes: serverAndLB, lbErr: lbNotWritten, want: true, readsLBs: 1},
+		{name: "finished cluster", nodes: serverAndLB, readsLBs: 1},
+		{name: "finished cluster, config read fails otherwise", nodes: serverAndLB, lbErr: errors.New("docker unreachable"), readsLBs: 1},
+		{name: "server without a load balancer", nodes: []*k3dTypes.Node{node(k3dTypes.ServerRole), node(k3dTypes.AgentRole)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			got := createUnfinished(tc.nodes, func() error { reads++; return tc.lbErr })
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.readsLBs, reads, "the load balancer's config is read only when there's one")
+		})
+	}
+}
+
+func TestHasStoppedNodeAndRegistryNodes(t *testing.T) {
+	running := &k3dTypes.Node{Role: k3dTypes.ServerRole, State: k3dTypes.NodeState{Running: true}}
+	stopped := &k3dTypes.Node{Role: k3dTypes.AgentRole}
+	registry := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme"}
+
+	assert.False(t, hasStoppedNode([]*k3dTypes.Node{running}))
+	assert.True(t, hasStoppedNode([]*k3dTypes.Node{running, stopped}))
+
+	assert.Empty(t, registryNodes([]*k3dTypes.Node{running, stopped}))
+	assert.Equal(t, []*k3dTypes.Node{registry}, registryNodes([]*k3dTypes.Node{running, registry, stopped}))
 }
