@@ -25,10 +25,6 @@ func newBYOHProvider() *byohPrompter {
 	return &byohPrompter{}
 }
 
-// byohOSVersions are the Ubuntu releases BYOH supports. Each has Kubernetes bundles for only some
-// patch versions; config validation checks the bundle.
-var byohOSVersions = []string{"24.04", "22.04", "26.04"}
-
 func (p *byohPrompter) SummaryLines(cfg *PromptedConfig) []string {
 	// Labels pad to 15 columns, like every other summary line.
 	return []string{
@@ -48,7 +44,7 @@ func (p *byohPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCo
 		cfg.BareMetalEndpointPort = "6443"
 	}
 	if cfg.BYOHOSVersion == "" {
-		cfg.BYOHOSVersion = byohOSVersions[0]
+		cfg.BYOHOSVersion = byoh.OSVersions[0]
 	}
 	if cfg.BYOHManagementAPIHost == "" {
 		cfg.BYOHManagementAPIHost = outboundIP()
@@ -64,7 +60,7 @@ func (p *byohPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCo
 			huh.NewSelect[string]().
 				Title("Ubuntu release on the hosts:").
 				Description("Platform9 publishes Kubernetes bundles per release, for specific Kubernetes patch versions.").
-				Options(huh.NewOptions(byohOSVersions...)...).
+				Options(huh.NewOptions(byoh.OSVersions...)...).
 				Value(&cfg.BYOHOSVersion),
 			huh.NewInput().
 				Title("This machine's address, as the hosts see it:").
@@ -135,10 +131,8 @@ func outboundIP() string {
 // listBYOHBundleVersions is replaced in tests.
 var listBYOHBundleVersions = func(osVersion string) ([]string, error) {
 	return byoh.SupportedKubernetesBundleVersions(context.Background(), byoh.DefaultBundleCheckClient,
-		defaultBYOHBundleRegistry, osVersion, "amd64", constants.MinSupportedK8sVersion)
+		byoh.DefaultBundleRegistry, osVersion, "amd64", constants.MinSupportedK8sVersion)
 }
-
-const defaultBYOHBundleRegistry = "quay.io/platform9"
 
 // promptBYOHKubernetesVersion narrows the Kubernetes version to the ones Platform9 publishes a
 // bundle for on the chosen Ubuntu release : BYOH can't install any other. When the registry can't

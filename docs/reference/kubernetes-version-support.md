@@ -27,8 +27,9 @@ Where each provider's versions come from:
 
 | Provider | Versions |
 |---|---|
-| AWS, Azure, Hetzner, BYOH | upstream's `stable-1.N.txt`, out the same day, up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports |
-| Bare metal | upstream's, up to KubeOne's maximum |
+| AWS, Azure, Hetzner | upstream's `stable-1.N.txt`, out the same day, up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports |
+| BYOH | the same, at the newest patch Platform9 has a bundle for on any Ubuntu release; the BYOH step narrows it to your hosts' release |
+| Bare metal | upstream's, up to what KubeOne v1.14 supports |
 | `local-k3d` | the K3s images built into clusteraid (`make fetch-k8s-eol` refreshes them) |
 | `local-k0s` | the k0s releases on GitHub, from `.1`: k0s releases no `.0` |
 
@@ -43,7 +44,8 @@ refuses a Kubernetes version newer than its Cluster API supports, or a kube-prom
 vendor.
 
 A newer minor upstream has released but the provider can't install yet is listed under the table with the
-reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet". End-of-life dates come from
+reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38
+yet": every reason that applies is listed. End-of-life dates come from
 [endoflife.date](https://endoflife.date/kubernetes), with the copy built into the binary as the fallback
 offline. Offline, the rows come from that copy too, and say so. `cluster bootstrap` refuses a version past its
 end-of-life date: `v1.35` reaches it on 2027-02-28.

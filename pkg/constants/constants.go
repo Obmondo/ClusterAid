@@ -695,6 +695,7 @@ const (
 	// ClusterAid.
 	// NOTE : The Bare Metal (KubeOne) provider is deprecated. KubeOne stays on v1.14, so this
 	//        range is frozen.
+	KubeOneVersion                = "v1.14"
 	MinKubeOneSupportedK8sVersion = "v1.35"
 	MaxKubeOneSupportedK8sVersion = "v1.36"
 )

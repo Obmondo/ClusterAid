@@ -14,6 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/version"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -67,7 +68,10 @@ var (
 	stableMinorK8sReleaseFn = stableMinorK8sRelease
 	k0sNewestReleaseFn      = k0s.NewestRelease
 	builtInK3sImagesFn      = BuiltInK3sImages
-	availableK8sVersionsFn  = AvailableK8sVersions
+	byohBundleVersionsFn    = byohBundleVersions
+	// The provider check leaves BYOH's bundles to config validation, which knows the hosts'
+	// Ubuntu release, and skips them when cloud.byoh.installKubernetes is false.
+	availableK8sVersionsFn = providerK8sVersions
 )
 
 // ProviderLabel is how a provider is named to the operator : Local is local-k3d or local-k0s.
@@ -86,8 +90,9 @@ func ProviderLabel(provider, localDistribution string) string {
 // what it can run :
 //   - AWS, Azure, Hetzner and BYOH run Cluster API, up to the newest minor version the Cluster API
 //     of the KubeAid release clusteraid is built against supports (pkg/compatibility). They
-//     install upstream's packages, out the same day. BYOH's bundles are checked by validation,
-//     once the hosts' Ubuntu version is known.
+//     install upstream's packages, out the same day. BYOH installs Platform9's bundles, so it
+//     keeps the patches with a bundle for at least one Ubuntu release : the BYOH step narrows
+//     them to the hosts' release once it's known.
 //   - Bare Metal runs KubeOne, up to MaxKubeOneSupportedK8sVersion.
 //   - Local K3D runs the K3s images built into clusteraid.
 //   - Local k0s runs what k0s has released, a few days to weeks after upstream, from .1.
@@ -95,6 +100,16 @@ func ProviderLabel(provider, localDistribution string) string {
 // Every provider installs kube-prometheus, so a minor version no kube-prometheus release supports
 // isn't offered either.
 func AvailableK8sVersions(ctx context.Context, provider, localDistribution string) (K8sVersions, error) {
+	versions, err := providerK8sVersions(ctx, provider, localDistribution)
+	if err != nil || provider != constants.CloudProviderBYOH {
+		return versions, err
+	}
+	byohK8sVersions(ctx, &versions)
+	return versions, nil
+}
+
+// providerK8sVersions is AvailableK8sVersions without BYOH's bundles.
+func providerK8sVersions(ctx context.Context, provider, localDistribution string) (K8sVersions, error) {
 	versions, err := upstreamK8sVersions()
 	if err != nil {
 		return K8sVersions{}, err
@@ -116,7 +131,7 @@ func AvailableK8sVersions(ctx context.Context, provider, localDistribution strin
 
 	case constants.CloudProviderBareMetal:
 		capK8sVersions(&versions, constants.MaxKubeOneSupportedK8sVersion,
-			"KubeOne supports Kubernetes up to "+constants.MaxKubeOneSupportedK8sVersion)
+			"KubeOne "+constants.KubeOneVersion+" supports Kubernetes up to "+constants.MaxKubeOneSupportedK8sVersion)
 
 	case constants.CloudProviderLocal:
 		if localDistribution == constants.LocalDistributionK0s {
@@ -217,9 +232,15 @@ func kubePrometheusK8sVersions(versions *K8sVersions) error {
 			continue
 		}
 		delete(versions.Newest, cycle)
-		if _, ok := versions.Unavailable[cycle]; !ok && !versions.PastEOL(cycle) {
-			versions.Unavailable[cycle] = "no kube-prometheus release supports " + cycle + " yet"
+		if versions.PastEOL(cycle) {
+			continue
 		}
+		// Says so next to the provider's own reason : either alone would still keep it out.
+		why := "no kube-prometheus release supports " + cycle + " yet"
+		if other, ok := versions.Unavailable[cycle]; ok {
+			why = other + ", and " + why
+		}
+		versions.Unavailable[cycle] = why
 	}
 	return nil
 }
@@ -240,7 +261,7 @@ func k3sK8sVersions(versions *K8sVersions) error {
 		}
 		if !ok {
 			delete(versions.Newest, cycle)
-			versions.Unavailable[cycle] = "this clusteraid has no K3s image for " + cycle + " yet"
+			versions.Unavailable[cycle] = "K3s hasn't released " + cycle + " yet"
 			continue
 		}
 		versions.Newest[cycle] = image.K8sVersion
@@ -374,4 +395,53 @@ func providerK8sVersionCheck(ctx context.Context, k8sVersion string) error {
 		distribution = general.Cloud.Local.Distribution
 	}
 	return checkProviderK8sVersion(ctx, globals.CloudProviderName, distribution, k8sVersion)
+}
+
+// byohBundleVersions lists the Kubernetes versions Platform9 has a BYOH bundle for, on any Ubuntu
+// release BYOH supports, newest first.
+func byohBundleVersions(ctx context.Context) ([]string, error) {
+	var all []string
+	for _, osVersion := range byoh.OSVersions {
+		versions, err := byoh.SupportedKubernetesBundleVersions(ctx, byoh.DefaultBundleCheckClient,
+			byoh.DefaultBundleRegistry, osVersion, "amd64", constants.MinSupportedK8sVersion)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, versions...)
+	}
+	return all, nil
+}
+
+// byohK8sVersions keeps the minor versions Platform9 has a bundle for, at the newest patch with
+// one, as BYOH installs Kubernetes from them. The BYOH step narrows them to the hosts' Ubuntu
+// release later. When the registry can't be reached, they stay upstream's : that step and config
+// validation check the bundle.
+func byohK8sVersions(ctx context.Context, versions *K8sVersions) {
+	bundles, err := byohBundleVersionsFn(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "Couldn't list Platform9's BYOH bundles", slog.Any("error", err))
+		return
+	}
+	newest := map[string]*version.Version{}
+	for _, bundle := range bundles {
+		parsed, err := version.ParseSemantic(bundle)
+		if err != nil {
+			continue
+		}
+		cycle := fmt.Sprintf("%d.%d", parsed.Major(), parsed.Minor())
+		if current, ok := newest[cycle]; !ok || parsed.GreaterThan(current) {
+			newest[cycle] = parsed
+		}
+	}
+	for cycle := range versions.Newest {
+		bundle, ok := newest[cycle]
+		if !ok {
+			delete(versions.Newest, cycle)
+			if !versions.PastEOL(cycle) {
+				versions.Unavailable[cycle] = "Platform9 has no BYOH bundle for " + cycle + " yet"
+			}
+			continue
+		}
+		versions.Newest[cycle] = "v" + bundle.String()
+	}
 }

@@ -174,6 +174,13 @@ func parseChallenge(challenge string) map[string]string {
 	return params
 }
 
+// OSVersions are the Ubuntu releases BYOH supports. Each has Kubernetes bundles for only some
+// patch versions.
+var OSVersions = []string{"24.04", "22.04", "26.04"}
+
+// DefaultBundleRegistry is cloud.byoh.bundleRegistry's default, where Platform9 publishes them.
+const DefaultBundleRegistry = "quay.io/platform9"
+
 // DefaultBundleCheckClient is used by config validation.
 var DefaultBundleCheckClient = &http.Client{Timeout: 15 * time.Second}
 

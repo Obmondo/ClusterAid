@@ -50,6 +50,7 @@ func stubUpstream(t *testing.T, offline bool) {
 		}, nil
 	}
 	stubCAPIK8sSupport(t, "v1.37")
+	stubBYOHBundles(t, []string{"v1.37.5", "v1.36.9", "v1.35.13"}, nil)
 	upstream := map[int]string{38: "v1.38.0", 37: "v1.37.5", 36: "v1.36.9", 35: "v1.35.13"}
 	latestStableK8sReleaseFn = func() (string, error) {
 		if offline {
@@ -81,6 +82,14 @@ func stubCAPIK8sSupport(t *testing.T, maxKubernetes string) {
 			},
 		}, nil
 	}
+}
+
+// stubBYOHBundles makes Platform9's BYOH bundles bundles, or the registry answer err.
+func stubBYOHBundles(t *testing.T, bundles []string, err error) {
+	t.Helper()
+	prev := byohBundleVersionsFn
+	t.Cleanup(func() { byohBundleVersionsFn = prev })
+	byohBundleVersionsFn = func(context.Context) ([]string, error) { return bundles, err }
 }
 
 func stubK0sReleases(t *testing.T, released map[string]bool, err error) {
@@ -136,6 +145,33 @@ func TestAvailableK8sVersions(t *testing.T) {
 		assert.Contains(t, got.Unavailable["1.37"], "Cluster API supports Kubernetes up to v1.36")
 	})
 
+	t.Run("BYOH keeps the patches Platform9 has a bundle for", func(t *testing.T) {
+		stubUpstream(t, false)
+		stubBYOHBundles(t, []string{"v1.36.7", "v1.36.5", "v1.35.11", "v1.35.6"}, nil)
+		got, err := AvailableK8sVersions(ctx, constants.CloudProviderBYOH, "")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.36", "1.35"}, got.Minors())
+		assert.Equal(t, "v1.36.7", got.Newest["1.36"], "the newest patch with a bundle")
+		assert.Equal(t, "v1.35.11", got.Newest["1.35"])
+		assert.Equal(t, "Platform9 has no BYOH bundle for 1.37 yet", got.Unavailable["1.37"])
+	})
+
+	t.Run("BYOH keeps upstream's versions when the registry can't be reached", func(t *testing.T) {
+		stubUpstream(t, false)
+		stubBYOHBundles(t, nil, errors.New("timeout"))
+		got, err := AvailableK8sVersions(ctx, constants.CloudProviderBYOH, "")
+		require.NoError(t, err)
+		assert.Equal(t, "v1.37.5", got.Newest["1.37"], "the BYOH step and validation check the bundle")
+	})
+
+	t.Run("the provider check leaves BYOH's bundles to validation", func(t *testing.T) {
+		stubUpstream(t, false)
+		stubBYOHBundles(t, []string{"v1.36.7"}, nil)
+		got, err := availableK8sVersionsFn(ctx, constants.CloudProviderBYOH, "")
+		require.NoError(t, err)
+		assert.Equal(t, "v1.37.5", got.Newest["1.37"], "validation knows the Ubuntu release, and installKubernetes")
+	})
+
 	t.Run("bare metal stops at KubeOne's maximum", func(t *testing.T) {
 		stubUpstream(t, false)
 		got, err := AvailableK8sVersions(ctx, constants.CloudProviderBareMetal, "")
@@ -152,7 +188,7 @@ func TestAvailableK8sVersions(t *testing.T) {
 		assert.Equal(t, []string{"1.37", "1.36", "1.35"}, got.Minors())
 		assert.Equal(t, "v1.37.4", got.Newest["1.37"], "k0s hasn't released 1.37.5")
 		assert.Equal(t, "v1.35.13", got.Newest["1.35"])
-		assert.Equal(t, "k0s hasn't released 1.38 yet", got.Unavailable["1.38"])
+		assert.Equal(t, "k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38 yet", got.Unavailable["1.38"])
 	})
 
 	t.Run("k0s offline keeps upstream's versions, without a .0", func(t *testing.T) {
@@ -162,7 +198,7 @@ func TestAvailableK8sVersions(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, got.Offline)
 		assert.Equal(t, "v1.37.5", got.Newest["1.37"])
-		assert.Equal(t, "k0s releases each minor version from .1", got.Unavailable["1.38"])
+		assert.Equal(t, "k0s releases each minor version from .1, and no kube-prometheus release supports 1.38 yet", got.Unavailable["1.38"])
 	})
 
 	t.Run("k3d runs the K3s images built in", func(t *testing.T) {
@@ -180,7 +216,7 @@ func TestAvailableK8sVersions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"1.37", "1.36", "1.35"}, got.Minors())
 		assert.Equal(t, "v1.37.4", got.Newest["1.37"])
-		assert.Equal(t, "this clusteraid has no K3s image for 1.38 yet", got.Unavailable["1.38"])
+		assert.Equal(t, "K3s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38 yet", got.Unavailable["1.38"])
 	})
 
 	t.Run("a minor version without kube-prometheus isn't offered", func(t *testing.T) {
@@ -216,7 +252,8 @@ func TestAvailableK8sVersions(t *testing.T) {
 		assert.True(t, got.Offline, "1.36 is the built-in patch")
 		assert.Equal(t, "v1.35.13", got.Newest["1.35"], "still fetched after 1.36 failed")
 		assert.Equal(t, "v1.36.8", got.Newest["1.36"])
-		assert.Equal(t, "k0s hasn't released 1.38 yet", got.Unavailable["1.38"], "k0s was still asked")
+		assert.Equal(t, "k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38 yet", got.Unavailable["1.38"],
+			"k0s was still asked")
 	})
 
 	t.Run("a minor version with no patch found still stops at the Cluster API maximum", func(t *testing.T) {
