@@ -238,6 +238,9 @@ var (
 
 	// The k0sctl config a Local k0s cluster is installed and upgraded with.
 	OutputPathLocalK0sctlConfig = path.Join(OutputsDirectory, "k0sctl.yaml")
+	// The CA of the k0s cluster this config installed : it tells that cluster from one installed
+	// after it, by another config or by hand.
+	OutputPathLocalK0sCA = path.Join(OutputsDirectory, "k0s-ca.crt")
 
 	OutputPathManagementClusterHostKubeconfig = path.Join(
 		OutputsDirectory,
@@ -284,6 +287,7 @@ func UseOutputsHome(home string) {
 	OutputLogsDirectory = path.Join(home, "logs")
 	OutputPathManagementClusterK3DConfig = path.Join(home, "k3d.config.yaml")
 	OutputPathLocalK0sctlConfig = path.Join(home, "k0sctl.yaml")
+	OutputPathLocalK0sCA = path.Join(home, "k0s-ca.crt")
 	OutputPathManagementClusterHostKubeconfig = path.Join(
 		home,
 		"kubeconfigs/management/host.yaml",
