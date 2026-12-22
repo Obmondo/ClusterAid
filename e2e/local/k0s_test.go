@@ -41,6 +41,7 @@ func TestLocalK0s(t *testing.T) {
 			sudo(t, "rm", "-rf", "/lib/modules/0.0.0-e2e")
 		}()
 
+		t.Logf("expected failure: %s is hidden on purpose, so the bootstrap below must stop with \"its modules are gone\"", modules)
 		output, err := c.run(5*time.Minute, "cluster", "bootstrap", "--skip-monitoring-setup", "--skip-pr-workflow")
 		require.Error(t, err)
 		assert.Contains(t, output, "its modules are gone")
