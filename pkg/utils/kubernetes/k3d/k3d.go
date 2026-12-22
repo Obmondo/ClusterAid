@@ -14,12 +14,15 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/k3d-io/k3d/v5/cmd/cluster"
 	k3dClient "github.com/k3d-io/k3d/v5/pkg/client"
 	"github.com/k3d-io/k3d/v5/pkg/runtimes"
+	k3dRuntimeErrors "github.com/k3d-io/k3d/v5/pkg/runtimes/errors"
 	k3dTypes "github.com/k3d-io/k3d/v5/pkg/types"
 	coreV1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -82,6 +85,12 @@ type K3DRuntime interface {
 	ClusterList(ctx context.Context) ([]*k3dTypes.Cluster, error)
 	ClusterCreate(configPath string) error
 	ClusterDelete(ctx context.Context, name string) error
+	// ClusterStart starts the cluster's nodes that aren't running, and says whether there were any.
+	ClusterStart(ctx context.Context, name string) (bool, error)
+	// CreateUnfinished is true for a cluster whose create stopped part way: it has no server, or its
+	// load balancer was never configured. 'k3d cluster list' may not show it, 'k3d cluster create'
+	// refuses it, and starting it fails. It holds nothing yet.
+	CreateUnfinished(ctx context.Context, name string) (bool, error)
 	WriteKubeconfig(ctx context.Context, clusterName, outputPath string) error
 }
 
@@ -120,9 +129,97 @@ func (dockerK3DRuntime) ClusterDelete(ctx context.Context, name string) error {
 		return err
 	}
 
+	if err := deleteRegistryLeftBehind(ctx, name); err != nil {
+		return err
+	}
+
 	// Creating it added it to the default kubeconfig, as k3d does unless told not to.
 	if err := k3dClient.KubeconfigRemoveClusterFromDefaultConfig(ctx, k3dCluster); err != nil {
 		slog.WarnContext(ctx, "Failed removing the k3d cluster from the default kubeconfig", logger.Error(err))
+	}
+	return nil
+}
+
+func (dockerK3DRuntime) CreateUnfinished(ctx context.Context, name string) (bool, error) {
+	k3dCluster, err := k3dClient.ClusterGet(ctx, runtimes.Docker, &k3dTypes.Cluster{Name: name})
+	if errors.Is(err, k3dClient.ClusterGetNoNodesFoundError) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	hasRole := func(role k3dTypes.Role) bool {
+		return slices.ContainsFunc(k3dCluster.Nodes, func(node *k3dTypes.Node) bool { return node.Role == role })
+	}
+	if !hasRole(k3dTypes.ServerRole) {
+		return true, nil
+	}
+	// k3d writes the load balancer's config near the end of a create.
+	if hasRole(k3dTypes.LoadBalancerRole) {
+		_, err := k3dClient.GetLoadbalancerConfig(ctx, runtimes.Docker, k3dCluster)
+		return errors.Is(err, k3dRuntimeErrors.ErrRuntimeFileNotFound), nil
+	}
+	return false, nil
+}
+
+// Through k3d's library, the way 'k3d cluster start' does it: that command exits the process on any
+// error.
+func (dockerK3DRuntime) ClusterStart(ctx context.Context, name string) (bool, error) {
+	k3dCluster, err := k3dClient.ClusterGet(ctx, runtimes.Docker, &k3dTypes.Cluster{Name: name})
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(k3dCluster.Nodes, func(node *k3dTypes.Node) bool { return !node.State.Running }) {
+		return false, nil
+	}
+
+	environment, err := k3dClient.GatherEnvironmentInfo(ctx, runtimes.Docker, k3dCluster)
+	if err != nil {
+		return false, err
+	}
+	fromLabels, err := k3dClient.GetClusterStartOptsFromLabels(k3dCluster)
+	if err != nil {
+		return false, err
+	}
+	return true, k3dClient.ClusterStart(ctx, runtimes.Docker, k3dCluster, k3dTypes.ClusterStartOpts{
+		WaitForServer:   true,
+		Timeout:         5 * time.Minute,
+		Intent:          k3dTypes.IntentClusterStart,
+		EnvironmentInfo: environment,
+		HostAliases:     fromLabels.HostAliases,
+	})
+}
+
+// deleteRegistryLeftBehind deletes the cluster's registry when k3d's delete kept it. The registry,
+// named after the cluster, is this cluster's alone, but k3d keeps one that's on another network too,
+// Docker's bridge, and the next create of the cluster then refuses: one with that name exists. The
+// images it pulled stay in Docker.
+func deleteRegistryLeftBehind(ctx context.Context, name string) error {
+	remaining, err := k3dClient.ClusterGet(ctx, runtimes.Docker, &k3dTypes.Cluster{Name: name})
+	if errors.Is(err, k3dClient.ClusterGetNoNodesFoundError) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	deleted := false
+	for _, node := range remaining.Nodes {
+		if node.Role != k3dTypes.RegistryRole {
+			continue
+		}
+		if err := k3dClient.NodeDelete(ctx, runtimes.Docker, node, k3dTypes.NodeDeleteOpts{SkipLBUpdate: true}); err != nil {
+			return fmt.Errorf("deleting registry %s: %w", node.Name, err)
+		}
+		deleted = true
+	}
+	if !deleted {
+		return nil
+	}
+
+	// k3d kept the network too, since the registry was on it. The K3D config names it.
+	network := "k3d-" + name
+	if err := runtimes.Docker.DeleteNetwork(ctx, network); err != nil {
+		slog.WarnContext(ctx, "Failed deleting the k3d cluster's network", slog.String("network", network), logger.Error(err))
 	}
 	return nil
 }
@@ -420,14 +517,36 @@ var localInterfaceAddrs = net.InterfaceAddrs
 // An existing cluster is reused as it is: its K3s image isn't looked up, and its config isn't
 // rewritten.
 func createK3DCluster(ctx context.Context, name, configPath string, rt K3DRuntime) error {
+	bar := progress.FromCtx(ctx)
+
+	// A create that stopped part way left nothing worth keeping, and k3d can't finish it: start over.
+	unfinished, err := rt.CreateUnfinished(ctx, name)
+	if err != nil {
+		return fmt.Errorf("checking for a k3d cluster an earlier run left half created: %w", err)
+	}
+	if unfinished {
+		slog.WarnContext(ctx, "Deleting the k3d cluster an earlier run left half created, to create it again")
+		bar.Substep("Deleted the k3d cluster an earlier run left half created")
+		if err := rt.ClusterDelete(ctx, name); err != nil {
+			return fmt.Errorf("deleting the k3d cluster an earlier run left half created: %w", err)
+		}
+	}
+
 	exists, err := doesK3dClusterExist(ctx, name, rt)
 	if err != nil {
 		return fmt.Errorf("checking if k3d cluster exists: %w", err)
 	}
 
-	bar := progress.FromCtx(ctx)
-
 	if exists {
+		// An earlier run stopped while creating it, or Docker stopped it: what isn't running is started.
+		started, err := rt.ClusterStart(ctx, name)
+		if err != nil {
+			return fmt.Errorf("starting the existing k3d cluster %s: %w. If an earlier run stopped while "+
+				"creating it, delete it with 'k3d cluster delete %s', then run this again", name, err, name)
+		}
+		if started {
+			bar.Substep("Started the stopped nodes of k3d cluster " + name)
+		}
 		slog.InfoContext(ctx, "Skipped creating the K3D cluster, since it exists")
 		bar.Substep("Using the existing k3d cluster " + name)
 		return nil

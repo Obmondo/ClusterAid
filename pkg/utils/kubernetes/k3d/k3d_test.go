@@ -59,8 +59,13 @@ type fakeK3DRuntime struct {
 	clusterCreateErr error
 	clusterDeleteErr error
 
+	clusterStartErr error
+	stopped         bool
+	unfinished      bool
+
 	createCalled     bool
 	deleteCalled     bool
+	startCalled      bool
 	createConfigPath string
 	deletedName      string
 
@@ -83,6 +88,15 @@ func (f *fakeK3DRuntime) ClusterDelete(_ context.Context, name string) error {
 	f.deleteCalled = true
 	f.deletedName = name
 	return f.clusterDeleteErr
+}
+
+func (f *fakeK3DRuntime) CreateUnfinished(_ context.Context, _ string) (bool, error) {
+	return f.unfinished, nil
+}
+
+func (f *fakeK3DRuntime) ClusterStart(_ context.Context, _ string) (bool, error) {
+	f.startCalled = true
+	return f.stopped, f.clusterStartErr
 }
 
 func (f *fakeK3DRuntime) WriteKubeconfig(_ context.Context, clusterName string, outputPath string) error {
@@ -123,8 +137,13 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 		clusterListErr     error
 		clusterCreateErr   error
 		writeKubeconfigErr error
+		clusterStartErr    error
+		stopped            bool
+		unfinished         bool
+		wantDeleteCalled   bool
 		configPathOverride string
 		wantCreateCalled   bool
+		wantStartCalled    bool
 		wantErr            bool
 		wantInConfig       []string
 		wantNoConfigFile   bool
@@ -145,6 +164,28 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 				{Name: "test-cluster"},
 			},
 			wantCreateCalled: false,
+			wantStartCalled:  true,
+		},
+		{
+			// An earlier run stopped while creating it: its nodes are started, not recreated.
+			name:            "existing cluster with stopped nodes — starts them",
+			clusters:        []*k3dTypes.Cluster{{Name: "test-cluster"}},
+			stopped:         true,
+			wantStartCalled: true,
+		},
+		{
+			// A create stopped part way: no server, or a load balancer never configured.
+			name:             "half-created cluster — deleted, then created",
+			unfinished:       true,
+			wantDeleteCalled: true,
+			wantCreateCalled: true,
+		},
+		{
+			name:            "existing cluster that won't start — error, nothing deleted",
+			clusters:        []*k3dTypes.Cluster{{Name: "test-cluster"}},
+			clusterStartErr: fmt.Errorf("server didn't come up"),
+			wantStartCalled: true,
+			wantErr:         true,
 		},
 		{
 			name: "cluster exists among multiple — skips creation",
@@ -242,6 +283,9 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 				clusterListErr:     tc.clusterListErr,
 				clusterCreateErr:   tc.clusterCreateErr,
 				writeKubeconfigErr: tc.writeKubeconfigErr,
+				clusterStartErr:    tc.clusterStartErr,
+				stopped:            tc.stopped,
+				unfinished:         tc.unfinished,
 			}
 
 			// Override fixControlPlaneNodeLabelsFn to avoid needing a real cluster.
@@ -258,6 +302,10 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 
 			err := createK3DClusterWithParams(context.Background(), "test-cluster", params)
 			assert.Equal(t, tc.wantCreateCalled, rt.createCalled)
+			assert.Equal(t, tc.wantDeleteCalled, rt.deleteCalled, "only a cluster without a server is deleted")
+			if tc.wantStartCalled {
+				assert.True(t, rt.startCalled)
+			}
 			if tc.wantErr {
 				require.Error(t, err)
 				return
