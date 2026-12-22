@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,15 +22,17 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// useTestApp points the package at a temp token file and resets the token, and undoes it after the test.
+// useTestApp points the package at a temp folder for an older version's token file and resets the
+// login, and undoes it after the test.
 func useTestApp(t *testing.T) {
 	t.Helper()
-	oldID, oldWebURL, oldOpen, oldFile, oldTerminal := ClientID, webURL, openBrowser, tokenFile, hasTerminal
+	oldID, oldWebURL, oldOpen, oldFile, oldTerminal := ClientID, webURL, openBrowser, oldTokenFile, hasTerminal
 	oldBase, oldPoll, oldWait := apiBaseURL, pollInterval, waitTimeout
 	t.Cleanup(func() {
-		ClientID, webURL, openBrowser, tokenFile, hasTerminal = oldID, oldWebURL, oldOpen, oldFile, oldTerminal
+		ClientID, webURL, openBrowser, oldTokenFile, hasTerminal = oldID, oldWebURL, oldOpen, oldFile, oldTerminal
 		apiBaseURL, pollInterval, waitTimeout = oldBase, oldPoll, oldWait
 		current, noLogin, notInstalled = nil, false, map[repoRef]bool{}
+		oldTokenRemoved = sync.Once{}
 		disabled.Store(false)
 	})
 
@@ -38,7 +41,8 @@ func useTestApp(t *testing.T) {
 	hasTerminal = func() bool { return true }
 	notInstalled = map[repoRef]bool{}
 	path := filepath.Join(t.TempDir(), "github-token.json")
-	tokenFile = func() (string, error) { return path, nil }
+	oldTokenFile = func() (string, error) { return path, nil }
+	oldTokenRemoved = sync.Once{}
 	pollInterval = time.Millisecond
 	current, noLogin = nil, false
 	// A desktop session, not SSH: links open in the browser.
@@ -86,12 +90,20 @@ func TestDeviceLogin(t *testing.T) {
 	assert.Equal(t, "user-token", token)
 	assert.Equal(t, "https://github.com/login/device", opened, "the code page opens in a browser here")
 
-	// The next run reads the saved token instead of logging in.
-	current = nil
+	// The rest of the run uses the same login.
 	token, err = Token(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "user-token", token)
-	assert.Equal(t, int32(1), codes.Load(), "the saved token is used, no second login")
+	assert.Equal(t, int32(1), codes.Load(), "one login per run")
+
+	// Nothing is saved, so the next run logs in again.
+	path, err := oldTokenFile()
+	require.NoError(t, err)
+	assert.NoFileExists(t, path)
+	current = nil
+	_, err = Token(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), codes.Load())
 }
 
 // Without a terminal, like in CI, nobody can enter the code, so there's no login and no wait.
@@ -592,15 +604,30 @@ func TestOpenPRFindsTheOpenOne(t *testing.T) {
 	assert.Equal(t, "https://github.com/acme/kubeaid-config/pull/3", prURL)
 }
 
-// A token file left readable by others gets 0600 when it's written again.
-func TestWriteTokenFixesTheMode(t *testing.T) {
+// The login an older clusteraid saved is deleted, even by a build without the app.
+func TestOldTokenFileIsDeleted(t *testing.T) {
 	useTestApp(t)
-	path, err := tokenFile()
+	ClientID = ""
+	path, err := oldTokenFile()
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o644)) //nolint:gosec // the test makes it readable on purpose.
+	require.NoError(t, os.WriteFile(path, []byte(`{"access_token":"old"}`), 0o600))
 
-	require.NoError(t, writeToken(&oauth2.Token{AccessToken: "t"}))
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	_, err = Token(context.Background())
+	require.ErrorIs(t, err, ErrNotConfigured)
+	assert.NoFileExists(t, path)
+}
+
+// The settings page of the repo owner's installation, and nothing when the run didn't log in.
+func TestAppSettingsURL(t *testing.T) {
+	useTestApp(t)
+	assert.Empty(t, AppSettingsURL(context.Background(), repoURL), "no login in this run, and it doesn't ask for one")
+
+	fakeAPI(t, map[string]http.HandlerFunc{
+		"GET /user/installations": reply(http.StatusOK, `{"installations":[
+			{"id":11,"account":{"login":"shivam","type":"User"}},
+			{"id":22,"account":{"login":"Acme","type":"Organization"}}]}`),
+	})
+	assert.Equal(t, webURL+"/organizations/Acme/settings/installations/22", AppSettingsURL(context.Background(), repoURL))
+	assert.Empty(t, AppSettingsURL(context.Background(), "git@github.com:someone-else/repo.git"))
+	assert.Empty(t, AppSettingsURL(context.Background(), "ssh://git@gitea.acme.com/ops/repo.git"))
 }

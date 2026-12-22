@@ -81,6 +81,10 @@ func newClient(ctx context.Context) (*github.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	return clientWith(token)
+}
+
+func clientWith(token string) (*github.Client, error) {
 	return github.NewClient(github.WithAuthToken(token), github.WithURLs(&apiBaseURL, nil))
 }
 

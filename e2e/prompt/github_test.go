@@ -177,7 +177,7 @@ func TestLocal_PromptFlow_GitHub(t *testing.T) {
 	output := c.output()
 	assert.NotContains(t, output, "Your kubeaid-config repo:", "no SSH URL to type")
 	assert.NotContains(t, output, "Add the deploy keys", "nothing to add by hand")
-	assert.Contains(t, output, "It opens and merges its own pull request on GitHub.")
+	assert.Contains(t, output, "It opens and merges its own pull request on GitHub, so keep the clusteraid app until then.")
 
 	general := readGeneratedFile(t, outputDir, "general.yaml")
 	assert.Contains(t, general, "url: git@github.com:e2e/kubeaid-config.git")

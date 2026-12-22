@@ -7,7 +7,6 @@ package githubapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -72,17 +71,20 @@ func terminalHere() bool {
 // webURL is GitHub's web address. The e2e tests point it, and apiBaseURL, at a fake GitHub with
 // -ldflags -X; the unit tests swap the rest.
 var (
-	webURL      = "https://github.com"
-	openBrowser = openURL
-	tokenFile   = defaultTokenFile
-	hasTerminal = terminalHere
+	webURL       = "https://github.com"
+	openBrowser  = openURL
+	oldTokenFile = defaultOldTokenFile
+	hasTerminal  = terminalHere
 )
 
 var (
 	tokenMu sync.Mutex
+	// current is this run's login, kept in memory only: nothing on disk can leak it after the run.
 	current *oauth2.Token
 	// noLogin is set when a login fails or Ctrl+C skips it, so one run asks once.
 	noLogin bool
+	// oldTokenRemoved makes a run look for an older clusteraid's saved login once.
+	oldTokenRemoved sync.Once
 )
 
 // oauthConfig reads webURL when it's called: an endpoint built at init time could be folded into the
@@ -98,9 +100,11 @@ func oauthConfig() *oauth2.Config {
 	}
 }
 
-// Token returns the saved token, or logs in when there's none or GitHub no longer takes it. The app
-// has user token expiry off, since refreshing a token needs the client secret.
+// Token returns this run's GitHub login, and logs in on the first call, or when GitHub no longer
+// takes the token. A run logs in at most once. When the app expires user tokens, the token source
+// refreshes this one, which needs no client secret for a device code login.
 func Token(ctx context.Context) (string, error) {
+	oldTokenRemoved.Do(func() { removeOldToken(ctx) })
 	if ClientID == "" || disabled.Load() {
 		return "", ErrNotConfigured
 	}
@@ -110,19 +114,13 @@ func Token(ctx context.Context) (string, error) {
 		return "", ErrNoLogin
 	}
 
-	if current == nil {
-		current = loadToken()
-	}
 	if current != nil {
 		fresh, err := oauthConfig().TokenSource(ctx, current).Token()
 		if err == nil {
-			if fresh.AccessToken != current.AccessToken {
-				current = fresh
-				saveToken(ctx, fresh)
-			}
+			current = fresh
 			return fresh.AccessToken, nil
 		}
-		slog.InfoContext(ctx, "Saved GitHub login no longer works, logging in again", slog.Any("error", err))
+		slog.InfoContext(ctx, "The GitHub login no longer works, logging in again", slog.Any("error", err))
 	}
 
 	// Without a terminal, like in CI, nobody can enter the code: the run goes on with the manual steps.
@@ -144,7 +142,6 @@ func Token(ctx context.Context) (string, error) {
 		return "", err
 	}
 	current = fresh
-	saveToken(ctx, fresh)
 	return fresh.AccessToken, nil
 }
 
@@ -153,8 +150,18 @@ func forgetToken() {
 	tokenMu.Lock()
 	defer tokenMu.Unlock()
 	current = nil
-	if path, err := tokenFile(); err == nil {
-		_ = os.Remove(path)
+}
+
+// removeOldToken deletes the login clusteraid v0.34 and older kept in a file, as logins now last
+// one run.
+func removeOldToken(ctx context.Context) {
+	path, err := oldTokenFile()
+	if err != nil {
+		return
+	}
+	if err := os.Remove(path); err == nil {
+		slog.InfoContext(ctx, "Deleted the GitHub login an older clusteraid saved: a login now lasts one run",
+			slog.String("path", path))
 	}
 }
 
@@ -182,9 +189,12 @@ func deviceLogin(ctx context.Context) (*oauth2.Token, error) {
 
 	var token *oauth2.Token
 	err = withBox(ctx, ActionBox("Log in to GitHub", device.VerificationURI,
-		"Open the link below on any machine and enter the code "+titleStyle.Render(device.UserCode),
+		"Open the link below on any machine and enter this code:",
 		"",
-		hintStyle.Render("clusteraid needs this to add deploy keys and open pull requests.  •  Ctrl+C to stop"),
+		"   "+codeStyle.Render(device.UserCode),
+		"",
+		hintStyle.Render("clusteraid needs this to add deploy keys and open pull requests. It keeps the login"),
+		hintStyle.Render("only while it runs, and saves nothing.  •  Ctrl+C to stop"),
 	), "Logged in to GitHub", func(ctx context.Context) error {
 		OpenInBrowser(device.VerificationURI)
 		token, err = cfg.DeviceAccessToken(ctx, device)
@@ -214,7 +224,9 @@ var (
 	doneStyle  = lipgloss.NewStyle().Foreground(ui.Success)
 	titleStyle = lipgloss.NewStyle().Bold(true)
 	hintStyle  = lipgloss.NewStyle().Faint(true)
-	linkStyle  = lipgloss.NewStyle().Foreground(ui.LinkColour).Underline(true)
+	// codeStyle makes the login code stand out on its own line. Double-click selects it whole.
+	codeStyle = lipgloss.NewStyle().Bold(true).Reverse(true).Padding(0, 2)
+	linkStyle = lipgloss.NewStyle().Foreground(ui.LinkColour).Underline(true)
 )
 
 // ActionBox says what to do in a box, with the link on its own line under it. The box wraps to the
@@ -237,53 +249,10 @@ func ActionBoxLinks(title string, links []string, lines ...string) string {
 	return box
 }
 
-func defaultTokenFile() (string, error) {
+func defaultOldTokenFile() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "clusteraid", "github-token.json"), nil
-}
-
-// ponytail: token in a 0600 file like gh's hosts.yml fallback; move it to the OS keyring if a user asks.
-func loadToken() *oauth2.Token {
-	path, err := tokenFile()
-	if err != nil {
-		return nil
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var token oauth2.Token
-	if json.Unmarshal(content, &token) != nil || token.AccessToken == "" {
-		return nil
-	}
-	return &token
-}
-
-// saveToken only logs a failure: the login still works for this run.
-func saveToken(ctx context.Context, token *oauth2.Token) {
-	if err := writeToken(token); err != nil {
-		slog.WarnContext(ctx, "Couldn't save the GitHub login, the next run asks again", slog.Any("error", err))
-	}
-}
-
-func writeToken(token *oauth2.Token) error {
-	path, err := tokenFile()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	content, err := json.Marshal(token) //nolint:gosec // G117: storing the token is the point, in a 0600 file.
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, content, 0o600); err != nil {
-		return err
-	}
-	// WriteFile sets the mode only on a file it creates: an older one could be readable by others.
-	return os.Chmod(path, 0o600)
 }
