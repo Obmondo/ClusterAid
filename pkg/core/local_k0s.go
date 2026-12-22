@@ -22,6 +22,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/kernel"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k0s"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -52,6 +53,13 @@ func installedK0sBinary() string {
 func applyLocalK0s(ctx context.Context, k0sVersion string) error {
 	if err := checkK0sIsOurs(); err != nil {
 		return err
+	}
+	if err := kernel.CheckLocal(ctx); err != nil {
+		return err
+	}
+	if pending := kernel.PendingUpdates(); len(pending) > 0 {
+		printWarning(ctx, "A kernel update is waiting for a reboot: reboot first if you can, so k0s starts on the new kernel",
+			"waiting: "+strings.Join(pending, ", "))
 	}
 	// Once k0s runs, it holds these ports itself.
 	if !k0sInstalledFn() {
