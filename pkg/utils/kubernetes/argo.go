@@ -217,8 +217,9 @@ func InstallAndSetupArgoCD(ctx context.Context, clusterDir string, clusterClient
 // Port-forwards the ArgoCD server and creates an ArgoCD client.
 // Returns the ArgoCD client.
 func NewArgoCDClient(ctx context.Context, clusterClient client.Client) (apiclient.Client, error) {
-	// A rerun can find argocd-server restarting, for example after its node was stopped.
-	if err := WaitForArgoCDServer(ctx, clusterClient, argoCDServerReconnectTimeout); err != nil {
+	// The port-forward needs a Ready argocd-server : a reconnect, or a rerun, can find its Pod
+	// rescheduled or its node restarting.
+	if err := WaitForArgoCDServer(ctx, clusterClient, argoCDServerTimeout()); err != nil {
 		return nil, err
 	}
 	slog.InfoContext(ctx, "Creating ArgoCD client")
@@ -344,16 +345,8 @@ func RecreateArgoCDApplicationClient(ctx context.Context, clusterClient client.C
 		}
 	}
 
-	// The port-forward usually dies because argocd-server's Pod went away.
-	timeout := argoCDServerReconnectTimeout
-	if globals.CloudProviderName == constants.CloudProviderBYOH {
-		timeout = byohArgoCDServerReconnectTimeout
-	}
-	if err := WaitForArgoCDServer(ctx, clusterClient, timeout); err != nil {
-		return err
-	}
-
-	// Port-forward ArgoCD and create ArgoCD client.
+	// Port-forward ArgoCD and create ArgoCD client. The port-forward usually dies because
+	// argocd-server's Pod went away : NewArgoCDClient waits for it.
 	argoCDClient, err := NewArgoCDClient(ctx, clusterClient)
 	if err != nil {
 		return fmt.Errorf("failed creating ArgoCD client: %w", err)
@@ -364,12 +357,19 @@ func RecreateArgoCDApplicationClient(ctx context.Context, clusterClient client.C
 	return nil
 }
 
-// How long a reconnect waits for argocd-server : long enough for its Pod to be rescheduled, or on
-// BYOH, for its node's host to be reinstalled.
+// How long a new ArgoCD client waits for argocd-server : long enough for its Pod to be rescheduled,
+// or on BYOH, for its node's host to be reinstalled.
 var (
 	argoCDServerReconnectTimeout     = 5 * time.Minute
 	byohArgoCDServerReconnectTimeout = 30 * time.Minute
 )
+
+func argoCDServerTimeout() time.Duration {
+	if globals.CloudProviderName == constants.CloudProviderBYOH {
+		return byohArgoCDServerReconnectTimeout
+	}
+	return argoCDServerReconnectTimeout
+}
 
 // How long the waits without a caller's deadline get: an App's sync, or for it to be Healthy, is
 // long enough for Rook Ceph's first sync. A rerun picks up where it stopped.

@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/Obmondo/clusteraid/pkg/constants"
+	"github.com/Obmondo/clusteraid/pkg/globals"
 )
 
 func TestWaitForArgoCDServer(t *testing.T) {
@@ -43,4 +44,15 @@ func TestWaitForArgoCDServer(t *testing.T) {
 
 	missing := fake.NewClientBuilder().WithScheme(scheme).Build()
 	require.Error(t, WaitForArgoCDServer(context.Background(), missing, 50*time.Millisecond))
+}
+
+// BYOH's argocd-server can wait for its node's host to be reinstalled.
+func TestArgoCDServerTimeout(t *testing.T) {
+	orig := globals.CloudProviderName
+	t.Cleanup(func() { globals.CloudProviderName = orig })
+
+	globals.CloudProviderName = constants.CloudProviderHetzner
+	require.Equal(t, argoCDServerReconnectTimeout, argoCDServerTimeout())
+	globals.CloudProviderName = constants.CloudProviderBYOH
+	require.Equal(t, byohArgoCDServerReconnectTimeout, argoCDServerTimeout())
 }
