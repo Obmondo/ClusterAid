@@ -24,8 +24,24 @@ func init() {
 	sealingCertPollInterval = 5 * time.Millisecond
 }
 
+// ctxBoundReader fails like an HTTP response body once the context of the request that opened it
+// has ended.
+type ctxBoundReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxBoundReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+func (ctxBoundReader) Close() error { return nil }
+
 // Mutates newKubesealClientConfigFn and openCertFn: sequential only.
-func TestOpenSealingCert(t *testing.T) {
+func TestReadSealingCert(t *testing.T) {
 	origNewKC := newKubesealClientConfigFn
 	origOC := openCertFn
 	t.Cleanup(func() {
@@ -38,21 +54,28 @@ func TestOpenSealingCert(t *testing.T) {
 
 	t.Run("waits while the proxy can't reach the controller", func(t *testing.T) {
 		calls := 0
-		openCertFn = func(context.Context, kubeseal.ClientConfig, string, string, string) (io.ReadCloser, error) {
+		openCertFn = func(ctx context.Context, _ kubeseal.ClientConfig, _, _, _ string) (io.ReadCloser, error) {
 			calls++
 			if calls < 3 {
 				return nil, noAgent
 			}
-			return io.NopCloser(strings.NewReader("cert")), nil
+			return ctxBoundReader{ctx: ctx, r: strings.NewReader("cert")}, nil
 		}
 
-		reader, err := openSealingCert(context.Background())
-		require.NoError(t, err)
-		defer reader.Close()
-		got, err := io.ReadAll(reader)
+		got, err := readSealingCert(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, "cert", string(got))
 		assert.Equal(t, 3, calls)
+	})
+
+	t.Run("reads the certificate while its request is still open", func(t *testing.T) {
+		openCertFn = func(ctx context.Context, _ kubeseal.ClientConfig, _, _, _ string) (io.ReadCloser, error) {
+			return ctxBoundReader{ctx: ctx, r: strings.NewReader("cert")}, nil
+		}
+
+		got, err := readSealingCert(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, "cert", string(got))
 	})
 
 	t.Run("gives up with the last error", func(t *testing.T) {
@@ -60,7 +83,7 @@ func TestOpenSealingCert(t *testing.T) {
 			return nil, noAgent
 		}
 
-		_, err := openSealingCert(context.Background())
+		_, err := readSealingCert(context.Background())
 		require.ErrorIs(t, err, noAgent)
 	})
 
@@ -73,7 +96,7 @@ func TestOpenSealingCert(t *testing.T) {
 			return nil, noAgent
 		}
 
-		_, err := openSealingCert(ctx)
+		_, err := readSealingCert(ctx)
 		require.Error(t, err)
 		assert.LessOrEqual(t, calls, 1)
 	})
