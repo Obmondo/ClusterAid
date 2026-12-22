@@ -103,6 +103,9 @@ sequenceDiagram
    build. When Argo CD's key can push, clusteraid makes it read-only on the
    repository: the key is sealed into the cluster. When it's also the push key,
    as a file or in the SSH agent, it stays writable, and bootstrap warns.
+   clusteraid never gives Argo CD's key write access itself: when the push key
+   file is Argo CD's key and the repository refuses it, bootstrap stops and asks
+   for a separate push key.
 2. After the push, `WaitUntilPRMerged` opens the pull request and merges it
    with a merge commit, or a squash merge when the repository allows no merge
    commits. Then it fetches the default branch and checks that its changes are
@@ -118,6 +121,11 @@ sequenceDiagram
 Bootstrap, upgrade, sync, recover and dev env all go through
 `WaitUntilPRMerged`. `cluster lockdown` opens its pull request the same way but
 doesn't merge it: the operator reviews the firewall change first.
+
+`git.disableGitHubApp: true` in `general.yaml` turns all of this off: no
+login, and every step above is the manual one. `config generate` writes it
+when the operator picks another Git server, or GitHub can't be reached in the
+Git step. Remove it to let clusteraid use the app.
 
 ## Login
 

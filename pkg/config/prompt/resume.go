@@ -167,6 +167,7 @@ func applyGeneralConfigToPromptedConfig(general *config.GeneralConfig, cfg *Prom
 		cfg.UseSSHAgent = general.Git.UseSSHAgent
 		cfg.SSHKeyPath = firstNonEmpty(general.Git.PrivateKeyFilePath, cfg.SSHKeyPath)
 	}
+	cfg.KeysByHand = general.Git.DisableGitHubApp
 	if len(general.Git.KnownHosts) > 0 {
 		cfg.GitKnownHosts = append([]string(nil), general.Git.KnownHosts...)
 	}
@@ -449,6 +450,7 @@ func completedPromptStateFromValues(cfg *PromptedConfig) promptState {
 		Security:            cfg.VulnerabilityScanning != nil || cfg.RuntimeDetection != nil,
 		ProviderCredentials: !missingProviderPromptConfig(cfg),
 		GitSSH:              !missingGitSSH(cfg),
+		KeysByHand:          cfg.KeysByHand,
 		ObmondoSupport:      !missingObmondoSupportConfig(cfg),
 		NetBirdDNSZone:      netBirdStepDone(cfg),
 	}

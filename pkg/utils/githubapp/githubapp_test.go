@@ -30,6 +30,7 @@ func useTestApp(t *testing.T) {
 		ClientID, webURL, openBrowser, tokenFile, hasTerminal = oldID, oldWebURL, oldOpen, oldFile, oldTerminal
 		apiBaseURL, pollInterval, waitTimeout = oldBase, oldPoll, oldWait
 		current, noLogin, notInstalled = nil, false, map[repoRef]bool{}
+		disabled.Store(false)
 	})
 
 	ClientID = "test-client"
@@ -110,6 +111,19 @@ func TestTokenWithoutApp(t *testing.T) {
 
 	_, err := Token(context.Background())
 	assert.ErrorIs(t, err, ErrNotConfigured)
+}
+
+func TestDisable(t *testing.T) {
+	useTestApp(t)
+	codes := fakeDeviceLogin(t, `{"access_token":"user-token","token_type":"bearer"}`)
+	require.True(t, Enabled(repoURL))
+
+	Disable()
+
+	assert.False(t, Enabled(repoURL))
+	_, err := Token(context.Background())
+	assert.ErrorIs(t, err, ErrNotConfigured, "callers fall back to the manual steps")
+	assert.Equal(t, int32(0), codes.Load(), "no login code was asked for")
 }
 
 // fakeAPI serves GitHub's REST API from handlers keyed by "METHOD /path", and fails on anything else.

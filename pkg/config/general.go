@@ -86,6 +86,11 @@ type (
 		// Additional SSH known hosts.
 		// Merged with known hosts of common Git repo hosting providers (like Azure DevOps, GitLab etc.)
 		KnownHosts []string `yaml:"knownHosts"`
+
+		// DisableGitHubApp stops clusteraid from logging in to GitHub for this repo: you add the
+		// deploy keys and merge the pull requests yourself. config generate sets it when you pick
+		// another Git server, or GitHub can't be reached in the Git step.
+		DisableGitHubApp bool `yaml:"disableGitHubApp"`
 	}
 
 	// The KubeAid repo clusteraid installs from, and your kubeaid-config repo.

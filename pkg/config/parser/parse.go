@@ -27,6 +27,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/git"
+	"github.com/Obmondo/clusteraid/pkg/utils/githubapp"
 )
 
 // ConfigFilesExist checks whether both general.yaml and secrets.yaml exist at the given path.
@@ -68,6 +69,11 @@ func ParseConfigFiles(ctx context.Context, configsDirectory string) {
 		// Set defaults.
 		err = defaults.Set(config.ParsedGeneralConfig)
 		assert.AssertErrNil(ctx, err, "Failed setting defaults for parsed general config")
+
+		// Before anything can log in to GitHub.
+		if config.ParsedGeneralConfig.Git.DisableGitHubApp {
+			githubapp.Disable()
+		}
 
 		forks := &config.ParsedGeneralConfig.Forks
 

@@ -52,7 +52,7 @@ func (r repoRef) String() string { return r.owner + "/" + r.name }
 // deploy keys and merges its pull requests itself.
 func Enabled(repoURL string) bool {
 	_, err := parseRepo(repoURL)
-	return ClientID != "" && err == nil
+	return ClientID != "" && !disabled.Load() && err == nil
 }
 
 func parseRepo(repoURL string) (repoRef, error) {

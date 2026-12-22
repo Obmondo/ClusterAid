@@ -6,6 +6,10 @@ git:
   # Additional SSH known hosts.
   # Merged with known hosts of common Git repo hosting providers (like Azure DevOps, GitLab etc.)
   knownHosts:
+  # DisableGitHubApp stops clusteraid from logging in to GitHub for this repo: you add the
+  # deploy keys and merge the pull requests yourself. config generate sets it when you pick
+  # another Git server, or GitHub can't be reached in the Git step.
+  disableGitHubApp:
   # PrivateKeyFilePath is the on-disk SSH private key
   # clusteraid reads to derive PublicKey + Fingerprint and
   # (for cloud-side SSH connections like the Hetzner NAT
