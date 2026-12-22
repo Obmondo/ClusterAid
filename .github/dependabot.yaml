@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Keeps the Actions' commit SHA pins (and the version comments next to them) current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A release has a week to be found out if it's malicious before it's proposed here.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
