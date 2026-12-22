@@ -4,6 +4,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -148,4 +149,58 @@ func TestArgoCDKeyIsPushKey(t *testing.T) {
 	assert.False(t, pushWith(keyFile("ssh-ed25519 AAAApush kubeaid-demo-push")), "a separate push key")
 	assert.True(t, pushWith(agentOnly, "ssh-rsa AAAAyubi cardno:1", "ssh-ed25519 AAAAargocd"), "the agent holds it")
 	assert.False(t, pushWith(agentOnly, "ssh-rsa AAAAyubi cardno:1"), "the agent holds other keys only")
+}
+
+func TestPushAccess(t *testing.T) {
+	const argoCDKey = "ssh-ed25519 AAAAargocd kubeaid-demo-argocd"
+	refused := &accessError{message: "can't push", err: errors.New("ssh: unable to authenticate")}
+
+	tests := []struct {
+		name      string
+		pushKey   string
+		wantAdded bool
+		wantErr   string
+	}{
+		{name: "a separate push key is added with write access", pushKey: "ssh-ed25519 AAAApush kubeaid-demo-push", wantAdded: true},
+		{
+			name:    "ArgoCD's key isn't given write access",
+			pushKey: "ssh-ed25519 AAAAargocd kubeaid-demo-push",
+			wantErr: "clusteraid pushes with /keys/push, which is also ArgoCD's deploy key. ArgoCD's key goes into the cluster, " +
+				"so clusteraid doesn't give it write access: set git.privateKeyFilePath to a separate push key, then run this again.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origConfig, origPush, origAdd := config.ParsedGeneralConfig, pushKeyAccessFn, addKeyOnGitHubFn
+			t.Cleanup(func() { config.ParsedGeneralConfig, pushKeyAccessFn, addKeyOnGitHubFn = origConfig, origPush, origAdd })
+
+			config.ParsedGeneralConfig = &config.GeneralConfig{}
+			config.ParsedGeneralConfig.Cluster.ArgoCD.DeployKeys.KubeaidConfig.PublicKey = argoCDKey
+			config.ParsedGeneralConfig.Git.SSHKeyPairConfig = &config.SSHKeyPairConfig{PrivateKeyFilePath: "/keys/push", PublicKey: tt.pushKey}
+
+			added := false
+			pushKeyAccessFn = func(context.Context, transport.AuthMethod) error {
+				if added {
+					return nil
+				}
+				return refused
+			}
+			addKeyOnGitHubFn = func(_ context.Context, _ string, key *config.SSHKeyPairConfig, use string, readOnly bool) bool {
+				assert.Equal(t, "push", use)
+				assert.False(t, readOnly, "the push key needs write access")
+				assert.Equal(t, tt.pushKey, key.PublicKey)
+				added = true
+				return true
+			}
+
+			err := pushAccess(t.Context(), nil)
+			assert.Equal(t, tt.wantAdded, added)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, tt.wantErr)
+			assert.ErrorContains(t, errors.Unwrap(err), "unable to authenticate", "git's own error stays inside")
+		})
+	}
 }
