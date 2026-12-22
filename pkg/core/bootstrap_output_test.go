@@ -23,6 +23,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
+	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
 // useBootstrapGlobals sets the provider and parsed config for one test, and
@@ -140,13 +141,15 @@ func TestGeneralNextStepsWarnWhenTheClusterDidNotAnswer(t *testing.T) {
 		"the warning must come before the commands it's about")
 }
 
+const acmeConfigRepo = "git@github.com:acme/kubeaid-config.git"
+
 // Every clusteraid command finds the config, and the ArgoCD password comes before the port-forward that holds the terminal.
 func TestGeneralNextSteps(t *testing.T) {
 	general := &config.GeneralConfig{
 		Cluster: config.ClusterConfig{Name: "test"},
 		Cloud:   config.CloudConfig{Local: &config.LocalConfig{}},
 	}
-	general.Forks.KubeaidConfigFork.URL = "git@github.com:acme/kubeaid-config.git"
+	general.Forks.KubeaidConfigFork.URL = acmeConfigRepo
 	general.Forks.KubeaidConfigFork.Directory = "test"
 	useBootstrapGlobals(t, constants.CloudProviderLocal, general)
 	savedDirectory := globals.ConfigsDirectory
@@ -157,9 +160,11 @@ func TestGeneralNextSteps(t *testing.T) {
 	lines := strings.Split(out, "\n")
 	assert.Contains(t, out, "Bootstrap complete")
 	assert.Contains(t, lines, "       clusteraid cluster status --configs-directory /tmp/kubeaid-demo")
-	// On GitHub the repo and the cluster's folder are named owner/repo; TestRepoLinks covers their links.
-	assert.Contains(t, out, "Edit k8s/test/ in acme/kubeaid-config ↗")
-	assert.Contains(t, out, "Config repo  acme/kubeaid-config ↗")
+	// On GitHub the repo and the cluster's folder are their web pages, so a terminal without
+	// hyperlinks still shows where they are.
+	assert.Contains(t, out, "Edit k8s/test/ in your config repo")
+	assert.Contains(t, lines, "     https://github.com/acme/kubeaid-config/tree/HEAD/k8s/test/")
+	assert.Contains(t, out, "Config repo  https://github.com/acme/kubeaid-config")
 	assert.Less(t, strings.Index(out, "argocd-initial-admin-secret"), strings.Index(out, "kubectl -n argocd port-forward"))
 	assert.NotContains(t, out, "cluster sync", "Local has no sync step")
 
@@ -330,12 +335,11 @@ func TestRepoLinks(t *testing.T) {
 	orig := lipgloss.ColorProfile()
 	t.Cleanup(func() { lipgloss.SetColorProfile(orig) })
 	lipgloss.SetColorProfile(termenv.TrueColor)
-	repo, folder := repoLinks("git@github.com:acme/kubeaid-config.git", "prod")
-	assert.Contains(t, repo, "\x1b]8;;https://github.com/acme/kubeaid-config\x1b\\")
-	assert.Contains(t, folder, "\x1b]8;;https://github.com/acme/kubeaid-config/tree/HEAD/k8s/prod/\x1b\\")
-	assert.Contains(t, folder, "k8s/prod/ in acme/kubeaid-config ↗")
+	repo, folder := repoLinks(acmeConfigRepo, "prod")
+	assert.Equal(t, ui.Link("https://github.com/acme/kubeaid-config"), repo)
+	assert.Equal(t, ui.Link("https://github.com/acme/kubeaid-config/tree/HEAD/k8s/prod/"), folder)
 
 	repo, folder = repoLinks("ssh://git@gitea.acme.com:2222/ops/kubeaid-config.git", "prod")
 	assert.Equal(t, "ssh://git@gitea.acme.com:2222/ops/kubeaid-config.git", repo)
-	assert.Equal(t, "k8s/prod/ in ssh://git@gitea.acme.com:2222/ops/kubeaid-config.git", folder)
+	assert.Equal(t, repo, folder)
 }

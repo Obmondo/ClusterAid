@@ -139,17 +139,15 @@ func generalKubeconfigPath() string {
 	return constants.OutputPathMainClusterKubeconfig
 }
 
-// repoLinks names the config repo and the cluster's folder in it. On GitHub both are links to the
-// web page, else the repo is its URL and the folder its path.
+// repoLinks gives the config repo and the cluster's folder in it. On GitHub both are their web
+// pages, as links; elsewhere both are the repo's URL, which has no page for a folder.
 func repoLinks(repoURL, directory string) (repo, folder string) {
-	folder = "k8s/" + directory + "/"
 	parsed, err := repourl.Parse(repoURL)
 	if err != nil || parsed.Host != "github.com" {
-		return repoURL, folder + " in " + repoURL
+		return repoURL, repoURL
 	}
-	name := parsed.Owner + "/" + parsed.Repository
-	web := "https://github.com/" + name
-	return ui.Link(web, name+" ↗"), ui.Link(web+"/tree/HEAD/"+folder, folder+" in "+name+" ↗")
+	web := "https://github.com/" + parsed.Owner + "/" + parsed.Repository
+	return ui.Link(web), ui.Link(web + "/tree/HEAD/k8s/" + directory + "/")
 }
 
 // boxField is a row in the closing box: the label dimmed and padded, so the values line up.
@@ -317,13 +315,16 @@ func generalNextSteps(ctx context.Context, kubeconfigPath string, clusterReachab
 				"kubectl -n argocd port-forward svc/argocd-server 8080:443",
 			},
 			Notes: []string{
-				"Then open " + ui.Link("https://localhost:8080", "https://localhost:8080") + " and log in as admin.",
+				"Then open " + ui.Link("https://localhost:8080") + " and log in as admin.",
 				"Your browser warns about ArgoCD's self-signed certificate: continue past it.",
 			},
 		},
 		{
 			Text: "Change the cluster through Git:",
-			Body: []string{"     Edit " + folder + ", merge the pull request, and ArgoCD applies it."},
+			Body: []string{
+				"     Edit k8s/" + general.Forks.KubeaidConfigFork.Directory + "/ in your config repo, merge the pull request, and ArgoCD applies it:",
+				"     " + folder,
+			},
 		},
 	}
 	steps = append(steps, upgradeStep(command, general.Forks.KubeaidConfigFork.Directory))
