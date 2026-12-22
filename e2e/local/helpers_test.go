@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +98,8 @@ func newCluster(t *testing.T, name, distribution, k8sVersion string) *cluster {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		hostKeys = append(hostKeys, line)
+		// Quoted: a line for a non-22 port starts with "[host]:port", a flow sequence in YAML.
+		hostKeys = append(hostKeys, strconv.Quote(line))
 	}
 	require.NotEmpty(t, hostKeys, "ssh-keyscan -p %s %s returned no host keys: is Gitea's SSH server up?", giteaSSHPort, gitHost)
 	knownHosts := strings.Join(hostKeys, "\n")
