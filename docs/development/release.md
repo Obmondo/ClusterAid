@@ -27,7 +27,10 @@ From a clean `main`:
 
 ```bash
 cog bump --auto            # or --patch / --minor / --major / --version X.Y.Z
+cog bump --version X.Y.Z-rc.N   # a release candidate
 ```
+
+A tag with a suffix, like `vX.Y.Z-rc.N`, is published as a pre-release on GitHub and Gitea, so `install.sh` keeps installing the last full release.
 
 `cog` reads `cog.toml` and runs:
 

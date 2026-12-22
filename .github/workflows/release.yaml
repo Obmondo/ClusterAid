@@ -64,6 +64,8 @@ jobs:
         with:
           body_path: GITHUB_CHANGELOG.md
           tag_name: ${{ github.ref_name }}
+          # A tag with a suffix, like vX.Y.Z-rc.N : never "Latest", so install.sh keeps giving the last release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   build_and_publish_clusteraid_binaries:
     name: Build and publish ClusterAid binaries
