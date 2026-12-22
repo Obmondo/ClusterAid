@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/pkg/browser"
@@ -33,8 +34,17 @@ var (
 	AppSlug  = "clusteraid"
 )
 
+// disabled is set when general.yaml turns the app off. Every call then acts as in a build without it.
+var disabled atomic.Bool
+
+// Disable turns the app off for the rest of the run, as git.disableGitHubApp asks.
+func Disable() {
+	disabled.Store(true)
+}
+
 var (
-	// ErrNotConfigured means the build has no client ID, so the caller falls back to the manual steps.
+	// ErrNotConfigured means the build has no client ID, or general.yaml turns the app off, so the
+	// caller falls back to the manual steps.
 	ErrNotConfigured = errors.New("this clusteraid build has no GitHub App")
 	// ErrNoLogin means a GitHub login failed or was skipped earlier in this run. clusteraid doesn't
 	// ask again, and the caller falls back to the manual steps without a second warning.
@@ -91,7 +101,7 @@ func oauthConfig() *oauth2.Config {
 // Token returns the saved token, or logs in when there's none or GitHub no longer takes it. The app
 // has user token expiry off, since refreshing a token needs the client secret.
 func Token(ctx context.Context) (string, error) {
-	if ClientID == "" {
+	if ClientID == "" || disabled.Load() {
 		return "", ErrNotConfigured
 	}
 	tokenMu.Lock()

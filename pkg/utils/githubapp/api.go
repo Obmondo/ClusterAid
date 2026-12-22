@@ -52,7 +52,7 @@ func (r repoRef) String() string { return r.owner + "/" + r.name }
 // deploy keys and merges its pull requests itself.
 func Enabled(repoURL string) bool {
 	_, err := parseRepo(repoURL)
-	return ClientID != "" && err == nil
+	return ClientID != "" && !disabled.Load() && err == nil
 }
 
 func parseRepo(repoURL string) (repoRef, error) {
@@ -328,16 +328,19 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prU
 		}
 
 		_, _, err = client.PullRequests.Merge(ctx, repo.owner, repo.name, pr.GetNumber(), "", options)
+		// The squash merge goes in this same attempt, so a repo without merge commits gets as many
+		// tries as any other.
+		if err != nil && options.MergeMethod == "merge" &&
+			strings.Contains(strings.ToLower(reason(err)), "merge commits are not allowed") {
+			options.MergeMethod = "squash"
+			_, _, err = client.PullRequests.Merge(ctx, repo.owner, repo.name, pr.GetNumber(), "", options)
+		}
 		switch {
 		case err == nil:
 			return prURL, nil
 		case ctx.Err() != nil:
 			return prURL, ctx.Err()
-		case options.MergeMethod == "merge" &&
-			strings.Contains(strings.ToLower(reason(err)), "merge commits are not allowed"):
-			options.MergeMethod = "squash"
-			continue
-		case attempt == mergeAttempts || !strings.Contains(strings.ToLower(reason(err)), "not mergeable"):
+		case attempt >= mergeAttempts || !strings.Contains(strings.ToLower(reason(err)), "not mergeable"):
 			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, reason(err))
 		}
 		if err := pause(ctx); err != nil {

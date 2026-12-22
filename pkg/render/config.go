@@ -110,7 +110,8 @@ type PromptedConfig struct {
 	// authorized_keys line. Not rendered: the agent holds the key, and git.useSSHAgent says to use it.
 	AgentPushKey string
 	// KeysByHand is set when the operator said the repo is on another server, or GitHub couldn't be
-	// reached in the Git step: config generate then lists the keys instead of adding them. Not rendered.
+	// reached in the Git step: config generate then lists the keys instead of adding them, and
+	// git.disableGitHubApp keeps bootstrap off GitHub too.
 	KeysByHand  bool
 	SSHUsername string
 

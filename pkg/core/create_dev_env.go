@@ -279,17 +279,42 @@ func argoCDKeyCanPushWarning() string {
 }
 
 func checkPushAccess(ctx context.Context, gitAuthMethod transport.AuthMethod) {
-	repoURL := config.ParsedGeneralConfig.Forks.KubeaidConfigFork.URL
+	assertAccess(ctx, pushAccess(ctx, gitAuthMethod))
+	progress.FromCtx(ctx).Substep("clusteraid can push to kubeaid-config")
+}
+
+// addKeyOnGitHubFn is addKeyOnGitHub. Tests replace it.
+var addKeyOnGitHubFn = addKeyOnGitHub
+
+// pushAccess checks that clusteraid can push to kubeaid-config, and on GitHub adds a refused push key
+// with write access. ArgoCD's key never gets write access this way: it's sealed into the cluster,
+// which could then write to its own GitOps repo.
+func pushAccess(ctx context.Context, gitAuthMethod transport.AuthMethod) error {
 	gitConfig := config.ParsedGeneralConfig.Git
-	err := pushKeyAccess(ctx, gitAuthMethod)
+	err := pushKeyAccessFn(ctx, gitAuthMethod)
 	// An agent key may be on the operator's account already, and GitHub won't take it twice.
 	// UsesSSHAgent first: SSHKeyPairConfig is nil when general.yaml's git block has neither key field.
-	if keyRefused(err) && !gitUtils.UsesSSHAgent(gitConfig) &&
-		addKeyOnGitHub(ctx, repoURL, gitConfig.SSHKeyPairConfig, "push", false) {
-		err = pushKeyAccess(ctx, gitAuthMethod)
+	if !keyRefused(err) || gitUtils.UsesSSHAgent(gitConfig) {
+		return err
 	}
-	assertAccess(ctx, err)
-	progress.FromCtx(ctx).Substep("clusteraid can push to kubeaid-config")
+	if argoCDKeyIsPushKey(&config.ParsedGeneralConfig.Cluster.ArgoCD.DeployKeys.KubeaidConfig) {
+		cause := err
+		var accessErr *accessError
+		if errors.As(err, &accessErr) {
+			cause = accessErr.err
+		}
+		return &accessError{
+			message: "clusteraid pushes with " + gitConfig.PrivateKeyFilePath + ", which is also ArgoCD's deploy key. " +
+				"ArgoCD's key goes into the cluster, so clusteraid doesn't give it write access: " +
+				"set git.privateKeyFilePath to a separate push key, then run this again.",
+			err: cause,
+		}
+	}
+	repoURL := config.ParsedGeneralConfig.Forks.KubeaidConfigFork.URL
+	if addKeyOnGitHubFn(ctx, repoURL, gitConfig.SSHKeyPairConfig, "push", false) {
+		err = pushKeyAccessFn(ctx, gitAuthMethod)
+	}
+	return err
 }
 
 // pushKeyAccess returns an error saying what to do when clusteraid can't push to kubeaid-config.

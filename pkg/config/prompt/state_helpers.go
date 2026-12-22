@@ -16,8 +16,9 @@ type promptState struct {
 	Security            bool `yaml:"security"`
 	ProviderCredentials bool `yaml:"providerCredentials"`
 	GitSSH              bool `yaml:"gitSSH"`
-	// KeysByHand and AgentPushKey are Git step answers general.yaml doesn't hold, so a resumed run
-	// gets them from here.
+	// KeysByHand and AgentPushKey are Git step answers a run stopped before writing general.yaml
+	// would lose, so a resumed run gets them from here. general.yaml holds KeysByHand too, as
+	// git.disableGitHubApp.
 	KeysByHand     bool   `yaml:"keysByHand,omitempty"`
 	AgentPushKey   string `yaml:"agentPushKey,omitempty"`
 	ObmondoSupport bool   `yaml:"obmondoSupport"`

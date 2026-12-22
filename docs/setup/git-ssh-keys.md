@@ -51,6 +51,10 @@ There, the deploy key page is a 404 until the repository exists, so
 `config generate` also prints a link to GitHub's new repository page with the
 owner and name filled in.
 
+`config generate` writes `disableGitHubApp: true` under `git:` in
+`general.yaml`, so bootstrap doesn't log in to GitHub either: you add the keys
+and merge its pull requests yourself.
+
 `config generate` asks for the repository's SSH URL, like
 `git@gitlab.example.com:you/kubeaid-config.git`. For a GitHub repository you
 can paste its address from the browser instead, and clusteraid writes the SSH

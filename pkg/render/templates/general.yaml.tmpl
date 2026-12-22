@@ -4,6 +4,9 @@ git:
 {{- if not .UseSSHAgent }}
   privateKeyFilePath: {{ .SSHKeyPath }}
 {{- end }}
+{{- if .KeysByHand }}
+  disableGitHubApp: true
+{{- end }}
 {{- if .GitKnownHosts }}
   knownHosts:
 {{- range .GitKnownHosts }}
