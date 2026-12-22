@@ -6,14 +6,16 @@ package prompt
 import (
 	"path/filepath"
 
+	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Obmondo/clusteraid/pkg/config/clusterdir"
+	"github.com/Obmondo/clusteraid/pkg/utils/githubapp"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
-// NextSteps is the closing screen of config generate: the files written, then what to do before, for and after bootstrap.
-func NextSteps(written PromptResult) string {
+// ConfigWritten is the box config generate ends with: the files written, and the deploy keys on the repo.
+func ConfigWritten(written PromptResult) string {
 	lines := []string{
 		"  " + filepath.Join(written.ConfigsDirectory, "general.yaml"),
 		"  " + filepath.Join(written.ConfigsDirectory, "secrets.yaml") + "  " +
@@ -28,31 +30,35 @@ func NextSteps(written PromptResult) string {
 	if written.AgentNote != "" {
 		lines = append(lines, "  "+written.AgentNote)
 	}
-	box := ui.RenderDoneBox("Config written", lines...)
+	return ui.RenderDoneBox("Config written", lines...)
+}
+
+// NextSteps is what to do before, for and after bootstrap, for when config generate doesn't go
+// straight on to it.
+func NextSteps(written PromptResult) string {
 	command := func(name string) string {
 		return clusterdir.Command(name, written.ConfigsDirectory, written.ClusterName)
 	}
 
 	var steps []ui.Step
-	// Keys added by hand are worth checking before the long run. Keys clusteraid added need no step:
-	// bootstrap checks them first anyway, before it creates anything.
+	// A check before the long run: config check needs no GitHub login, and creates nothing.
+	check := "Check the config, without creating anything:"
 	if written.DeployKeysStep != nil {
-		them := "they work"
+		steps = append(steps, *written.DeployKeysStep)
+		check = "Check the keys work, without creating anything:"
 		if written.DeployKeysToAdd == 1 {
-			them = "it works"
+			check = "Check the key works, without creating anything:"
 		}
-		steps = append(steps,
-			*written.DeployKeysStep,
-			ui.Step{Text: "Check " + them + ", without creating anything:", Commands: []string{command("config check")}},
-		)
 	}
 	if written.NetBirdStep != nil {
 		steps = append(steps, *written.NetBirdStep)
 	}
+	steps = append(steps, ui.Step{Text: check, Commands: []string{command("config check")}})
 	bootstrapNotes := []string{"It shows a link: open the pull request there and merge it, then press ENTER here."}
 	if written.GitHubApp {
 		bootstrapNotes = []string{
-			"It opens and merges its own pull request on GitHub.",
+			"It opens and merges its own pull request on GitHub, so keep the " + githubapp.AppSlug + " app until then.",
+			"It asks you to log in to GitHub again: clusteraid keeps no login between runs.",
 			"If GitHub won't merge it, for example when the branch needs a review, merge it at the link, then press ENTER here.",
 		}
 	}
@@ -65,5 +71,41 @@ func NextSteps(written PromptResult) string {
 		ui.Step{Text: "Once it's up, see how it's doing:", Commands: []string{command("cluster status")}},
 	)
 
-	return box + "\n\n" + ui.RenderSteps(steps)
+	return ui.RenderSteps(steps)
+}
+
+// Indirected so BootstrapNow is testable: huh needs a TTY.
+var confirmBootstrapNow = promptBootstrapNow
+
+// BootstrapNow asks whether to bootstrap the cluster now, when that's the next step: not when deploy
+// keys or NetBird need setting up first. Bootstrapping in this run reuses its GitHub login.
+func BootstrapNow(written PromptResult) bool {
+	if written.DeployKeysStep != nil || written.NetBirdStep != nil {
+		return false
+	}
+	return confirmBootstrapNow(written)
+}
+
+// promptBootstrapNow is false on Ctrl+C, or without a terminal to ask on.
+func promptBootstrapNow(written PromptResult) bool {
+	command := func(name string) string {
+		return "  " + clusterdir.Command(name, written.ConfigsDirectory, written.ClusterName)
+	}
+	description := "Or later: check the config without creating anything, then bootstrap:\n" +
+		command("config check") + "\n" + command("cluster bootstrap")
+	if written.GitHubApp {
+		description = "Now reuses your GitHub login, later asks for it again.\n" + description
+	}
+	now := true
+	err := ui.NewForm(
+		huh.NewGroup(
+			ui.NewConfirm().
+				Title("Bootstrap the cluster now?").
+				Description(description).
+				Affirmative("Bootstrap now").
+				Negative("Later").
+				Value(&now),
+		),
+	).Run()
+	return err == nil && now
 }

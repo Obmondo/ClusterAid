@@ -23,8 +23,10 @@ Git host for kubeaid-config:
 
 On GitHub:
 
-1. Login. The first time on a machine, clusteraid logs in (see
-   [Login](#login)). Later runs use the saved token.
+1. Login. clusteraid logs in (see [Login](#login)). It keeps no login
+   between runs. `config generate` ends by offering to bootstrap the
+   cluster now, which reuses the login; `cluster bootstrap` run later asks
+   again.
 2. Pick the repository. The list has the repositories the user reaches
    through the app, sorted so the likely one comes first: `kubeaid` in the
    name, then `config`, then empty repositories, then the most recently
@@ -129,16 +131,17 @@ Git step. Remove it to let clusteraid use the app.
 
 ## Login
 
-The token comes from the first of these that works:
+A run that needs GitHub logs in with a device code, the first time it needs
+it. clusteraid shows a short code, and the operator types it at
+`github.com/login/device` on any machine. On a desktop clusteraid opens that
+page too; over SSH (`SSH_CONNECTION` or `SSH_TTY` set) or on Linux without a
+desktop (`DISPLAY` and `WAYLAND_DISPLAY` unset) it only shows the link.
 
-1. The token saved by an earlier run, in
-   `~/.config/clusteraid/github-token.json` (mode 0600; on macOS under
-   `~/Library/Application Support`). It doesn't expire, since the app has user
-   token expiry off.
-2. A device code. clusteraid shows a short code, and the operator types it at
-   `github.com/login/device` on any machine. On a desktop clusteraid opens that
-   page too; over SSH (`SSH_CONNECTION` or `SSH_TTY` set) or on Linux without a
-   desktop (`DISPLAY` and `WAYLAND_DISPLAY` unset) it only shows the link.
+The token stays in memory and ends with the run: nothing is written to disk,
+so there's no file to leak or to delete. clusteraid v0.34 and older saved it in
+`~/.config/clusteraid/github-token.json` (on macOS under
+`~/Library/Application Support`); a newer clusteraid deletes that file the
+first time it uses GitHub.
 
 The device code is the only login. It needs no client secret and no listener
 on this machine, so it works the same on a laptop, over SSH and in a container.
@@ -149,8 +152,13 @@ commands, Ctrl+C there skips GitHub instead of ending the command. Without a
 terminal on stdin and stderr, like in CI, there's no login: nobody could enter
 the code.
 
-If GitHub answers 401, the saved token was revoked. clusteraid deletes it and
-logs in once more. To log out, delete the token file.
+If GitHub answers 401, the token was revoked during the run, and clusteraid
+logs in once more.
+
+When a bootstrap used the app, it ends with the app's settings page for the
+repository's owner. There the operator removes the app, or limits it to fewer
+repositories. The deploy keys stay, so Argo CD keeps syncing; without the app,
+later commands show a link to open each pull request by hand.
 
 If GitHub answers 404 (a private repository) or 403 (a public one), clusteraid
 checks whether the app is installed on that repository. The app's token sees a
@@ -211,7 +219,7 @@ Obmondo registers the app once, under the Obmondo organization:
 |---|---|
 | Name | `clusteraid` (the install link uses it; change `githubapp.AppSlug` if it differs) |
 | Callback URL | None |
-| Expire user authorization tokens | Off (refreshing a token needs the client secret) |
+| Expire user authorization tokens | Off. A login lasts one run anyway. With it on, a token also stops working 8 hours after the login; clusteraid refreshes it in a longer run, which a device code login can do without the client secret |
 | Enable Device Flow | On |
 | Webhook | Off |
 | Repository permissions | Administration: write (deploy keys), Contents: write, Pull requests: write |
@@ -241,5 +249,3 @@ search, the three key choices and the SSH agent checks.
 - Pushing with the token. clusteraid still pushes over SSH with the push key
   or the agent. Pushing over HTTPS with the token would leave only Argo CD's
   key, and is a separate change.
-- Storing the token in the OS keyring. It's a 0600 file, like the fallback
-  `gh` uses.

@@ -64,31 +64,46 @@ var BootstrapCmd = &cobra.Command{
 			obmondoPaths = paths
 		}
 
-		// A new cluster must not start on an end-of-life K8s version, or with ArgoCD's key able to push.
-		parser.RejectEOLK8sVersion = true
-		parser.RejectSharedGitKey = true
-
-		return prepareClusterCommand(ctx)
+		return prepareBootstrap(ctx)
 	},
 
 	Run: func(cmd *cobra.Command, args []string) {
-		ctx := cmd.Context()
-
-		core.BootstrapCluster(ctx, core.BootstrapClusterArgs{
-			CreateDevEnvArgs: &core.CreateDevEnvArgs{
-				ManagementClusterName:    managementClusterName,
-				SkipMonitoringSetup:      skipMonitoringSetup,
-				SkipPRWorkflow:           skipPRWorkflow,
-				IsPartOfDisasterRecovery: false,
-			},
-			SkipClusterctlMove: skipClusterctlMove,
-		})
-
-		// Last, not at fetch time: bootstrap runs for many minutes and
-		// scrolls a lot of output past, so a reminder printed up front
-		// would be long gone by the time the operator is done.
-		obmondo.PrintSecretsNotice(ctx, obmondoPaths)
+		runBootstrap(cmd.Context())
 	},
+}
+
+// Bootstrap is 'cluster bootstrap' with its default flags, for config generate to go straight on to.
+func Bootstrap(ctx context.Context) error {
+	if err := prepareBootstrap(ctx); err != nil {
+		return err
+	}
+	runBootstrap(ctx)
+	return nil
+}
+
+func prepareBootstrap(ctx context.Context) error {
+	// A new cluster must not start on an end-of-life K8s version, or with ArgoCD's key able to push.
+	parser.RejectEOLK8sVersion = true
+	parser.RejectSharedGitKey = true
+
+	return prepareClusterCommand(ctx)
+}
+
+func runBootstrap(ctx context.Context) {
+	core.BootstrapCluster(ctx, core.BootstrapClusterArgs{
+		CreateDevEnvArgs: &core.CreateDevEnvArgs{
+			ManagementClusterName:    managementClusterName,
+			SkipMonitoringSetup:      skipMonitoringSetup,
+			SkipPRWorkflow:           skipPRWorkflow,
+			IsPartOfDisasterRecovery: false,
+		},
+		SkipClusterctlMove: skipClusterctlMove,
+	})
+
+	// Last, not at fetch time: bootstrap runs for many minutes and
+	// scrolls a lot of output past, so a reminder printed up front
+	// would be long gone by the time the operator is done.
+	obmondo.PrintSecretsNotice(ctx, obmondoPaths)
 }
 
 // obmondoPaths is set by PersistentPreRunE and read by Run, which is why it

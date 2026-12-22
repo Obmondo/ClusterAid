@@ -44,5 +44,5 @@ func main() {
 		os.Exit(1)
 	}
 	// The same closing screen config generate prints, so the tests see what operators see.
-	fmt.Fprint(os.Stderr, prompt.NextSteps(written))
+	fmt.Fprint(os.Stderr, prompt.ConfigWritten(written)+"\n\n"+prompt.NextSteps(written))
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 
+	"github.com/Obmondo/clusteraid/cmd/kubeaid-core/root/cluster"
 	"github.com/Obmondo/clusteraid/pkg/config/clusterdir"
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/config/prompt"
@@ -78,6 +79,11 @@ first, review the output, then bootstrap.`,
 		// the cluster and a replaced name moves the files.
 		setup.RelocateLogFile(ctx, clusterdir.LogsDirForConfigs(written.ConfigsDirectory))
 
+		fmt.Fprint(os.Stderr, prompt.ConfigWritten(written)+"\n\n") //nolint:forbidigo
+		if prompt.BootstrapNow(written) {
+			globals.ConfigsDirectory = written.ConfigsDirectory
+			return cluster.Bootstrap(ctx)
+		}
 		fmt.Fprint(os.Stderr, prompt.NextSteps(written)) //nolint:forbidigo
 		return nil
 	},
