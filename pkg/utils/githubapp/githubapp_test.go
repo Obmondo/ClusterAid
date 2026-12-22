@@ -179,6 +179,14 @@ func TestOpenAndMergePR(t *testing.T) {
 			wantErr:     "GitHub didn't merge the pull request: Pull Request is not mergeable",
 			wantCalls:   mergeAttempts,
 		},
+		{
+			// The last attempt finds merge commits refused: its squash merge is the last try.
+			name: "squash merge still not mergeable on the last attempt", squashed: true, states: []string{"unknown", "unknown"},
+			mergeStatus: http.StatusMethodNotAllowed,
+			mergeBody:   `{"message":"Pull Request is not mergeable"}`,
+			wantErr:     "GitHub didn't merge the pull request: Pull Request is not mergeable",
+			wantCalls:   2,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
