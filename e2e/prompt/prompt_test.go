@@ -243,7 +243,8 @@ func TestLocalK0s_PromptFlow(t *testing.T) {
 	c.acceptDefault()
 
 	c.expectString("[4/7]")
-	c.expectString("Who gets a kubeconfig for the cluster?")
+	c.expectString("Who should reach the cluster's API?")
+	c.expectString("this picks who gets a kubeconfig")
 	c.acceptDefault()
 
 	c.expectString("[5/7]")

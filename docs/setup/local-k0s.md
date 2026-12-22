@@ -11,6 +11,12 @@ Pick it for a cluster you keep, like a home server or a Raspberry Pi. Pick
 The CLI installs k0s itself, with [k0sctl](https://github.com/k0sproject/k0sctl)
 built in. You don't install `k0s` or `k0sctl`.
 
+Run clusteraid on the machine that becomes the cluster. For a machine you
+reach over the network, SSH into it first, with `ssh -A` so clusteraid can use
+your SSH agent there. To build a cluster on other machines from where you are,
+use [bare metal](../architecture/bare-metal-provisioning.md) or
+[BYOH](../architecture/byoh-provisioning.md) instead.
+
 ## Before you start
 
 - 64-bit Linux on amd64 or arm64. k0s is tested on Ubuntu, Debian, RHEL,
@@ -47,7 +53,7 @@ except for these:
 |---|---|
 | K8s version profile | Keep the default. See [Kubernetes versions](#kubernetes-versions) |
 | Cloud provider | `local-k0s (k0s on this Linux machine)` |
-| Who gets a kubeconfig for the cluster? | See [Reach the cluster from your LAN](#reach-the-cluster-from-your-lan) |
+| Who should reach the cluster's API? | See [Reach the cluster from your LAN](#reach-the-cluster-from-your-lan). k0s listens on every interface, so this picks who gets a kubeconfig |
 
 Unlike K3D, which is for throwaway clusters, k0s is also asked what the cloud
 providers are, since it's a cluster you keep: whether it joins a NetBird mesh,
@@ -164,8 +170,10 @@ The Argo CD dashboard is as for K3D: see [5. Use the cluster](local-k3d.md#5-use
 ### Reach the cluster from your LAN
 
 The API listens on port 6443 on every interface of this machine, as on any
-Kubernetes node. Only clients with a kubeconfig get in. If this machine faces
-the internet, close port 6443 in its firewall.
+Kubernetes node. Only clients with a kubeconfig get in. k0s also listens on
+9443 for nodes joining, 8132 for konnectivity and 10250 for the kubelet, all
+with their own authentication. If this machine faces the internet, close ports
+6443, 9443, 8132 and 10250 in its firewall.
 
 To use the cluster from other machines, answer **This machine and others on
 the LAN** and give the address they reach this machine on. The address goes
