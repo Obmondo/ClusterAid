@@ -35,10 +35,6 @@ jobs:
     name: e2e-local (${{ matrix.distribution }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
-    permissions:
-      contents: read
-      # Opens, comments on and closes the failure issue, outside pull requests.
-      issues: write
     strategy:
       fail-fast: false
       matrix:
@@ -55,10 +51,12 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
 
@@ -93,9 +91,68 @@ jobs:
           sudo journalctl -u k0scontroller --no-pager -n 300 || true
           docker compose -f e2e/compose/docker-compose.yaml logs --tail 200 || true
 
-      # A pull request shows its failure in its checks; a run nobody watches gets an issue instead.
+      # The report job below turns this into an issue: this job runs outside code (k0s, KubeAid's
+      # charts, container images) with sudo, so it gets no token that can write anything.
+      - name: Save the result for the report job
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          echo "${{ job.status }}" > "$RUNNER_TEMP/e2e.status"
+          echo "${E2E_KUBEAID_VERSION:-}" > "$RUNNER_TEMP/e2e.kubeaid"
+          touch "$RUNNER_TEMP/e2e.log"
+
+      - name: Upload the result
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-result-${{ matrix.distribution }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/e2e.status
+            ${{ runner.temp }}/e2e.kubeaid
+            ${{ runner.temp }}/e2e.log
+          retention-days: 7
+
+  # A pull request shows its failure in its checks; a run nobody watches gets an issue instead. The
+  # only job with a token that can write issues, and it runs nothing but the repository's script.
+  report:
+    name: report (${{ matrix.distribution }}, ${{ matrix.arch }})
+    needs: [e2e-local]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [k0s, k3d]
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Download the result
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: e2e-result-${{ matrix.distribution }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/result
+
       - name: Open or close the failure issue
-        if: always() && github.event_name != 'pull_request' && (job.status == 'success' || job.status == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/e2e-local-issue.sh "${{ matrix.distribution }}" "${{ matrix.arch }}" "${{ job.status }}" "$RUNNER_TEMP/e2e.log"
+          DISTRIBUTION: ${{ matrix.distribution }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          result="$RUNNER_TEMP/result"
+          # No result at all: the job died before saving one, so count it as a failure.
+          status=$(cat "$result/e2e.status" 2>/dev/null || echo failure)
+          if [ "$status" != success ] && [ "$status" != failure ]; then
+            echo "The ${DISTRIBUTION} ${ARCH} job was ${status}: no issue change."
+            exit 0
+          fi
+          E2E_KUBEAID_VERSION=$(cat "$result/e2e.kubeaid" 2>/dev/null || true)
+          export E2E_KUBEAID_VERSION
+          .github/scripts/e2e-local-issue.sh "$DISTRIBUTION" "$ARCH" "$status" "$result/e2e.log"
