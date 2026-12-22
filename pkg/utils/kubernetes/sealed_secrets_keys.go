@@ -246,11 +246,11 @@ var healthPollTimeoutForTest = 60 * time.Second
 //
 // Two independent checks, two independent recovery actions:
 //
-//  1. **Key parity** — count of Secrets labelled
-//     sealedsecrets.bitnami.com/sealed-secrets-key=active on main must
-//     equal the count on mgmt. If short, re-run the copy. Recovery
-//     for "the copy didn't actually land" (transient API blip, racing
-//     with namespace creation, etc.).
+//  1. **Key parity** — every Secret labelled
+//     sealedsecrets.bitnami.com/sealed-secrets-key=active on mgmt must
+//     be on main too. If one's missing, re-run the copy. Recovery for
+//     "the copy didn't actually land" (transient API blip, racing with
+//     namespace creation, etc.).
 //
 //  2. **Controller Deployment health** — Deployment must have
 //     AvailableReplicas == desired AND ReadyReplicas == desired AND
@@ -292,23 +292,15 @@ func EnsureSealedSecretsHealthy(ctx context.Context, mgmt, main client.Client) e
 	return fmt.Errorf("sealed-secrets controller still not Ready after reinstall:\n%s", diag)
 }
 
-// ensureSealedSecretsKeysReplicated does a count check between mgmt
-// and main. On mismatch, re-runs the copy and re-checks once. Returns
-// an error only if the counts still differ after the recovery copy.
+// ensureSealedSecretsKeysReplicated checks every key on mgmt is on main, by name. On a missing
+// one, it re-runs the copy and checks once more. main can hold more: a key it generated itself, a
+// renewed one, or one from a k3d cluster an earlier run had before it was recreated. Each only adds
+// what main can decrypt.
 func ensureSealedSecretsKeysReplicated(ctx context.Context, mgmt, main client.Client) error {
 	mgmtKeys, err := listActiveSealedSecretsKeys(ctx, mgmt)
 	if err != nil {
 		return fmt.Errorf("listing sealed-secrets keys on management cluster: %w", err)
 	}
-	mainKeys, err := listActiveSealedSecretsKeys(ctx, main)
-	if err != nil {
-		return fmt.Errorf("listing sealed-secrets keys on main cluster: %w", err)
-	}
-
-	if len(mainKeys) == len(mgmtKeys) {
-		return nil // counts match — copy landed
-	}
-
 	if len(mgmtKeys) == 0 {
 		// Defensive: mgmt has no keys (operator destroyed sealed-secrets
 		// on k3d, or k3d itself was recreated mid-flight). Don't try to
@@ -318,30 +310,47 @@ func ensureSealedSecretsKeysReplicated(ctx context.Context, mgmt, main client.Cl
 		return nil
 	}
 
-	slog.WarnContext(ctx,
-		"sealed-secrets key count mismatch between mgmt and main — re-running copy",
-		slog.Int("mgmt", len(mgmtKeys)),
-		slog.Int("main", len(mainKeys)),
+	missing, err := sealedSecretsKeysMissingOnMain(ctx, mgmtKeys, main)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+
+	slog.WarnContext(ctx, "sealed-secrets keys missing on main — re-running copy",
+		slog.Any("missing", missing),
 	)
 	if err := CopySealedSecretsKeysFromManagement(ctx, mgmt, main); err != nil {
 		return err
 	}
 
-	// Re-check after the copy.
-	mainKeys, err = listActiveSealedSecretsKeys(ctx, main)
+	missing, err = sealedSecretsKeysMissingOnMain(ctx, mgmtKeys, main)
 	if err != nil {
-		return fmt.Errorf("re-listing sealed-secrets keys on main after recovery copy: %w", err)
+		return err
 	}
-	if len(mainKeys) != len(mgmtKeys) {
-		return fmt.Errorf(
-			"sealed-secrets key count still mismatched after recovery copy: mgmt=%d main=%d",
-			len(mgmtKeys), len(mainKeys),
-		)
+	if len(missing) > 0 {
+		return fmt.Errorf("sealed-secrets keys still missing on main after recovery copy: %s",
+			strings.Join(missing, ", "))
 	}
-	slog.InfoContext(ctx, "sealed-secrets key count parity restored",
-		slog.Int("keys", len(mainKeys)),
-	)
+	slog.InfoContext(ctx, "sealed-secrets keys copied to main", slog.Int("keys", len(mgmtKeys)))
 	return nil
+}
+
+// sealedSecretsKeysMissingOnMain names the keys of mgmtKeys that main doesn't have.
+func sealedSecretsKeysMissingOnMain(ctx context.Context, mgmtKeys []coreV1.Secret, main client.Client) ([]string, error) {
+	mainKeys, err := listActiveSealedSecretsKeys(ctx, main)
+	if err != nil {
+		return nil, fmt.Errorf("listing sealed-secrets keys on main cluster: %w", err)
+	}
+	onMain := make(map[string]bool, len(mainKeys))
+	for _, key := range mainKeys {
+		onMain[key.Name] = true
+	}
+	var missing []string
+	for _, key := range mgmtKeys {
+		if !onMain[key.Name] {
+			missing = append(missing, key.Name)
+		}
+	}
+	return missing, nil
 }
 
 // listActiveSealedSecretsKeys returns every Secret in the

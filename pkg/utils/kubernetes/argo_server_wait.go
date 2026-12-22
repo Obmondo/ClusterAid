@@ -7,9 +7,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
-	appsV1 "k8s.io/api/apps/v1"
+	coreV1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/constants"
@@ -17,17 +18,16 @@ import (
 
 var argoCDServerPollInterval = 10 * time.Second
 
-// WaitForArgoCDServer waits until the argocd-server Deployment has an available replica, so a
-// port-forward to it can succeed. Creating an ArgoCD client while no argocd-server Pod runs exits
-// the process (the ArgoCD client library is fatal there), which happens while the nodes running
-// ArgoCD are being replaced.
+// WaitForArgoCDServer waits until an argocd-server Pod is Ready, which is what the port-forward to it
+// looks for. Creating an ArgoCD client while none is exits the process (the ArgoCD client library is
+// fatal there), which happens while the nodes running ArgoCD are being replaced or restarted.
 func WaitForArgoCDServer(ctx context.Context, clusterClient client.Client, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		deployment := &appsV1.Deployment{}
-		err := clusterClient.Get(ctx,
-			client.ObjectKey{Namespace: constants.NamespaceArgoCD, Name: "argocd-server"}, deployment)
-		if err == nil && deployment.Status.AvailableReplicas > 0 {
+		pods := &coreV1.PodList{}
+		err := clusterClient.List(ctx, pods, client.InNamespace(constants.NamespaceArgoCD),
+			client.MatchingLabels{"app.kubernetes.io/name": "argocd-server"})
+		if err == nil && slices.ContainsFunc(pods.Items, func(pod coreV1.Pod) bool { return isPodReadyOrSucceeded(&pod) }) {
 			return nil
 		}
 		if time.Now().After(deadline) {
