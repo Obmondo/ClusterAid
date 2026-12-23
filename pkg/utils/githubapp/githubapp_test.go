@@ -165,6 +165,8 @@ func TestOpenAndMergePR(t *testing.T) {
 		squashed bool
 		// states are the pull request's mergeable_state, one per look, then "clean".
 		states []string
+		// heads are the pull request's head commit, one per look, then the one pushed.
+		heads []string
 	}{
 		{name: "merged", mergeStatus: http.StatusOK, mergeBody: `{"merged":true}`, wantCalls: 1},
 		{
@@ -186,6 +188,23 @@ func TestOpenAndMergePR(t *testing.T) {
 			wantCalls: 1,
 		},
 		{name: "no merge commits allowed", squashed: true, mergeStatus: http.StatusOK, mergeBody: `{"merged":true}`, wantCalls: 2},
+		{
+			// Right after the force push, GitHub still shows the commit before it for a moment.
+			name: "GitHub catches up with the push", heads: []string{"0ldc0ffee000"},
+			mergeStatus: http.StatusOK, mergeBody: `{"merged":true}`, wantCalls: 1,
+		},
+		{
+			name: "GitHub never shows the pushed commit", heads: []string{"0ldc0ffee000", "0ldc0ffee000", "0ldc0ffee000"},
+			wantErr:   "GitHub didn't merge the pull request: GitHub shows commit 0ldc0ffe on the pull request, not c0ffee, the one just pushed",
+			wantCalls: 0,
+		},
+		{
+			name:        "GitHub says the head moved",
+			mergeStatus: http.StatusConflict,
+			mergeBody:   `{"message":"Head branch was modified. Review and try the merge again."}`,
+			wantErr:     "GitHub didn't merge the pull request: Head branch was modified. Review and try the merge again.",
+			wantCalls:   mergeAttempts,
+		},
 		{
 			name:        "GitHub still working out if it can merge",
 			mergeStatus: http.StatusMethodNotAllowed,
@@ -212,8 +231,12 @@ func TestOpenAndMergePR(t *testing.T) {
 					if looks < len(tt.states) {
 						state = tt.states[looks]
 					}
+					head := "c0ffee"
+					if looks < len(tt.heads) {
+						head = tt.heads[looks]
+					}
 					looks++
-					reply(http.StatusOK, `{"number":7,"mergeable_state":"`+state+`"}`)(w, r)
+					reply(http.StatusOK, `{"number":7,"mergeable_state":"`+state+`","head":{"sha":"`+head+`"}}`)(w, r)
 				},
 				"POST /repos/acme/kubeaid-config/pulls": func(w http.ResponseWriter, r *http.Request) {
 					var body map[string]string
