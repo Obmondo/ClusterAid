@@ -4,19 +4,15 @@
 package azure
 
 import (
-	"compress/gzip"
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
-	"sort"
-	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 
-	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 type blobDownloader interface {
@@ -39,19 +35,9 @@ var listBlobNamesFn = func(ctx context.Context, blobClient *azblob.Client, conta
 	return names, nil
 }
 
-// GzippedBlob is a blob's content, gunzipped and held in memory.
-type GzippedBlob struct {
-	Name    string
-	Content []byte
-}
-
-// maxGzippedBlobSize caps how much of one blob, once gunzipped, is read into memory. A key
-// backup is a few kilobytes per key; anything near this size isn't one.
-const maxGzippedBlobSize = 16 << 20
-
 // ReadTopLevelGzippedBlobs reads every *.gz blob at the top level of the container into memory,
 // gunzipped, sorted by name. Blobs inside folders are left alone. Nothing is written to disk.
-func ReadTopLevelGzippedBlobs(ctx context.Context, blobClient *azblob.Client, containerName string) ([]GzippedBlob, error) {
+func ReadTopLevelGzippedBlobs(ctx context.Context, blobClient *azblob.Client, containerName string) ([]objectstore.GzippedObject, error) {
 	ctx = logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
 		slog.String("blob-container-name", containerName),
 	})
@@ -64,23 +50,16 @@ func ReadTopLevelGzippedBlobs(ctx context.Context, blobClient *azblob.Client, co
 	return readGzippedBlobs(ctx, blobClient, containerName, names)
 }
 
-func readGzippedBlobs(ctx context.Context, downloader blobDownloader, containerName string, names []string) ([]GzippedBlob, error) {
-	topLevel := []string{}
-	for _, name := range names {
-		if strings.Contains(name, "/") || !strings.HasSuffix(name, constants.GzippedFilenameSuffix) {
-			continue
-		}
-		topLevel = append(topLevel, name)
-	}
-	sort.Strings(topLevel)
+func readGzippedBlobs(ctx context.Context, downloader blobDownloader, containerName string, names []string) ([]objectstore.GzippedObject, error) {
+	topLevel := objectstore.TopLevelGzipped(names)
 
-	blobs := make([]GzippedBlob, 0, len(topLevel))
+	blobs := make([]objectstore.GzippedObject, 0, len(topLevel))
 	for _, name := range topLevel {
 		content, err := readGzippedBlob(ctx, downloader, containerName, name)
 		if err != nil {
 			return nil, fmt.Errorf("reading blob %s: %w", name, err)
 		}
-		blobs = append(blobs, GzippedBlob{Name: name, Content: content})
+		blobs = append(blobs, objectstore.GzippedObject{Name: name, Content: content})
 	}
 
 	slog.InfoContext(ctx, "Read gzipped blobs from container", slog.Int("blobs", len(blobs)))
@@ -94,18 +73,5 @@ func readGzippedBlob(ctx context.Context, downloader blobDownloader, containerNa
 	}
 	defer response.Body.Close()
 
-	gzipReader, err := gzip.NewReader(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("creating gzip reader: %w", err)
-	}
-	defer gzipReader.Close()
-
-	content, err := io.ReadAll(io.LimitReader(gzipReader, maxGzippedBlobSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("gunzipping: %w", err)
-	}
-	if len(content) > maxGzippedBlobSize {
-		return nil, fmt.Errorf("larger than %d bytes once gunzipped", maxGzippedBlobSize)
-	}
-	return content, nil
+	return objectstore.Gunzip(response.Body)
 }

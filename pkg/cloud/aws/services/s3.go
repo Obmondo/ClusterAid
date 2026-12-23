@@ -4,13 +4,9 @@
 package services
 
 import (
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -20,6 +16,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 type S3API interface {
@@ -66,19 +63,9 @@ func CreateS3Bucket(ctx context.Context, s3Client S3API, name string) error {
 	return nil
 }
 
-// GzippedObject is an S3 object's content, gunzipped and held in memory.
-type GzippedObject struct {
-	Key     string
-	Content []byte
-}
-
-// maxGzippedObjectSize caps how much of one object, once gunzipped, is read into memory. A key
-// backup is a few kilobytes per key; anything near this size isn't one.
-const maxGzippedObjectSize = 16 << 20
-
 // ReadTopLevelGzippedObjects reads every *.gz object at the top level of the bucket into memory,
 // gunzipped, sorted by key. Objects inside folders are left alone. Nothing is written to disk.
-func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName string) ([]GzippedObject, error) {
+func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName string) ([]objectstore.GzippedObject, error) {
 	ctx = logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
 		slog.String("s3-bucket", bucketName),
 	})
@@ -88,13 +75,13 @@ func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName 
 		return nil, err
 	}
 
-	objects := make([]GzippedObject, 0, len(keys))
+	objects := make([]objectstore.GzippedObject, 0, len(keys))
 	for _, key := range keys {
 		content, err := readGzippedObject(ctx, s3Client, bucketName, key)
 		if err != nil {
 			return nil, fmt.Errorf("reading S3 object %s: %w", key, err)
 		}
-		objects = append(objects, GzippedObject{Key: key, Content: content})
+		objects = append(objects, objectstore.GzippedObject{Name: key, Content: content})
 	}
 
 	slog.InfoContext(ctx, "Read gzipped objects from S3 bucket", slog.Int("objects", len(objects)))
@@ -116,11 +103,7 @@ func listTopLevelGzippedKeys(ctx context.Context, s3Client S3API, bucketName str
 		}
 
 		for _, object := range output.Contents {
-			key := aws.ToString(object.Key)
-			if strings.Contains(key, "/") || !strings.HasSuffix(key, ".gz") {
-				continue
-			}
-			keys = append(keys, key)
+			keys = append(keys, aws.ToString(object.Key))
 		}
 
 		if !aws.ToBool(output.IsTruncated) {
@@ -129,8 +112,7 @@ func listTopLevelGzippedKeys(ctx context.Context, s3Client S3API, bucketName str
 		input.ContinuationToken = output.NextContinuationToken
 	}
 
-	sort.Strings(keys)
-	return keys, nil
+	return objectstore.TopLevelGzipped(keys), nil
 }
 
 func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key string) ([]byte, error) {
@@ -143,20 +125,7 @@ func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key stri
 	}
 	defer output.Body.Close()
 
-	gzipReader, err := gzip.NewReader(output.Body)
-	if err != nil {
-		return nil, fmt.Errorf("creating gzip reader: %w", err)
-	}
-	defer gzipReader.Close()
-
-	content, err := io.ReadAll(io.LimitReader(gzipReader, maxGzippedObjectSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("gunzipping: %w", err)
-	}
-	if len(content) > maxGzippedObjectSize {
-		return nil, fmt.Errorf("larger than %d bytes once gunzipped", maxGzippedObjectSize)
-	}
-	return content, nil
+	return objectstore.Gunzip(output.Body)
 }
 
 // defaultS3Region is AWS's first region: a bucket there takes no location constraint, and most S3

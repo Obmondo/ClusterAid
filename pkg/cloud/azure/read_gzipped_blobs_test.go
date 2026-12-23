@@ -15,6 +15,8 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 // fakeBlobDownloader implements blobDownloader for unit tests.
@@ -68,7 +70,7 @@ func TestReadGzippedBlobs(t *testing.T) {
 		blobs, err := readGzippedBlobs(context.Background(), downloader, "keys",
 			[]string{"20261202.gz", "notes.txt", "old/20251201.gz", "20261201.gz"})
 		require.NoError(t, err)
-		assert.Equal(t, []GzippedBlob{
+		assert.Equal(t, []objectstore.GzippedObject{
 			{Name: "20261201.gz", Content: []byte("first")},
 			{Name: "20261202.gz", Content: []byte("second")},
 		}, blobs)

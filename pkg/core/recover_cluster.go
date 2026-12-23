@@ -23,6 +23,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 // RecoverClusterArgs are recover's flags.
@@ -121,46 +122,38 @@ func disasterRecoveryConfigRefusal() string {
 func readSealedSecretsKeyBackups(ctx context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
 	bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackupsBucketName
 
-	if globals.CloudProviderName == constants.CloudProviderAzure {
-		return readSealedSecretsKeyBackupsFromAzure(ctx, bucket)
-	}
-
-	client, err := sealedSecretsBucketClient(ctx)
-	if err != nil {
-		return nil, err
-	}
-	objects, err := awsServices.ReadTopLevelGzippedObjects(ctx, client, bucket)
+	objects, err := readTopLevelGzipped(ctx, bucket)
 	if err != nil {
 		return nil, err
 	}
 
 	backups := make([]kubernetes.SealedSecretsKeyBackup, 0, len(objects))
 	for _, object := range objects {
-		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: object.Key, Content: object.Content})
+		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: object.Name, Content: object.Content})
 	}
 	return backups, nil
 }
 
-func readSealedSecretsKeyBackupsFromAzure(ctx context.Context, container string) ([]kubernetes.SealedSecretsKeyBackup, error) {
-	credentials, err := azure.GetClientSecretCredentials()
-	if err != nil {
-		return nil, fmt.Errorf("getting Azure client secret credentials: %w", err)
-	}
-	blobClient, err := azblob.NewClient(azure.GetStorageAccountURL(), credentials, nil)
-	if err != nil {
-		return nil, fmt.Errorf("creating Azure Blob client: %w", err)
+// readTopLevelGzipped reads the bucket's top-level *.gz objects into memory: from Azure Blob
+// Storage on Azure, which doesn't speak the S3 API, and from an S3 store everywhere else.
+func readTopLevelGzipped(ctx context.Context, bucket string) ([]objectstore.GzippedObject, error) {
+	if globals.CloudProviderName == constants.CloudProviderAzure {
+		credentials, err := azure.GetClientSecretCredentials()
+		if err != nil {
+			return nil, fmt.Errorf("getting Azure client secret credentials: %w", err)
+		}
+		blobClient, err := azblob.NewClient(azure.GetStorageAccountURL(), credentials, nil)
+		if err != nil {
+			return nil, fmt.Errorf("creating Azure Blob client: %w", err)
+		}
+		return azure.ReadTopLevelGzippedBlobs(ctx, blobClient, bucket)
 	}
 
-	blobs, err := azure.ReadTopLevelGzippedBlobs(ctx, blobClient, container)
+	client, err := sealedSecretsBucketClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	backups := make([]kubernetes.SealedSecretsKeyBackup, 0, len(blobs))
-	for _, blob := range blobs {
-		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: blob.Name, Content: blob.Content})
-	}
-	return backups, nil
+	return awsServices.ReadTopLevelGzippedObjects(ctx, client, bucket)
 }
 
 // sealedSecretsBucketClient reaches the sealed-secrets bucket on any S3 store with the keys in

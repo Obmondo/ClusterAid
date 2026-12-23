@@ -21,6 +21,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/aws/services/fake"
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 // Mutates config.ParsedGeneralConfig — sequential only.
@@ -143,9 +144,9 @@ func TestReadTopLevelGzippedObjects(t *testing.T) {
 
 		objects, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
 		require.NoError(t, err)
-		assert.Equal(t, []GzippedObject{
-			{Key: "20261201.gz", Content: []byte("first")},
-			{Key: "20261202.gz", Content: []byte("second")},
+		assert.Equal(t, []objectstore.GzippedObject{
+			{Name: "20261201.gz", Content: []byte("first")},
+			{Name: "20261202.gz", Content: []byte("second")},
 		}, objects)
 	})
 
@@ -214,7 +215,7 @@ func TestNewS3Client_CustomEndpoint(t *testing.T) {
 
 	objects, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
 	require.NoError(t, err)
-	assert.Equal(t, []GzippedObject{{Key: "20261201.gz", Content: []byte("key backup")}}, objects)
+	assert.Equal(t, []objectstore.GzippedObject{{Name: "20261201.gz", Content: []byte("key backup")}}, objects)
 	assert.Equal(t, []string{"/keys", "/keys/20261201.gz"}, paths, "path-style addressing")
 	for _, authorization := range authorizations {
 		assert.Contains(t, authorization, "Credential=test-access-key/")
