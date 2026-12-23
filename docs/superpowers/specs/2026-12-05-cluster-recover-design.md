@@ -61,7 +61,7 @@ No KubeAid cluster has been fully recovered from its backups yet. `cluster recov
 | Drills | Only the restore steps run (network, secrets, storage, volumes, and each app's database objects); apps stay off. The copy uses its own API address (the new load balancer's IP, no DNS) and its own NetBird registration, with no Obmondo agent, external-dns or alerts. Bare-metal clusters drill on Hetzner cloud servers, which proves the data restores but not the bare-metal rebuild (2026-12-07). Automatic sync is off in the copy and the CLI syncs each step itself; cert-manager in the copy uses self-signed issuers; cleanup deletes the throwaway branch too (2026-12-17). |
 | Replacement servers | Disaster recovery on bare metal supports new servers. The operator puts them and the failover IP in `general.yaml`, and commit 1 updates only those entries in values-capi-cluster, values-rook-ceph and values-kubelet-csr-approver with yq. Same provider and location only in v1 (2026-12-07). |
 | Databases in scope | v1 restores the databases kubeaid-addons sets up. Others (an app's own Postgres, Zalando clusters) are listed as "not handled", and their apps wait until the operator picks "start empty" or restores them by hand (2026-12-07). |
-| AWS and Azure | AWS moves to the same S3-with-keys setup as every provider, trading IAM roles for fixed keys; bucket names in `cloud.disasterRecovery` carry over. Azure keeps Blob storage in v1 (2026-12-07). |
+| AWS and Azure | AWS moves to the same S3-with-keys setup as every provider, trading IAM roles for fixed keys; bucket names in `cloud.disasterRecovery` carry over. Azure keeps Blob storage in v1 (2026-12-07). Each key is scoped to its own bucket: an IAM user whose policy allows only that bucket, so a leaked key reaches nothing else. That's the price of one setup on every provider, and of the read-only keys drills depend on, which IAM roles would make awkward (2026-12-23). |
 | Restore in place | Databases only in v1; volumes later (2026-12-07). |
 | Backup encryption | None in v1. The key backup stays as today, gzipped and uploaded, and etcd snapshots aren't encrypted. Both are fixed together later, with the security work; until then each bucket's keys are the only lock (2026-12-07). |
 | New machine | Recovery checks `secrets.yaml`. If it's missing, the CLI asks for everything it should hold; if it's there, only for what's missing. Nothing is opened from git, and recovery never makes up a secret, because a new one wouldn't match the restored data (2026-12-07). |
@@ -635,7 +635,7 @@ Task numbers match the session task list.
 
 ## Open questions
 
-- **AWS: IAM roles or fixed keys?** The Decided table moves AWS to fixed bucket keys, so every provider works the same. That trades short-lived IAM credentials for long-lived keys. Keep IRSA on AWS, or accept fixed keys scoped to the two buckets and rotated by the operator? (Raised 2026-12-23.)
+- None. The AWS question (IAM roles or fixed keys) was answered on 2026-12-23: fixed keys, each scoped to its bucket (Decided, above).
 
 ## TODO
 
