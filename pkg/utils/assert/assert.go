@@ -43,6 +43,16 @@ func AssertConfig(ctx context.Context, value bool, errorMessage string, attribut
 	Assert(ctx, value, errorMessage, attributes...)
 }
 
+// AssertConsent is Assert for the user's answer to a question. No ends the run, but it isn't a
+// failure, so there's no failure report.
+func AssertConsent(ctx context.Context, value bool, errorMessage string, attributes ...any) {
+	if value {
+		return
+	}
+	failure.MarkDeclined()
+	Assert(ctx, value, errorMessage, attributes...)
+}
+
 // Panics if the given value isn't nil.
 func AssertNil(ctx context.Context, value any, errorMessage string, attributes ...any) {
 	if value == nil {

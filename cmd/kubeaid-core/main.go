@@ -4,8 +4,6 @@
 package main
 
 import (
-	"log/slog"
-
 	"github.com/spf13/cobra"
 
 	"github.com/Obmondo/clusteraid/cmd/kubeaid-core/root"
@@ -24,7 +22,6 @@ func main() {
 
 	err := root.RootCmd.Execute()
 	if err != nil {
-		slog.Error(err.Error())
-		failure.Exit()
+		failure.ExitWith(err)
 	}
 }

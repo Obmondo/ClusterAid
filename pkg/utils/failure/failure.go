@@ -5,6 +5,7 @@
 package failure
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,8 +15,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/charmbracelet/huh"
+
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
+)
+
+// How far the first Exit got.
+const (
+	running int32 = iota
+	cleaningUp
+	asking
 )
 
 var (
@@ -25,8 +35,9 @@ var (
 	// exitFn ends the process. Tests swap it.
 	exitFn = os.Exit
 
-	exiting       atomic.Bool
+	exitState     atomic.Int32
 	configMistake atomic.Bool
+	declined      atomic.Bool
 )
 
 // MarkConfigMistake says the run is failing because of the user's config files, like a missing
@@ -34,6 +45,12 @@ var (
 // the error already says what to fix.
 func MarkConfigMistake() {
 	configMistake.Store(true)
+}
+
+// MarkDeclined says the run is ending because the user chose not to go on, like answering No, or
+// because there was no terminal to ask on. That isn't a failure, so there's no failure report.
+func MarkDeclined() {
+	declined.Store(true)
 }
 
 // BeforeExit registers fn to run when a failed run ends through Exit, so a run that fails still
@@ -57,30 +74,68 @@ func runBeforeExit() {
 	}
 }
 
-// Exit runs the BeforeExit functions, prints what a bug report needs, offers to send a failure
-// report, then exits with code 1.
+// Exit saves the failure report, runs the BeforeExit functions, prints what a bug report needs,
+// offers to send the report, then exits with code 1.
 // Commands should return their error to main, which calls this. Code that can't return errors
 // yet, like the assert helpers, calls it directly. Cancelling isn't a failure, so it exits with
 // 130 and doesn't use this.
 func Exit() {
-	runBeforeExit()
-
-	// When two goroutines fail together, the first one reports and exits; the second waits for it,
-	// but not forever, in case the first one never gets to exit.
-	if exiting.Swap(true) {
-		time.Sleep(3*promptTimeout + sendTimeout + time.Minute)
-		os.Exit(1)
+	if !exitState.CompareAndSwap(running, cleaningUp) {
+		exitAgain()
+		return
 	}
 
 	progress.StopActive()
+	if declined.Load() {
+		runBeforeExit()
+		exitFn(1)
+		return
+	}
 
+	// Built before the cleanup: the report takes the last logged error as the cause, and one a
+	// cleanup step logs mustn't replace it.
+	report, reportPath := prepareReport()
+	runBeforeExit()
+
+	exitState.Store(asking)
+	printRunInfo()
+	offerReport(report, reportPath)
+	exitFn(1)
+}
+
+// ExitWith ends a run that main got err from. Ctrl+C at a question isn't a failure: the run ends
+// with 130, after the BeforeExit functions, and without a failure report.
+func ExitWith(err error) {
+	if !errors.Is(err, huh.ErrUserAborted) {
+		slog.Error(err.Error())
+		Exit()
+		return
+	}
+	if exitState.CompareAndSwap(running, cleaningUp) {
+		declined.Store(true)
+		runBeforeExit()
+	}
+	fmt.Fprintln(os.Stderr, "  Cancelled.")
+	exitFn(130)
+}
+
+// exitAgain ends a second Exit: a BeforeExit function that failed, or another goroutine that failed
+// too. While the first Exit asks about the report it waits, but not forever, in case the first one
+// never gets to exit.
+func exitAgain() {
+	if exitState.Load() == asking {
+		time.Sleep(3*promptTimeout + sendTimeout + time.Minute)
+	} else if !declined.Load() {
+		printRunInfo()
+	}
+	exitFn(1)
+}
+
+func printRunInfo() {
 	fmt.Fprintf(os.Stderr, "\nclusteraid %s, %s/%s\n", globals.KubeaidCLIVersion, runtime.GOOS, runtime.GOARCH)
 	if globals.LogFilePath != "" {
 		fmt.Fprintf(os.Stderr, "Log file: %s\n", globals.LogFilePath)
 	}
-
-	offerReport()
-	exitFn(1)
 }
 
 // ReportCrash, deferred first thing in main, logs a panic in the main goroutine with its stack and

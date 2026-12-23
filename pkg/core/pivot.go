@@ -195,6 +195,13 @@ func stop(ctx context.Context, report string) {
 	exitFn()
 }
 
+// stopDeclined is stop for a run the user chose not to go on with. That isn't a failure, so there's
+// no failure report.
+func stopDeclined(ctx context.Context, report string) {
+	failure.MarkDeclined()
+	stop(ctx, report)
+}
+
 // ---- reports ------------------------------------------------------------
 
 func webhooksNotReadyReport(m move, err error) string {

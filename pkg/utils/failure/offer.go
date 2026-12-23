@@ -24,7 +24,7 @@ import (
 const issuesURL = "https://github.com/Obmondo/clusteraid/issues/new"
 
 // noReportPromptEnv turns the question off, for automation that runs clusteraid in a terminal.
-const noReportPromptEnv = "KUBEAID_CLI_NO_FAILURE_REPORT"
+const noReportPromptEnv = "CLUSTERAID_NO_FAILURE_REPORT"
 
 // isInteractive says whether someone is at a terminal to ask: not in CI, not when the question is
 // turned off, and only with a terminal on both input and error output. Tests swap it.
@@ -48,21 +48,35 @@ const (
 	showReport
 )
 
-// offerReport saves this run's failure report and, at a terminal, offers to send it. Nothing is
-// sent unless the user picks "Send it".
-func offerReport() {
+// prepareReport builds this run's failure report and saves it next to the log file. report is nil
+// when there's nothing to report, and reportPath is "" when it wasn't saved.
+func prepareReport() (report *webtee.FailureReport, reportPath string) {
 	// Reporting must never get in the way of exiting with the original error.
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "Couldn't build the failure report: %v\n", r)
+			report, reportPath = nil, ""
 		}
 	}()
 
-	report := buildReport()
+	report = buildReport()
+	if report == nil {
+		return nil, ""
+	}
+	return report, saveReport(report)
+}
+
+// offerReport says where the report was saved and, at a terminal, offers to send it. Nothing is
+// sent unless the user picks "Send it".
+func offerReport(report *webtee.FailureReport, reportPath string) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "Couldn't offer the failure report: %v\n", r)
+		}
+	}()
 	if report == nil {
 		return
 	}
-	reportPath := saveReport(report)
 
 	// A config mistake isn't a bug: the error already says what to fix.
 	if configMistake.Load() {

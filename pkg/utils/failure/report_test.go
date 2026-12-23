@@ -171,7 +171,7 @@ func TestConfigMistakeIsSavedNotOffered(t *testing.T) {
 	slog.Error("Config validation failed", slog.String("error", "cluster.name is required"))
 
 	// At a terminal a prompt would block here; a config mistake must return without one.
-	offerReport()
+	offerReport(prepareReport())
 
 	saved, err := os.ReadFile(strings.TrimSuffix(globals.LogFilePath, ".log") + "-failure-report.txt")
 	require.NoError(t, err)
@@ -212,7 +212,7 @@ func TestNothingIsSentWithoutATerminal(t *testing.T) {
 	failIfSent(t)
 
 	slog.Error("Failed installing ArgoCD")
-	offerReport()
+	offerReport(prepareReport())
 
 	_, err := os.Stat(strings.TrimSuffix(globals.LogFilePath, ".log") + "-failure-report.txt")
 	assert.NoError(t, err, "the report is still saved")

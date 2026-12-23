@@ -86,7 +86,7 @@ func deleteCluster(ctx context.Context, args DeleteClusterArgs, c consent) {
 	}
 
 	if agreed, reason := c.confirm(ctx, deleteClusterPrompt(pivot, k3dName)); !agreed {
-		stop(ctx, "Didn't delete "+clusterName()+withReason(reason)+". Nothing was deleted.")
+		stopDeclined(ctx, "Didn't delete "+clusterName()+withReason(reason)+". Nothing was deleted.")
 		return
 	}
 
