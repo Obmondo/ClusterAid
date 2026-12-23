@@ -20,7 +20,7 @@ No KubeAid cluster has been fully recovered from its backups yet. `cluster recov
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../images/cluster-recover-flow-dark.svg">
-  <img alt="Design, nothing built yet: clusteraid cluster recover, a disaster recovery end to end. On the operator's machine, clusteraid reads general.yaml and secrets.yaml, checks the cluster, and the operator picks a kind. The CLI reads the SealedSecrets in kubeaid-config in git, downloads the daily key backups from the demo-sealed-secrets bucket, and lists restore points in the demo-backups bucket: velero for volume data, cnpg revision folders for point-in-time Postgres backups, and cnpg logical_backups for dumps. It pushes commit 1, the recovery settings, as a pull request the operator merges. It starts a k3d management cluster where Cluster API builds the cluster, puts the sealed-secrets keys in before the controller starts, and runs clusterctl move. In the rebuilt demo-cluster, Argo CD pulls kubeaid-config and is the only thing that creates what runs, in six waves that each wait for Healthy: network, secrets, storage, volumes with the Velero restore, databases restored by CloudNativePG from barman or from a dump, and the rest. Velero and CloudNativePG read the backups bucket. The CLI's only direct writes to the cluster are the keys, and deleting the databases and volumes the operator picked. Commit 2 then goes back to normal and the CLI reports." src="../../images/cluster-recover-flow.svg">
+  <img alt="Design, nothing built yet: clusteraid cluster recover, a disaster recovery end to end. On the operator's machine, clusteraid reads general.yaml and secrets.yaml, checks the cluster, and the operator picks a kind. The CLI reads the SealedSecrets in kubeaid-config in git, downloads the daily key backups from the demo-sealed-secrets bucket, and lists restore points in the demo-backups bucket: velero for volume data, cnpg revision folders for point-in-time Postgres backups, and cnpg logical_backups for dumps. It pushes commit 1, the recovery settings, as a pull request the operator merges. It starts a k3d management cluster where Cluster API builds the cluster, puts the sealed-secrets keys in before the controller starts, and runs clusterctl move. In the rebuilt demo-cluster, Argo CD pulls kubeaid-config and is the only thing that creates what runs, in bootstrap's order, each step waiting for Healthy, with the Velero volume restore before the first app with volumes, and each database restored by CloudNativePG from barman or from a dump before the rest of its app. Velero and CloudNativePG read the backups bucket. The CLI's only direct writes to the cluster are the keys, and deleting the databases and volumes the operator picked. Commit 2 then goes back to normal and the CLI reports." src="../../images/cluster-recover-flow.svg">
 </picture>
 
 ## Non-goals
@@ -53,15 +53,19 @@ No KubeAid cluster has been fully recovered from its backups yet. `cluster recov
 | Volumes | Velero restores PVC data, never database volumes, with its data mover on every provider; bootstrap turns it on. hcloud volumes can't be snapshotted (to confirm), so v1 doesn't restore them and they start empty (2026-12-07). |
 | Databases | Picked per database. Postgres (CNPG) offers point in time or a dump. MongoDB offers its dumps (kubeaid-addons backs it up with mongodump). MariaDB and MySQL offer dumps once KubeAid templates them. |
 | Readiness | CNI and CSI (Rook Ceph included) must be Healthy before any restore. |
+| App order | Recovery syncs the apps in bootstrap's own order, gates included, and adds two steps to it: the volume restore before the first app with volumes, and each restored database before the rest of its app. No second list of waves (2026-12-23). See section 9. |
+| Sync after recovery | Apps stay on manual sync, as after bootstrap: only `secrets` syncs on its own. Commit 1 turns no automatic sync off, and commit 2 turns none back on. The report ends by saying so: from then on the operator syncs apps, as after bootstrap (2026-12-23). |
+| Dump restores | The app stays down until its dump has loaded: a longer outage for that app, but it never starts on, or migrates, an empty database (2026-12-23). |
+| Leftovers | The k3d management cluster holds the production sealed-secrets keys once they go in. At the end of every run, finished or not, the CLI lists what's left on this machine and asks before deleting it (2026-12-23). See section 10. |
 | etcd snapshots | A peer is building the etcd snapshot backups (2026-12-15). For now they're gzipped, not encrypted, and protected only by their bucket's access key and secret. "Control plane lost" reads them from wherever that work puts them (TODO below). |
-| Drills | Only the restore waves run (network, secrets, storage, volumes, databases); apps stay off. The copy uses its own API address (the new load balancer's IP, no DNS) and its own NetBird registration, with no Obmondo agent, external-dns or alerts. Bare-metal clusters drill on Hetzner cloud servers, which proves the data restores but not the bare-metal rebuild (2026-12-07). Automatic sync is off in the copy and the CLI syncs each wave itself; cert-manager in the copy uses self-signed issuers; cleanup deletes the throwaway branch too (2026-12-17). |
+| Drills | Only the restore steps run (network, secrets, storage, volumes, and each app's database objects); apps stay off. The copy uses its own API address (the new load balancer's IP, no DNS) and its own NetBird registration, with no Obmondo agent, external-dns or alerts. Bare-metal clusters drill on Hetzner cloud servers, which proves the data restores but not the bare-metal rebuild (2026-12-07). Automatic sync is off in the copy and the CLI syncs each step itself; cert-manager in the copy uses self-signed issuers; cleanup deletes the throwaway branch too (2026-12-17). |
 | Replacement servers | Disaster recovery on bare metal supports new servers. The operator puts them and the failover IP in `general.yaml`, and commit 1 updates only those entries in values-capi-cluster, values-rook-ceph and values-kubelet-csr-approver with yq. Same provider and location only in v1 (2026-12-07). |
 | Databases in scope | v1 restores the databases kubeaid-addons sets up. Others (an app's own Postgres, Zalando clusters) are listed as "not handled", and their apps wait until the operator picks "start empty" or restores them by hand (2026-12-07). |
 | AWS and Azure | AWS moves to the same S3-with-keys setup as every provider, trading IAM roles for fixed keys; bucket names in `cloud.disasterRecovery` carry over. Azure keeps Blob storage in v1 (2026-12-07). |
 | Restore in place | Databases only in v1; volumes later (2026-12-07). |
 | Backup encryption | None in v1. The key backup stays as today, gzipped and uploaded, and etcd snapshots aren't encrypted. Both are fixed together later, with the security work; until then each bucket's keys are the only lock (2026-12-07). |
 | New machine | Recovery checks `secrets.yaml`. If it's missing, the CLI asks for everything it should hold; if it's there, only for what's missing. Nothing is opened from git, and recovery never makes up a secret, because a new one wouldn't match the restored data (2026-12-07). |
-| Old cluster off | Before disaster recovery's commit 1, the CLI checks the old nodes through the provider API. If any still run, it lists them and powers them off once the operator types the cluster name. If the API doesn't answer, the operator types the cluster name to confirm the nodes are off. "Control plane lost" runs the same check before it restores etcd (2026-12-15). See 6b. |
+| Old cluster off | Before disaster recovery's commit 1, the CLI checks the old nodes through the provider API. If any still run, it lists them and powers them off once the operator types the cluster name. If the API doesn't answer, the operator types the cluster name to confirm the nodes are off. "Control plane lost" runs the same check before it restores etcd (2026-12-15). It runs only before commit 1: on a rerun, nodes with the cluster's names may be the new ones (2026-12-23). See 6b. |
 | Drill keys | A drill asks for read-only keys for each bucket, and the CLI seals them into the drill's copy in place of every live bucket key. A backup job that still runs in the copy then fails instead of writing to the live buckets. The drill still turns backups off (2026-12-15). |
 | Backup alerts | When bootstrap turns backups on, it also turns on an alert for each: CNPG's own backup rules (KubeAid ships them off), the age of the newest sealed-secrets key backup, and Velero's backup age where KubeAid has no alert yet. The rules live in KubeAid's charts; the CLI switches them on (2026-12-15). Alerts for etcd snapshots come with the peer's work. |
 | Bugs found in the review | Fixed ahead of the build, each as its own change (2026-12-15), and all merged by 2026-12-16: the sealed-secrets key restore, merge detection, the two AWS backup templates, and the kubeaid-addons dump job defaults. See the plan below. |
@@ -295,6 +299,13 @@ Before commit 1, the CLI checks the old nodes through the provider API. A node t
 
 If the provider API doesn't answer, the CLI can't see the nodes. The operator powers them off another way and types the cluster name to confirm they're off. "Control plane lost" runs the same check before it restores etcd (see "What changes per kind").
 
+The check finds nodes by the cluster's names, and the rebuild gives the new nodes the same names. So:
+
+- **Only before commit 1.** On a rerun, the CLI reads `recovery-plan.yaml` and looks at the default branch: once commit 1 is merged, the old nodes were dealt with in the first run, and 6b is skipped. Otherwise a rerun after an interrupted rebuild would list the new nodes as "still running" and power them off.
+- **Only nodes created before the plan.** `recovery-plan.yaml` records when it was written. The box lists only nodes created before that, so a first run that stops halfway can't power off what it built.
+- **Server ID and creation time on every row.** Whoever types the cluster name can see that a node created ten minutes ago isn't an old one.
+- **"Up" is about the server, not Kubernetes.** A node whose server runs while its Kubernetes is down still counts: it can come back and sync commit 1.
+
 ### 7. Commit 1: recovery settings
 
 ```text
@@ -330,37 +341,52 @@ The harbor change uses the keys kubeaid-addons already has, plus the new `target
 +      targetTime: "2026-12-05T01:00:00Z"
 ```
 
-Commit 1 also turns off automatic sync for each app whose volumes or database get restored, because Velero skips a volume that already exists and only warns. Commit 2 turns it back on.
+Commit 1 turns no automatic sync off. ClusterAid renders automatic sync only for the `secrets` app, which must sync early anyway; every other app syncs only when the CLI syncs it, during bootstrap and here. So nothing creates a volume or a database before section 9 says so. Velero skips a volume that already exists and only warns, which is why the volume restore comes before the first app with volumes (section 9).
 
 With `--skip-pr-workflow`, the CLI pushes straight to the default branch and carries on.
 
 ### 8. Rebuild (disaster recovery and drill)
 
-This is today's flow, unchanged:
+This is today's flow, with the keys kept off disk:
 1. A k3d management cluster starts.
 2. Cluster API builds the cluster.
-3. The sealed-secrets keys go in before the controller starts.
+3. The sealed-secrets keys go in before the controller starts. The CLI reads the top-level `*.gz` files from the sealed-secrets bucket into memory and writes them to the API as Secrets. Today's code downloads the whole bucket into a local folder and restores from there; that changes.
 4. `clusterctl move` hands Cluster API over to the new cluster.
+
+Once the keys are in, the k3d management cluster holds them too, in its etcd, inside Docker on this machine. Section 10 deletes it.
 
 If the API address changed, today's extra Cilium commit and its merge box come here. In a drill, that edit goes into the drill's folder and is pushed to its throwaway branch, with no merge box; the live cluster's folder is never touched.
 
-### 9. Apps, one wave at a time
+### 9. Apps, in bootstrap's order
+
+Recovery syncs the apps with bootstrap's own code, in bootstrap's own order: the `kubeaid.io/sync-order` labels, and on Hetzner VPN clusters the gates between them (ccm → traefik → load balancer IP and DNS → cert-manager → Keycloak and its realm → NetBird). Today disaster recovery returns before that sequence, so on a VPN cluster Keycloak and NetBird never come back; recovery runs it instead. A new load balancer IP stops at the same DNS gate as bootstrap.
+
+It adds two steps to that order, and nothing else:
+
+1. **Volumes, before the first app with volumes.** Once storage is Healthy, Velero restores the volumes. Nothing has created them yet, because no app has synced.
+2. **Each restored database, before the rest of its app.** A database lives inside its app's Argo CD application, so syncing the app would start both. Instead the CLI:
+   1. syncs only the app's database objects, picked by kind (CNPG `Cluster`, `Database`, `ScheduledBackup` and `Pooler`; the MongoDB resource), with the resource-level sync bootstrap already uses;
+   2. waits: for point in time, until CNPG's recovery has finished; for a dump, until the empty database is Ready and the dump Job has loaded it;
+   3. syncs the rest of the app.
 
 ```text
-→ Apps, one wave at a time (each waits for Healthy)
-  ✓ 1 network     cilium, ccm-hetzner                      Healthy     1m10s
-  ✓ 2 secrets     sealed-secrets, cert-manager             Healthy     0m50s
-  ✓ 3 storage     rook-ceph                                Healthy     6m40s
-  ✓ 4 volumes     velero, restore nightly-20261205010012   Completed  14m02s
-  ✓ 5 databases   cloudnative-pg, keycloak, harbor, …      Healthy     9m30s
-  → 6 the rest    22 of 34 Healthy
+→ Apps, in bootstrap's order (each waits for Healthy)
+  ✓ cilium, ccm-hetzner                                Healthy     1m10s
+  ✓ secrets, sealed-secrets, cert-manager              Healthy     0m50s
+  ✓ rook-ceph                                          Healthy     6m40s
+  ✓ volumes: restore nightly-20261205010012            Completed  14m02s
+  ✓ traefik, load balancer 203.0.113.7, DNS            Healthy     2m15s
+  ✓ keycloakx: database (point in time) → app          Healthy     9m30s
+  ✓ netbird                                            Healthy     1m40s
+  → demo-app: database (dump 03:00) loading, app waits
+  → the rest   22 of 34 Healthy
 ```
 
-On Hetzner the cloud controller (ccm-hcloud or ccm-hetzner) joins wave 1, because nodes keep a NoSchedule taint until it runs and nothing else would schedule. Rook Ceph is a single Argo CD app (operator, cluster and CSI drivers together), so wave 3 waits on that app.
+Apps that restore nothing sync as in bootstrap. One failed database holds back only its own app (9b).
 
-In a drill every app in the copy has automatic sync off, so nothing starts on its own. The CLI syncs each wave itself, and in the databases wave only the database objects, so the apps stay stopped.
+In a drill, the copy's apps stop after their database objects: nothing past them syncs.
 
-If a wave times out, the CLI asks:
+If a step times out, the CLI asks:
 
 ```text
  ┃ storage: rook-ceph isn't Healthy after 20m (HEALTH_WARN, 2 OSDs down)
@@ -390,7 +416,7 @@ Databases restore side by side. One failure never stops the others, and only the
 - Newest dump or empty: the CLI deletes the failed database and its volumes, as for Retry, because CNPG reads its start-up settings only when a database is created. One commit switches that database's settings, moves its backup folder if the attempt wrote to it, and records in git what was really restored.
 - Leave it: the report flags it, and commit 2 keeps its recover settings so a later restore in place picks it up.
 
-### 10. Commit 2 and the report
+### 10. Commit 2, the report and what's left on this machine
 
 ```text
 → Commit 2: back to normal (k8s/demo-cluster)
@@ -409,17 +435,37 @@ Databases restore side by side. One failure never stops the others, and only the
 │  Check       harbor-core secretKey is new: re-enter registry credentials in Harbor
 │  Backups     first runs tonight: velero 01:00, databases 02:00, keys 04:05
 │  Expires     nightly-20261205010012 on 2027-01-04 (Velero keeps dailies 30 days)
+│  Sync        manual, as after bootstrap: sync apps yourself from now on
 ╰─
 ```
 
+The Sync row says that apps are on manual sync, as after bootstrap: recovery syncs them once, and from then on the operator does. Only `secrets` syncs on its own.
+
 Until each backup has run once in the new cluster, the report says "backups not yet proven"; the backup alerts catch one that never runs. The report also says when the backup it restored from expires.
+
+Then the CLI lists what the run left on this machine and asks before deleting it:
+
+```text
+╭─ Left on this machine
+│  k3d cluster   clusteraid-mgmt-demo-cluster   holds the sealed-secrets keys
+│  Folder        ~/.config/clusteraid/demo-cluster/tmp
+╰─
+
+ ┃ Delete them now?
+ ┃ > Delete      Keep (delete them yourself before you leave this machine)
+```
+
+- It asks at the end of every run, also when the run stops early or fails, because the k3d cluster holds the production keys from step 3 of section 8 on. Ctrl+C at a later question still reaches it.
+- A stopped run that will be rerun needs the k3d cluster only until the pivot; after it, the rerun doesn't use it.
+- `--yes` deletes without asking, for CI. Keep prints the commands that delete them.
+- A drill's cleanup asks the same question, and deletes its throwaway branch too.
 
 ### What changes per kind
 
 | Kind | Differences from the flow above |
 |---|---|
 | Restore in place | No rebuild, and no volumes step in v1. If a touched app syncs automatically, a separate commit before commit 1 turns that off, and the CLI syncs root and checks the app before pushing commit 1. Otherwise the running database would pick up the new backup folder and spoil it before the CLI deletes it. Commit 2 turns automatic sync back on. After the typed confirm, the CLI deletes each picked database and its volumes, syncs the app, and waits for Healthy. The app is down from the delete until the restore finishes. |
-| Drill | The CLI asks for a name (screen below) and renders `k8s/demo-cluster-drill` on a throwaway branch, with the drill's folder and that branch in every Argo CD app. A plain copy won't do: each app has the live folder and the default branch written into it. The turn-offs below are edits to that copy's values. Every app in the copy has automatic sync off (section 9), and cert-manager's issuers are self-signed, because the live ones would order certificates for the live hostnames: DNS-01 writes into the live zone, and Let's Encrypt allows only 5 duplicate certificates a week. Only the restore waves run; apps stay off. A bare-metal cluster's drill runs on Hetzner cloud servers, with storage classes mapped to hcloud's. Commit 1 goes to that branch with no merge box. There is no commit 2. The run ends with "Delete the drill cluster now?", and that cleanup also deletes the throwaway branch. Section 2 asks for read-only keys, which the CLI seals into the copy in place of every live bucket key. The copy's API answers only the operator's address, and every cloud resource the drill makes carries its name, so the cleanup finds them all. |
+| Drill | The CLI asks for a name (screen below) and renders `k8s/demo-cluster-drill` on a throwaway branch, with the drill's folder and that branch in every Argo CD app. A plain copy won't do: each app has the live folder and the default branch written into it. The turn-offs below are edits to that copy's values. Every app in the copy has automatic sync off (section 9), and cert-manager's issuers are self-signed, because the live ones would order certificates for the live hostnames: DNS-01 writes into the live zone, and Let's Encrypt allows only 5 duplicate certificates a week. Only the restore steps run (section 9); apps stay off. A bare-metal cluster's drill runs on Hetzner cloud servers, with storage classes mapped to hcloud's. Commit 1 goes to that branch with no merge box. There is no commit 2. The run ends with "Delete the drill cluster now?", and that cleanup also deletes the throwaway branch. Section 2 asks for read-only keys, which the CLI seals into the copy in place of every live bucket key. The copy's API answers only the operator's address, and every cloud resource the drill makes carries its name, so the cleanup finds them all. |
 | Control plane lost | No volumes, databases or commits; the snapshot folder stays, because the restored etcd carries on the same history. After the credentials for the bucket holding the snapshots comes a snapshot box: "newest full 10:00, deltas to 10:41:20; the cluster comes back as of 10:41:20". Then "Restore on which control-plane node?". The other old control-plane nodes are checked and powered off as in 6b, and then comes the typed confirm. After the restore, Cluster API replaces the other control-plane nodes. These screens are provisional until the procedure has been tested. |
 
 ```text
@@ -434,7 +480,7 @@ Until each backup has run once in the new cluster, the report says "backups not 
  ┃ so nothing writes to live buckets, sends mail or runs cron jobs.
  ┃ Its own API address (the new load balancer's IP) and NetBird registration.
  ┃ Off: writing backups (Velero, Postgres, MongoDB dumps, etcd, sealed-secrets keys),
- ┃ external-dns, alerts, the Obmondo agent, automatic sync (the CLI syncs each wave).
+ ┃ external-dns, alerts, the Obmondo agent, automatic sync (the CLI syncs each step).
  ┃ Certificates are self-signed, so none is ordered for the live hostnames.
  ┃ Bucket keys in the copy are read-only, so a backup that still runs fails.
  ┃ Go on?
@@ -533,7 +579,7 @@ What goes where:
 
 ## Per provider
 
-| Provider | Disaster recovery | Control plane lost | Restore in place | Drill | Storage wave |
+| Provider | Disaster recovery | Control plane lost | Restore in place | Drill | Storage step |
 |---|---|---|---|---|---|
 | AWS | partly built today | yes | yes | yes | EBS CSI (not wired yet) |
 | Azure | partly built today (Blob) | yes | yes | yes | Azure Disk CSI |
@@ -558,7 +604,7 @@ Task numbers match the session task list.
    - turn the sealed-secrets key backup on (`backup.enabled`), with bucket keys, on every provider (7);
    - the backup alerts (26);
    - etcd snapshot backups (20): a peer's work, see TODO;
-   - readiness waves (5), and the storage gaps they depend on (6).
+   - bootstrap's app order reused by recovery, with the volume and database steps (5), and the storage gaps they depend on (6).
 3. **Find out:** check the cluster and ask what happened (22), and power off the old nodes (25); the backup inventory and key check (8); the picker and `recovery-plan.yaml` (9).
 4. **Restore:** the two commits (19); Velero volumes (10); Postgres (11); MongoDB, then MariaDB and MySQL (12).
 5. **Kinds:**
@@ -594,19 +640,19 @@ Task numbers match the session task list.
 - Only the key backup job gets the sealed-secrets bucket's keys. With no encryption in v1, those keys are the only lock on the sealed-secrets keys.
 - Velero gets its own `velero/` folder in the backups bucket, because it rejects a store whose top level holds folders it doesn't know.
 - Point in time stays Postgres-only. For MongoDB, MariaDB and MySQL it would need continuous oplog or binlog archiving, a new backup system per engine.
-- Section 2 checks that each bucket answers, and stops at once if one doesn't. Wave 4 repeats the check from inside the new cluster before restoring anything.
+- Section 2 checks that each bucket answers, and stops at once if one doesn't. The volume step in section 9 repeats the check from inside the new cluster before restoring anything.
 - When a generated secret is missing, the operator can pick "make a new one" instead of pasting it. The screen says what breaks; for NetBird's datastore key, NetBird can't read its restored data.
-- The CLI keeps downloaded keys in memory and never writes them to disk, because an early exit skips any cleanup. The section 2 check proves the keys open the SealedSecrets without writing anything it opened, and after wave 2 the CLI checks that every SealedSecret reports Synced.
+- The CLI keeps downloaded keys in memory and never writes them to a file, because an early exit skips any cleanup. The one copy on this machine is the k3d management cluster's etcd, from section 8 on; section 10 asks to delete it at the end of every run. The section 2 check proves the keys open the SealedSecrets without writing anything it opened, and once `secrets` has synced the CLI checks that every SealedSecret reports Synced.
 - `recovery-plan.yaml` lives in the configs folder and goes into commit 1, so the pull request shows what will be restored.
 - Recover looks in kubeaid-config for `clusteraid.general.yaml` first, then for `kubeaid-cli.general.yaml`, which clusters last bootstrapped before the rename still have.
 - Commit 1 comes after the questions and before the rebuild.
 - Restore in place works on any provider with a running cluster except Local (k3d), because it never touches the infrastructure.
-- The app waves above, with 20 minutes per wave before the CLI asks.
+- Bootstrap's app order with the two recovery steps (section 9), with 20 minutes per step before the CLI asks.
 - The list of things the drill turns off.
 - In "control plane lost", the check and power-off cover the old control-plane nodes other than the one the restore runs on; the workers keep running.
 - A drill on a store that can't make read-only keys runs only after the operator types the cluster name, with every backup turned off and a check that none runs in the copy.
 - A run writes a lock (`recovery.lock`: who and when) to the backups bucket before commit 1 and removes it after commit 2. A second run that finds it stops and shows it, unless the operator types the cluster name to take over. Drills don't take the lock.
-- From the 2026-12-07 review: the per-volume marks (section 4), "latest" without a target time (section 5), exact values in the plan file (section 6), automatic sync off in commit 1 (section 7), "as far as the WAL goes" (9b), "backups not yet proven" and the restored backup's expiry in the report (section 10), and the drill's limited API access and tags.
+- From the 2026-12-07 review: the per-volume marks (section 4), "latest" without a target time (section 5), exact values in the plan file (section 6), "as far as the WAL goes" (9b), "backups not yet proven" and the restored backup's expiry in the report (section 10), and the drill's limited API access and tags.
 
 ## Left to the builder
 
@@ -617,12 +663,11 @@ Task numbers match the session task list.
 - Work out how "control plane lost" rebuilds Cluster API's view after the restore, since that view comes back from the snapshot.
 - Test the etcd restore on a cluster running etcd 3.6, because etcd-backup-restore bundles etcd 3.5 libraries.
 - A brand-new control-plane node needs the cluster CA, which after the pivot lives only inside etcd. Decide how "control plane lost" gets it when no control-plane disk survives.
-- A database lives inside its app's Argo CD application, because kubeaid-addons is a subchart. "Database before app" therefore needs a sync wave on the CNPG objects in kubeaid-addons, or a resource-level sync from the CLI. The same mechanism keeps the app's workloads stopped until a dump has loaded.
+- The resource-level sync in section 9: check that a sync of only the database objects leaves the app's other resources alone, and that the MongoDB resource can be picked by kind the same way.
 - The point-in-time check reads the bucket: WAL continuity from the base backup to the target, and the Postgres version in the backup's metadata.
-- The key download must read only the top-level `*.gz` files in the sealed-secrets bucket. Today's recover code downloads the whole bucket into a local folder; check what it fetches.
+- Replace today's key download (the whole bucket into a local folder, then a restore from that folder) with the in-memory read in section 8.
 - Power off per provider: EC2, Azure VMs, hcloud, and Hetzner Robot for bare metal.
 - Check that Velero's data-mover restore and CNPG's recovery work with read-only keys; kopia may want to write lock files to its repository.
-- Find how KubeAid's argocd-apps turn automatic sync on per app, so commit 1 can turn it off for the restored apps.
 - kubeaid-addons renders barman's S3 credentials only when `cloud: aws` is set, so any S3 store needs `cloud: aws` with kube2iam off. Barman also asks the store for server-side encryption (`encryption: AES256`); check that RustFS and other S3 stores accept it.
 - A bare-metal cluster's drill on Hetzner cloud: map storage classes for Velero's restore, and in the copy's database values.
 - In recovery, skip `FillMissingSecrets` (`pkg/config/parser/fill_secrets.go`) and ask for each missing field instead; the "make a new one" choice reuses its generators. Prepare must also let recover start without `secrets.yaml`.
