@@ -146,7 +146,7 @@ The Hetzner Robot setup wipes disks via installImage. In tests:
 - AWS SDK supports custom HTTP clients and endpoint resolvers
 - Mock IAM CloudFormation stack creation
 - Mock EC2 instance type lookups
-- Mock S3 bucket operations for disaster recovery
+- S3 storage for disaster recovery: covered by the RustFS in `e2e/compose` (see `e2e/README.md`)
 
 ### Placeholder
 

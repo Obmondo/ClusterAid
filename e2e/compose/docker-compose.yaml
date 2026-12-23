@@ -43,5 +43,45 @@ services:
       - 2222:2222
     <<: *gitea-healthcheck
 
+  # An S3 store outside the clusters, which survives deleting them: recovery tests keep Sealed
+  # Secrets key backups and CloudNativePG backups in it. Clusters reach it on the host's address,
+  # like Gitea.
+  rustfs:
+    container_name: clusteraid-e2e-rustfs
+    image: rustfs/rustfs:1.1.0
+    networks:
+      - k3d-management-cluster
+    hostname: rustfs
+    environment:
+      RUSTFS_ACCESS_KEY: e2e-access-key
+      RUSTFS_SECRET_KEY: e2e-secret-key # betterleaks:allow : the throwaway RustFS in e2e/compose
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: :9000
+      # RustFS refuses server-side encryption, which barman asks for, without a master key: a
+      # base64-encoded 32-byte key.
+      RUSTFS_SSE_S3_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= # 32 zero bytes: any 32-byte key works, and this one can't pass for a real one
+    volumes:
+      - rustfs-data:/data
+    ports:
+      - ${E2E_S3_PORT:-9000}:9000
+    # Healthy once both buckets the tests use exist : it creates them when they don't, so the
+    # stack needs no one-shot service, which `docker compose up --wait` counts as a failure.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          s3() { curl -sf -o /dev/null --aws-sigv4 aws:amz:us-east-1:s3 --user "$$RUSTFS_ACCESS_KEY:$$RUSTFS_SECRET_KEY" "$$@" "http://localhost:9000/$$bucket"; } # betterleaks:allow : env vars of the throwaway RustFS, not credentials
+          for bucket in e2e-backups e2e-sealed-secrets; do
+            s3 --head || s3 -X PUT || exit 1
+          done
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+
 networks:
   k3d-management-cluster:
+
+volumes:
+  rustfs-data:
