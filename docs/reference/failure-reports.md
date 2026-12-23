@@ -33,7 +33,11 @@ flowchart TD
 ```
 
 Sending or not, the run exits with code 1 and its original error. A failure that logged no error,
-like a mistyped flag, has no report.
+like a mistyped flag, has no report. Neither has a run you ended yourself: answering No to a
+question like "Delete the cluster?" exits with code 1, and Ctrl+C with 130.
+
+The report is saved before the run cleans up after itself, so the error it shows is the one the
+run stopped on, not one the cleanup logged.
 
 ## What a report contains
 
@@ -57,11 +61,17 @@ Before a report is saved, clusteraid removes:
 - every value in `secrets.yaml` except the AWS profile name, whatever its length, also base64
   encoded or JSON escaped;
 - any base64 value that decodes to text holding a secret, like a values file in a Kubernetes
-  Secret or a Docker config's `auth`;
+  Secret or a Docker config's `auth`, also when it's cut short, wrapped over lines or joined to
+  another value. A base64 value of 256 characters or more that doesn't decode to text, like a
+  compressed Helm release, is left out too, since it can't be checked;
+- secrets read during the run, like the Azure storage key and a pasted NetBird token, and the
+  credentials typed into `config generate`;
 - SSH and other private keys, the bootstrap `--token`, and the values of environment variables
   named like a password, secret, token, key or credential;
 - tokens and passwords it recognises in text: AWS access key IDs, GitHub and GitLab tokens, JSON
-  Web Tokens, `Authorization` headers, `password=...` style values and credentials in URLs;
+  Web Tokens, `Authorization` headers, `password=...` style values, also in escaped JSON, and
+  credentials in URLs;
+- terminal escape codes, so the report shows as it is;
 - your home directory, which becomes `~`.
 
 It only removes what it recognises, and keeps environment values shorter than 6 characters. Host
@@ -84,7 +94,7 @@ It saves the report and prints where it is, without asking, when:
 
 - the config files caused the failure, like a YAML error or a value that fails validation. The
   error already says what to fix;
-- `CI` or `KUBEAID_CLI_NO_FAILURE_REPORT` is set to a non-empty value;
+- `CI` or `CLUSTERAID_NO_FAILURE_REPORT` is set to a non-empty value;
 - input or error output isn't a terminal.
 
 Apart from a config mistake, it also prints the link to open an issue.
@@ -105,7 +115,11 @@ named like `<log name>-failure-report.txt`.
   `logger.LogFailureDetail` for detail the terminal already showed.
 - For a mistake in the user's config files, use `assert.AssertConfigErrNil`, `assert.AssertConfig`
   or `failure.MarkConfigMistake()`, so the report isn't offered.
-- To keep another secret out of reports, call `failure.AddSecret(value)`.
+- When the user's answer ends the run, use `assert.AssertConsent` or `failure.MarkDeclined()`, so
+  there's no report.
+- To stop background work before the report is offered, register it with `failure.BeforeExit`.
+- To keep another secret out of reports, call `failure.AddSecret(value)`, or
+  `failure.AddSecretsIn(&config)` for a struct whose secret fields are filled in later.
 - The message is defined in [`webtee.proto`](../../pkg/utils/failure/webtee/webtee.proto). After
   changing it, run `make generate-proto` and make the same change in obmondo-api-go's
   `pkg/webtee/logs.proto`.
