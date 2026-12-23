@@ -19,11 +19,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/huh"
 	"github.com/k3d-io/k3d/v5/cmd/cluster"
 	k3dClient "github.com/k3d-io/k3d/v5/pkg/client"
 	"github.com/k3d-io/k3d/v5/pkg/runtimes"
 	k3dRuntimeErrors "github.com/k3d-io/k3d/v5/pkg/runtimes/errors"
 	k3dTypes "github.com/k3d-io/k3d/v5/pkg/types"
+	"golang.org/x/term"
 	coreV1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/version"
@@ -41,6 +43,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 	templateUtils "github.com/Obmondo/clusteraid/pkg/utils/templates"
+	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
 //go:embed templates/*
@@ -87,10 +90,9 @@ type K3DRuntime interface {
 	ClusterDelete(ctx context.Context, name string) error
 	// ClusterStart starts the cluster's nodes that aren't running, and says whether there were any.
 	ClusterStart(ctx context.Context, name string) (bool, error)
-	// CreateUnfinished is true for a cluster whose create stopped part way: it has no server, or its
-	// load balancer was never configured. 'k3d cluster list' may not show it, 'k3d cluster create'
-	// refuses it, and starting it fails. It holds nothing yet.
-	CreateUnfinished(ctx context.Context, name string) (bool, error)
+	// CreateState says whether an earlier create stopped part way. 'k3d cluster list' may not show such
+	// a cluster, 'k3d cluster create' refuses it, and starting it fails.
+	CreateState(ctx context.Context, name string) (createState, error)
 	WriteKubeconfig(ctx context.Context, clusterName, outputPath string) error
 }
 
@@ -140,36 +142,54 @@ func (dockerK3DRuntime) ClusterDelete(ctx context.Context, name string) error {
 	return nil
 }
 
-func (dockerK3DRuntime) CreateUnfinished(ctx context.Context, name string) (bool, error) {
+// createState is what an earlier create left of a k3d cluster.
+type createState int
+
+const (
+	// No cluster, or a finished one.
+	createDone createState = iota
+	// A create that stopped part way, holding nothing yet : no server, or a load balancer whose config
+	// k3d never wrote.
+	createStopped
+	// Servers, but not the load balancer they name : a create that stopped before making it, or a
+	// finished cluster whose load balancer container was removed.
+	createNoLoadBalancer
+)
+
+func (dockerK3DRuntime) CreateState(ctx context.Context, name string) (createState, error) {
 	k3dCluster, err := k3dClient.ClusterGet(ctx, runtimes.Docker, &k3dTypes.Cluster{Name: name})
 	if errors.Is(err, k3dClient.ClusterGetNoNodesFoundError) {
-		return false, nil
+		return createDone, nil
 	}
 	if err != nil {
-		return false, err
+		return createDone, err
 	}
-	return createUnfinished(k3dCluster.Nodes, func() error {
+	return createStateOf(k3dCluster.Nodes, func() error {
 		_, err := k3dClient.GetLoadbalancerConfig(ctx, runtimes.Docker, k3dCluster)
 		return err
 	}), nil
 }
 
-// createUnfinished decides CreateUnfinished from the cluster's nodes : no server, no load balancer
-// though the nodes name one, or a load balancer whose config k3d never wrote (it does near the end
-// of a create). readLBConfig is only called when there's a load balancer. Any other error reading
-// it isn't taken as unfinished : a finished cluster is never deleted.
-func createUnfinished(nodes []*k3dTypes.Node, readLBConfig func() error) bool {
+// createStateOf decides CreateState from the cluster's nodes. readLBConfig is only called when there's
+// a load balancer : k3d writes its config near the end of a create. Any other error reading it isn't
+// taken as a stopped create, since a finished cluster is never deleted unasked.
+func createStateOf(nodes []*k3dTypes.Node, readLBConfig func() error) createState {
 	if !hasRole(nodes, k3dTypes.ServerRole) {
-		return true
+		return createStopped
 	}
 	if hasRole(nodes, k3dTypes.LoadBalancerRole) {
-		return errors.Is(readLBConfig(), k3dRuntimeErrors.ErrRuntimeFileNotFound)
+		if errors.Is(readLBConfig(), k3dRuntimeErrors.ErrRuntimeFileNotFound) {
+			return createStopped
+		}
+		return createDone
 	}
 	// k3d makes the load balancer after the servers and agents, and labels each node with its name.
-	// One that's named but not there is a create that stopped before it.
-	return slices.ContainsFunc(nodes, func(node *k3dTypes.Node) bool {
+	if slices.ContainsFunc(nodes, func(node *k3dTypes.Node) bool {
 		return node.RuntimeLabels[k3dTypes.LabelServerLoadBalancer] != ""
-	})
+	}) {
+		return createNoLoadBalancer
+	}
+	return createDone
 }
 
 func hasRole(nodes []*k3dTypes.Node, role k3dTypes.Role) bool {
@@ -556,12 +576,18 @@ var localInterfaceAddrs = net.InterfaceAddrs
 func createK3DCluster(ctx context.Context, name, configPath string, rt K3DRuntime) error {
 	bar := progress.FromCtx(ctx)
 
-	// A create that stopped part way left nothing worth keeping, and k3d can't finish it: start over.
-	unfinished, err := rt.CreateUnfinished(ctx, name)
+	// k3d can't finish a create that stopped part way: start over. One that left nothing worth keeping
+	// is deleted right away.
+	state, err := rt.CreateState(ctx, name)
 	if err != nil {
 		return fmt.Errorf("checking for a k3d cluster an earlier run left half created: %w", err)
 	}
-	if unfinished {
+	if state == createNoLoadBalancer {
+		if err := confirmRecreate(ctx, name); err != nil {
+			return err
+		}
+	}
+	if state != createDone {
 		slog.WarnContext(ctx, "Deleting the k3d cluster an earlier run left half created, to create it again")
 		bar.Substep("Deleted the k3d cluster an earlier run left half created")
 		if err := rt.ClusterDelete(ctx, name); err != nil {
@@ -612,6 +638,58 @@ func createK3DCluster(ctx context.Context, name, configPath string, rt K3DRuntim
 
 	bar.Substep("Created k3d cluster " + name)
 	return nil
+}
+
+// stdinIsTerminal and askToRecreate are variables so tests can answer for the operator.
+var (
+	stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) } //nolint:gosec // G115: file descriptors fit an int.
+	askToRecreate   = askToRecreateCluster
+)
+
+// confirmRecreate asks the operator whether k3d cluster name, with servers but no load balancer, may
+// be deleted and created again. It may be a finished cluster whose load balancer container was
+// removed : on Local that's the operator's cluster, elsewhere the management cluster, with the Cluster
+// API objects of the cluster being built. Without a terminal to ask on, the answer is no.
+func confirmRecreate(ctx context.Context, name string) error {
+	keep := fmt.Errorf("k3d cluster %s has no load balancer, though its servers name one : an earlier run "+
+		"stopped while creating it, or the load balancer container was removed. 'k3d cluster delete %s' "+
+		"deletes it with everything on it (on Local, that's your cluster and its data), then run this again",
+		name, name)
+	if !stdinIsTerminal() {
+		return keep
+	}
+
+	bar := progress.FromCtx(ctx)
+	bar.PauseForInput()
+	defer bar.Resume()
+	recreate, err := askToRecreate(name)
+	if err != nil {
+		return fmt.Errorf("asking whether to delete k3d cluster %s: %w", name, err)
+	}
+	if !recreate {
+		return keep
+	}
+	return nil
+}
+
+// Defaults to no.
+func askToRecreateCluster(name string) (bool, error) {
+	recreate := false
+	err := ui.NewForm(
+		huh.NewGroup(
+			huh.NewNote().
+				Title("k3d cluster "+name+" has no load balancer").
+				Description("Its servers name one, but it isn't there : an earlier run stopped while creating "+
+					"the cluster, or the load balancer container was removed.\n"+
+					"Creating the cluster again deletes everything on it. On Local, that's your cluster and its data."),
+			ui.NewConfirm().
+				Title("Delete k3d cluster "+name+" and create it again?").
+				Affirmative("Yes, delete it").
+				Negative("No, keep it").
+				Value(&recreate),
+		),
+	).Run()
+	return recreate, err
 }
 
 // doesK3dClusterExist returns whether the given K3D cluster exists.
