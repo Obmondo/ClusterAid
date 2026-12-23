@@ -36,10 +36,21 @@ func CreateBackup(ctx context.Context, name string, clusterClient client.Client)
 	}
 
 	err := clusterClient.Create(ctx, &backup, &client.CreateOptions{})
-	// An earlier run, stopped after this step, took it already.
+	// An earlier run, stopped after this step, took it already. Unless it failed : then a new one,
+	// next to it.
 	if k8sAPIErrors.IsAlreadyExists(err) {
-		slog.InfoContext(ctx, "Velero Backup exists already")
-		return nil
+		existing := &veleroV1.Backup{}
+		if err := clusterClient.Get(ctx, client.ObjectKeyFromObject(&backup), existing); err != nil {
+			return fmt.Errorf("failed reading the existing velero backup: %w", err)
+		}
+		if !backupFailed(existing.Status.Phase) {
+			slog.InfoContext(ctx, "Velero Backup exists already", slog.String("phase", string(existing.Status.Phase)))
+			return nil
+		}
+		retry := fmt.Sprintf("%s-%d", name, time.Now().Unix())
+		slog.WarnContext(ctx, "The Velero Backup an earlier run took failed, taking another",
+			slog.String("phase", string(existing.Status.Phase)), slog.String("new-backup", retry))
+		return CreateBackup(ctx, retry, clusterClient)
 	}
 	if err != nil {
 		return fmt.Errorf("failed creating velero backup: %w", err)
@@ -47,6 +58,15 @@ func CreateBackup(ctx context.Context, name string, clusterClient client.Client)
 
 	slog.InfoContext(ctx, "Created Velero Backup")
 	return nil
+}
+
+// backupFailed reports whether a Velero Backup in phase ended without a usable backup.
+func backupFailed(phase veleroV1.BackupPhase) bool {
+	switch phase { //nolint:exhaustive // every other phase is a backup that's done or still going.
+	case veleroV1.BackupPhaseFailed, veleroV1.BackupPhasePartiallyFailed, veleroV1.BackupPhaseFailedValidation:
+		return true
+	}
+	return false
 }
 
 // GetLatestVeleroBackup identifies and returns the latest / most recent Velero Backup.

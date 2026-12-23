@@ -102,7 +102,7 @@ func UpgradeClusterUsingKubeOne(ctx context.Context, args UpgradeKubeOneClusterA
 		config.ParsedGeneralConfig.Cluster.Name,
 		targetVersion,
 	)
-	pushKubeOneManifestChanges(ctx, repo, gitAuthMethod, commitMessage, args.SkipPRWorkflow)
+	pushKubeOneManifestChanges(ctx, repo, gitAuthMethod, commitMessage, "upgrade", args.SkipPRWorkflow)
 
 	// (3) Run 'kubeone apply' against the updated manifest.
 
@@ -386,11 +386,12 @@ func bareMetalHostAddress(host *config.BareMetalHost) string {
 // (already cloned) KubeAid Config repository, commits and pushes it, and - unless the PR
 // workflow is skipped - blocks until the change is merged into the default branch. Returns
 // whether the rendered manifest actually changed (false : a previous run already pushed this
-// exact render, so there's nothing to merge).
+// exact render, so there's nothing to merge). purpose names the pull request branch, "upgrade" or
+// "sync" (see git.PRBranch), so a sync can't replace an upgrade's open pull request.
 func pushKubeOneManifestChanges(ctx context.Context,
 	repo *goGit.Repository,
 	gitAuthMethod transport.AuthMethod,
-	commitMessage string,
+	commitMessage, purpose string,
 	skipPRWorkflow bool,
 ) bool {
 	bar := progress.FromCtx(ctx)
@@ -402,7 +403,7 @@ func pushKubeOneManifestChanges(ctx context.Context,
 
 	targetBranchName := defaultBranchName
 	if !skipPRWorkflow {
-		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory, "upgrade")
+		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory, purpose)
 		git.CreateAndCheckoutToBranch(ctx, repo, newBranchName, workTree, gitAuthMethod)
 
 		targetBranchName = newBranchName
