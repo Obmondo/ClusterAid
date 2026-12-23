@@ -357,8 +357,11 @@ func validateKubeAidForkVersion(ctx context.Context, kubeAidFork config.KubeAidF
 			version,
 		)
 	}
-	if err := checkKubeAidNotNewer(version); err != nil {
-		return err
+	// A fork has its own tags : only Obmondo's releases are compared.
+	if repourl.IsObmondoKubeAid(kubeAidFork.URL) {
+		if err := checkKubeAidNotNewer(ctx, version); err != nil {
+			return err
+		}
 	}
 	if repourl.UsingHTTPBasedProtocol(kubeAidFork.URL) {
 		if err := probeKubeAidForkVersionExists(ctx, kubeAidFork.URL, version); err != nil {
@@ -369,10 +372,12 @@ func validateKubeAidForkVersion(ctx context.Context, kubeAidFork config.KubeAidF
 }
 
 // checkKubeAidNotNewer fails on a KubeAid release newer than the one clusteraid is built and
-// tested against : the version limits it knows, like the Cluster API cap, are that release's, so a
-// newer KubeAid comes with a newer clusteraid. Like the provider check, only cluster bootstrap,
-// upgrade and config check run it. A branch, or a tag that isn't a release, isn't compared.
-func checkKubeAidNotNewer(version string) error {
+// tested against : the version limits it knows, like the Cluster API cap and the chart values it
+// writes, are that release's. A newer KubeAid reaches users with a newer clusteraid, through the
+// daily refresh pull request, like a new Kubernetes version. Like the provider check, only cluster
+// bootstrap, upgrade and config check run it. A branch, a tag that isn't a release, or a fork's
+// version isn't compared.
+func checkKubeAidNotNewer(_ context.Context, version string) error {
 	if !CheckProviderK8sVersion {
 		return nil
 	}
@@ -388,9 +393,10 @@ func checkKubeAidNotNewer(version string) error {
 	if err != nil || !requested.GreaterThan(builtAgainst) {
 		return nil
 	}
-	return fmt.Errorf("this clusteraid is built and tested against KubeAid %s, and doesn't know the versions "+
-		"KubeAid %s supports : use a newer clusteraid, or set forks.kubeaid.version to %s or older",
-		file.KubeAid.Release, version, file.KubeAid.Release)
+	// Not "set an older KubeAid" : on a running cluster that rolls every ArgoCD app back.
+	return fmt.Errorf("this clusteraid is built and tested against KubeAid %s, and doesn't know KubeAid %s "+
+		"yet : update clusteraid, as each KubeAid release comes with a clusteraid release", file.KubeAid.Release,
+		version)
 }
 
 // probeKubeAidForkVersionExists ls-remotes the given HTTPS URL and

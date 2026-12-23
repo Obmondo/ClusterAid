@@ -18,6 +18,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -145,7 +146,11 @@ func providerK8sVersions(ctx context.Context, provider, localDistribution string
 			return K8sVersions{}, fmt.Errorf("the built-in K8s compatibility data has no row for Cluster API %s",
 				file.KubeAid.ClusterAPI)
 		}
-		capK8sVersions(&versions, maxK8s, "KubeAid's Cluster API supports Kubernetes up to "+maxK8s)
+		// Another KubeAid than the one clusteraid is built against may pin another Cluster API :
+		// bootstrap and upgrade check that one, from its clone.
+		if !otherKubeAid(file) {
+			capK8sVersions(&versions, maxK8s, "KubeAid's Cluster API supports Kubernetes up to "+maxK8s)
+		}
 
 	case constants.CloudProviderBareMetal:
 		capK8sVersions(&versions, constants.MaxKubeOneSupportedK8sVersion,
@@ -588,4 +593,15 @@ func (v K8sVersions) NearEOL(minor string) bool {
 	}
 	now := nowFn()
 	return now.Before(eol) && eol.Sub(now) <= nearEOLWindow
+}
+
+// otherKubeAid reports whether the parsed config uses another KubeAid than the release clusteraid
+// is built against, like an older or newer release, or a fork's branch. config generate has no
+// parsed config, and uses that release.
+func otherKubeAid(file compatibility.File) bool {
+	general := config.ParsedGeneralConfig
+	if general == nil || general.Forks.KubeaidFork.Version == "" {
+		return false
+	}
+	return strings.TrimPrefix(general.Forks.KubeaidFork.Version, "v") != file.KubeAid.Release
 }

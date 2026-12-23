@@ -51,12 +51,13 @@ func TestCheckKubeAidCanRun(t *testing.T) {
 			"set cluster.k8sVersion to v1.34 or older, or forks.kubeaid.version to a KubeAid with a newer Cluster API")
 	})
 
-	t.Run("a Cluster API this clusteraid doesn't know only warns", func(t *testing.T) {
+	t.Run("a Cluster API this clusteraid doesn't know is refused, with what to do", func(t *testing.T) {
 		err := checkKubeAidCanRun(ctx, kubeAidCheck{
 			Dir: fakeKubeAid(t, "v1.99.0"), Version: "99.0.0",
 			Provider: constants.CloudProviderAzure, K8sVersion: "v1.37.4",
 		})
-		require.NoError(t, err)
+		require.ErrorContains(t, err, "KubeAid 99.0.0 pins Cluster API v1.99.0, and this clusteraid doesn't know")
+		require.ErrorContains(t, err, "use a newer clusteraid")
 	})
 
 	t.Run("an unreadable chart only warns", func(t *testing.T) {

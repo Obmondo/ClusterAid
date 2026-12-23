@@ -86,39 +86,39 @@ func TestBootstrapStepCount(t *testing.T) {
 			name:          "local",
 			provider:      constants.CloudProviderLocal,
 			generalConfig: &config.GeneralConfig{},
-			want:          3,
+			want:          4,
 		},
 		{
 			name:          "AWS",
 			provider:      constants.CloudProviderAWS,
 			generalConfig: &config.GeneralConfig{},
-			want:          5,
+			want:          6,
 		},
 		{
 			name:          "bare metal",
 			provider:      constants.CloudProviderBareMetal,
 			generalConfig: &config.GeneralConfig{},
-			want:          5,
+			want:          6,
 		},
 		{
 			name:          "Hetzner",
 			provider:      constants.CloudProviderHetzner,
 			generalConfig: &config.GeneralConfig{},
-			want:          6,
+			want:          7,
 		},
 		{
 			// Nothing to back up yet: Hetzner has no Velero, and no bucket is set.
 			name:          "Hetzner with disaster recovery",
 			provider:      constants.CloudProviderHetzner,
 			generalConfig: withDisasterRecovery,
-			want:          7,
+			want:          8,
 		},
 		{
 			// Then the first database backups.
 			name:          "Hetzner VPN cluster with database backups",
 			provider:      constants.CloudProviderHetzner,
 			generalConfig: withDatabaseBackups,
-			want:          8,
+			want:          9,
 		},
 		{
 			// A recovery syncs the apps as a bootstrap does.
@@ -126,7 +126,7 @@ func TestBootstrapStepCount(t *testing.T) {
 			provider:               constants.CloudProviderHetzner,
 			generalConfig:          withDisasterRecovery,
 			partOfDisasterRecovery: true,
-			want:                   7,
+			want:                   8,
 		},
 	}
 
@@ -298,18 +298,23 @@ func TestCheckClusterReachableOnScreen(t *testing.T) {
 	assert.True(t, strings.HasSuffix(screen.String(), "\033[2K\r"), "the line must be erased afterwards")
 }
 
-// Hetzner bills for what it provisions, so the key checks must come first.
+// Hetzner bills for what it provisions, so the key and KubeAid checks must come first.
 func TestPrepareBootstrapChecksGitAccessFirst(t *testing.T) {
 	useBootstrapGlobals(t, constants.CloudProviderHetzner, &config.GeneralConfig{})
 	stubPivot(t, kubernetes.Pivot{State: kubernetes.PivotStateNotProvisioned})
 
-	savedCheck, savedProvision := checkGitAccessFn, provisionHetznerInfrastructureFn
-	t.Cleanup(func() { checkGitAccessFn, provisionHetznerInfrastructureFn = savedCheck, savedProvision })
+	savedCheck, savedClone, savedProvision := checkGitAccessFn, cloneAndCheckKubeAidFn, provisionHetznerInfrastructureFn
+	t.Cleanup(func() {
+		checkGitAccessFn, cloneAndCheckKubeAidFn, provisionHetznerInfrastructureFn = savedCheck, savedClone, savedProvision
+	})
 
 	var order []string
 	checkGitAccessFn = func(context.Context) transport.AuthMethod {
 		order = append(order, "check git access")
 		return nil
+	}
+	cloneAndCheckKubeAidFn = func(context.Context, transport.AuthMethod, bool, bool) {
+		order = append(order, "check KubeAid")
 	}
 	provisionHetznerInfrastructureFn = func(context.Context) {
 		order = append(order, "provision Hetzner")
@@ -318,7 +323,7 @@ func TestPrepareBootstrapChecksGitAccessFirst(t *testing.T) {
 	devEnvArgs := &CreateDevEnvArgs{}
 	prepareBootstrap(t.Context(), devEnvArgs)
 
-	assert.Equal(t, []string{"check git access", "provision Hetzner"}, order)
+	assert.Equal(t, []string{"check git access", "check KubeAid", "provision Hetzner"}, order)
 	assert.True(t, devEnvArgs.GitAccessChecked, "CreateDevEnv must not check the keys again")
 }
 
@@ -400,5 +405,5 @@ func TestBootstrapStepCountWithRecoverySteps(t *testing.T) {
 		BeforeAppSync:    func(context.Context, client.Client) {},
 		AfterAppsUp:      func(context.Context) {},
 	}
-	assert.Equal(t, 8, bootstrapStepCount(args))
+	assert.Equal(t, 9, bootstrapStepCount(args))
 }

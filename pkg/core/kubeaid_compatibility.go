@@ -56,9 +56,10 @@ func checkKubeAidCanRun(ctx context.Context, check kubeAidCheck) error {
 	}
 	maxK8s, ok := file.MaxK8sForClusterAPI(clusterAPI)
 	if !ok {
-		slog.WarnContext(ctx, "This clusteraid doesn't know which K8s versions KubeAid's Cluster API supports",
-			slog.String("kubeaid", check.Version), slog.String("cluster-api", clusterAPI))
-		return nil
+		return fmt.Errorf("KubeAid %s pins Cluster API %s, and this clusteraid doesn't know which Kubernetes "+
+			"versions it supports, so it can't check the cluster can run %s : use a newer clusteraid, or set "+
+			"forks.kubeaid.version to a KubeAid release on a Cluster API it knows, like %s (Cluster API %s)",
+			check.Version, clusterAPI, check.K8sVersion, file.KubeAid.Release, file.KubeAid.ClusterAPI)
 	}
 
 	requested, err := version.ParseGeneric(check.K8sVersion)
