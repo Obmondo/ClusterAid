@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // k8scompat regenerates pkg/compatibility/k8s-compatibility.yaml from :
-//   - KubeAid's latest release : the Cluster API and BYOH versions its capi-cluster chart pins,
+//   - KubeAid's highest release : the Cluster API and BYOH versions its capi-cluster chart pins,
 //     and the kube-prometheus releases it vendors;
 //   - Cluster API's versions page, on main and on the pinned release's branch;
 //   - kube-prometheus's README, for the Kubernetes versions each release supports;
@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/version"
-	"sigs.k8s.io/yaml"
 
 	"github.com/Obmondo/clusteraid/pkg/compatibility"
 )
@@ -43,7 +42,7 @@ var (
 	clusterAPIVersions = "kubernetes-sigs/cluster-api/%s/docs/book/src/reference/versions.md"
 	kubePrometheusDocs = "prometheus-operator/kube-prometheus/main/README.md"
 	caphDocs           = "syself/cluster-api-provider-hetzner/main/docs/caph/01-getting-started/01-introduction.md"
-	byohAgentTagsURL   = "https://quay.io/api/v1/repository/platform9/cluster-api-provider-bringyourownhost/agent/tag/?specificTag="
+	byohAgentTagsURL   = "https://quay.io/api/v1/repository/platform9/cluster-api-provider-bringyourownhost/agent/tag/?onlyActiveTags=true&specificTag="
 )
 
 func main() {
@@ -71,6 +70,10 @@ func main() {
 	}
 
 	out := render(refreshed)
+	// clusteraid loads it at startup : a file it can't load, like a "v43.0.0" release, mustn't ship.
+	if _, err := compatibility.Parse(out); err != nil {
+		log.Fatalf("k8scompat: the refreshed file doesn't load: %v, keeping %s", err, filePath)
+	}
 	if string(out) == string(current) {
 		return
 	}
@@ -128,7 +131,9 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 	rows := rowsByLine(existing.ClusterAPI, pages...)
 
 	// CAPH limits Kubernetes below Cluster API's own ; CAPA and CAPZ support what their Cluster API
-	// does, as their READMEs say, so they get no rows.
+	// does, as their READMEs say, so they get no rows. CAPH's table has a column per release line,
+	// like v1.1.x, read from main : each row starts at the line's .0, as the table doesn't say
+	// which patch added a version.
 	caphPage, err := fetch(ctx, githubRaw+"/"+caphDocs)
 	if err != nil {
 		return compatibility.File{}, nil, err
@@ -178,28 +183,64 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 		}
 	}
 
-	return compatibility.File{
+	// A release KubeAid no longer vendors stays : clusters on an older KubeAid may pin it, and
+	// validation reads its Kubernetes versions on every command. Bootstrap checks their clone has it.
+	for release, minors := range existing.KubePrometheus {
+		if _, ok := kubePrometheus[release]; !ok {
+			kubePrometheus[release] = minors
+		}
+	}
+
+	file := compatibility.File{
 		KubeAid: compatibility.KubeAid{
 			Release: release, ClusterAPI: clusterAPI, Providers: pins.Providers, BYOH: byoh,
 		},
 		ClusterAPI:     rows,
 		KubePrometheus: kubePrometheus,
 		Providers:      providers,
-	}, notes, nil
+	}
+	// Fails the refresh, so the daily pull request doesn't ship a KubeAid whose caps would drop.
+	if err := file.CheckPins(); err != nil {
+		return compatibility.File{}, nil, err
+	}
+	return file, notes, nil
 }
 
+// latestKubeAidRelease is KubeAid's highest release. Not GitHub's "latest" : that's the one
+// published last, and a backport to an older line would move the file back.
 func latestKubeAidRelease(ctx context.Context) (string, error) {
-	body, err := fetch(ctx, fmt.Sprintf("%s/repos/%s/releases/latest", githubAPI, kubeAidRepo))
+	body, err := fetch(ctx, fmt.Sprintf("%s/repos/%s/releases?per_page=100", githubAPI, kubeAidRepo))
 	if err != nil {
 		return "", err
 	}
-	var release struct {
-		TagName string `json:"tag_name"`
+	return highestRelease(body)
+}
+
+// highestRelease is the highest release in GitHub's list of releases, body, leaving out drafts,
+// pre-releases and tags that aren't versions.
+func highestRelease(body []byte) (string, error) {
+	var releases []struct {
+		TagName    string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
 	}
-	if err := json.Unmarshal(body, &release); err != nil || release.TagName == "" {
-		return "", fmt.Errorf("reading KubeAid's latest release: %v", err)
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return "", fmt.Errorf("reading KubeAid's releases: %w", err)
 	}
-	return release.TagName, nil
+	highest, tag := (*version.Version)(nil), ""
+	for _, release := range releases {
+		parsed, err := version.ParseSemantic(release.TagName)
+		if release.Draft || release.Prerelease || err != nil || parsed.PreRelease() != "" {
+			continue
+		}
+		if highest == nil || parsed.GreaterThan(highest) {
+			highest, tag = parsed, release.TagName
+		}
+	}
+	if tag == "" {
+		return "", errors.New("KubeAid has no release")
+	}
+	return tag, nil
 }
 
 func kubeAidKubePrometheusReleases(ctx context.Context, release string) ([]string, error) {
@@ -249,49 +290,25 @@ func byohAgentDigest(ctx context.Context, tag string) (string, error) {
 	return "", fmt.Errorf("quay.io has no BYOH agent bundle %s", tag)
 }
 
-// capiClusterPins are the versions KubeAid's capi-cluster chart pins.
-type capiClusterPins struct {
-	ClusterAPI, BYOH string
-	// Providers are the infrastructure providers', keyed like compatibility.KubeAid.Providers.
-	Providers map[string]string
-}
-
-// parseCAPIClusterValues reads global.clusterAPI, global.byoh and the infrastructure providers'
-// versions from KubeAid's capi-cluster chart.
-func parseCAPIClusterValues(content []byte) (capiClusterPins, error) {
-	type pin struct {
-		Version string `json:"version"`
+// parseCAPIClusterValues reads the pins with compatibility.ParseCAPIClusterValues, and requires
+// each one : the file is built from them.
+func parseCAPIClusterValues(content []byte) (compatibility.CAPIClusterPins, error) {
+	pins, err := compatibility.ParseCAPIClusterValues(content)
+	if err != nil {
+		return compatibility.CAPIClusterPins{}, err
 	}
-	var values struct {
-		Global struct {
-			ClusterAPI pin `json:"clusterAPI"`
-			BYOH       pin `json:"byoh"`
-			CAPA       pin `json:"capa"`
-			CAPH       pin `json:"caph"`
-			CAPZ       pin `json:"capz"`
-		} `json:"global"`
+	if _, err := version.ParseSemantic(pins.ClusterAPI); err != nil {
+		return compatibility.CAPIClusterPins{}, fmt.Errorf("KubeAid's capi-cluster values: global.clusterAPI.version: %w", err)
 	}
-	if err := yaml.Unmarshal(content, &values); err != nil {
-		return capiClusterPins{}, fmt.Errorf("parsing KubeAid's capi-cluster values: %w", err)
+	if pins.BYOH == "" {
+		return compatibility.CAPIClusterPins{}, errors.New("KubeAid's capi-cluster values have no global.byoh.version")
 	}
-	if _, err := version.ParseSemantic(values.Global.ClusterAPI.Version); err != nil {
-		return capiClusterPins{}, fmt.Errorf("KubeAid's capi-cluster values: global.clusterAPI.version: %w", err)
-	}
-	if values.Global.BYOH.Version == "" {
-		return capiClusterPins{}, errors.New("KubeAid's capi-cluster values have no global.byoh.version")
-	}
-	providers := map[string]string{}
-	for name, p := range map[string]pin{
-		compatibility.ProviderCAPA: values.Global.CAPA, compatibility.ProviderCAPH: values.Global.CAPH,
-		compatibility.ProviderCAPZ: values.Global.CAPZ,
-	} {
-		if _, err := version.ParseSemantic(p.Version); err != nil {
-			return capiClusterPins{}, fmt.Errorf("KubeAid's capi-cluster values: global.%s.version: %w", name, err)
+	for _, name := range []string{compatibility.ProviderCAPA, compatibility.ProviderCAPH, compatibility.ProviderCAPZ} {
+		if _, err := version.ParseSemantic(pins.Providers[name]); err != nil {
+			return compatibility.CAPIClusterPins{}, fmt.Errorf("KubeAid's capi-cluster values: global.%s.version: %w", name, err)
 		}
-		providers[name] = p.Version
 	}
-	return capiClusterPins{ClusterAPI: values.Global.ClusterAPI.Version, BYOH: values.Global.BYOH.Version,
-		Providers: providers}, nil
+	return pins, nil
 }
 
 var (
@@ -574,7 +591,8 @@ kubePrometheus:
 		b.WriteString(`
 # The newest Kubernetes minor version each infrastructure provider release supports, when it limits
 # Kubernetes below Cluster API's own, from the provider's compatibility table (only tested ones
-# count). A provider without rows, like CAPA and CAPZ, supports whatever its Cluster API does.
+# count). Its columns are per release line, like v1.1.x, so each row starts at the line's .0. A
+# provider without rows, like CAPA and CAPZ, supports whatever its Cluster API does.
 providers:
 `)
 		for _, name := range sortedKeys(file.Providers) {
@@ -622,6 +640,11 @@ func fetch(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if strings.HasPrefix(url, githubAPI) &&
+			(response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests) {
+			return nil, fmt.Errorf("HTTP %d from %s : most likely GitHub's rate limit, set GITHUB_TOKEN, like "+
+				"GITHUB_TOKEN=$(gh auth token)", response.StatusCode, url)
+		}
 		return nil, fmt.Errorf("HTTP %d from %s", response.StatusCode, url)
 	}
 	return io.ReadAll(io.LimitReader(response.Body, 4<<20))

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -313,7 +314,11 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 
 	if cfg.AzureAKS {
 		// The version step asked the credentials, to list AKS's versions. Azure owns the control
-		// plane, and there is no storage account to derive : nothing more to collect.
+		// plane, and there is no storage account to derive : nothing more to collect. A resumed
+		// config without its secrets.yaml skipped that step : ask them now.
+		if missingAKSAccess(cfg) {
+			return promptAKSAccessUntilListed(cfg)
+		}
 		return nil
 	}
 
@@ -381,26 +386,41 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 // listAKSVersions is replaced in tests. It asks Azure once per credentials and region : the
 // credentials step checks them, and the version table then uses the same answer.
 var listAKSVersions = func(cfg *PromptedConfig) ([]string, error) {
-	key := strings.Join([]string{cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureClientSecret,
-		cfg.AzureSubscriptionID, cfg.AzureLocation}, "\x00")
+	key := aksVersionsKey(cfg)
 	if cached, ok := aksVersionsCache[key]; ok {
-		return cached, nil
+		return cached.versions, cached.err
 	}
 	credential, err := azidentity.NewClientSecretCredential(cfg.AzureTenantID, cfg.AzureClientID,
 		cfg.AzureClientSecret, nil)
 	if err != nil {
 		return nil, err
 	}
-	versions, err := azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID,
-		cfg.AzureLocation)
+	var versions []string
+	withSpinner("Listing AKS's Kubernetes versions in "+cfg.AzureLocation, func() {
+		versions, err = azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID,
+			cfg.AzureLocation)
+	})
 	if err == nil {
-		aksVersionsCache[key] = versions
+		aksVersionsCache[key] = aksListing{versions: versions}
 	}
 	return versions, err
 }
 
-// aksVersionsCache holds listAKSVersions' answers for this run.
-var aksVersionsCache = map[string][]string{}
+func aksVersionsKey(cfg *PromptedConfig) string {
+	return strings.Join([]string{
+		cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureClientSecret,
+		cfg.AzureSubscriptionID, cfg.AzureLocation,
+	}, "\x00")
+}
+
+type aksListing struct {
+	versions []string
+	err      error
+}
+
+// aksVersionsCache holds listAKSVersions' answers for this run, and the failure the operator chose
+// to carry on past : the version table doesn't ask Azure again.
+var aksVersionsCache = map[string]aksListing{}
 
 // promptAzureControlPlane asks for AKS or a self-managed control plane. It comes before the
 // version step : AKS runs its own Kubernetes versions, self-managed upstream's.
@@ -458,6 +478,12 @@ func promptAKSAccess(cfg *PromptedConfig) error {
 	).Run()
 }
 
+// missingAKSAccess reports whether AKS's credentials or region are missing.
+func missingAKSAccess(cfg *PromptedConfig) bool {
+	return cfg.AzureTenantID == "" || cfg.AzureSubscriptionID == "" || cfg.AzureClientID == "" ||
+		cfg.AzureClientSecret == "" || cfg.AzureLocation == ""
+}
+
 // promptAKSAccessUntilListed asks AKS's credentials and region until Azure lists the region's
 // versions, or the operator carries on with upstream's : a wrong secret or region would otherwise
 // only show at bootstrap.
@@ -466,6 +492,7 @@ func promptAKSAccessUntilListed(cfg *PromptedConfig) error {
 		if err := promptAKSAccess(cfg); err != nil {
 			return err
 		}
+		forgetAKSFailure(cfg)
 		_, err := listAKSVersions(cfg)
 		if err == nil {
 			return nil
@@ -484,14 +511,49 @@ func promptAKSAccessUntilListed(cfg *PromptedConfig) error {
 			return err
 		}
 		if !retry {
+			aksVersionsCache[aksVersionsKey(cfg)] = aksListing{err: err}
 			return nil
 		}
 	}
 }
 
-// shortError is an error's first line : Azure's login errors run to 20 lines of URLs and trace IDs,
-// with its AADSTS code on the first.
+// shortError is one line of an error. A failed Azure login runs to 20 lines of URLs and trace IDs,
+// and its first only says "ClientSecretCredential authentication failed." : Entra ID's
+// error_description, like "AADSTS7000215: Invalid client secret provided…", tells a wrong secret,
+// tenant or client ID apart. Other errors, like a network one, get their first line.
 func shortError(err error) string {
+	var authFailed *azidentity.AuthenticationFailedError
+	if errors.As(err, &authFailed) {
+		if description := entraErrorDescription(err.Error()); description != "" {
+			return description
+		}
+	}
 	first, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
 	return strings.TrimSpace(first)
+}
+
+// entraErrorDescriptionRegexp finds error_description in the response body a failed login's error
+// quotes.
+var entraErrorDescriptionRegexp = regexp.MustCompile(`"error_description"\s*:\s*("(?:[^"\\]|\\.)*")`)
+
+// entraErrorDescription is the first line of Entra ID's error_description, "" when there's none.
+func entraErrorDescription(message string) string {
+	match := entraErrorDescriptionRegexp.FindStringSubmatch(message)
+	if match == nil {
+		return ""
+	}
+	var description string
+	if err := json.Unmarshal([]byte(match[1]), &description); err != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(description), "\n")
+	return strings.TrimSpace(first)
+}
+
+// forgetAKSFailure drops the failure remembered after "Continue", so the access step asks again : it may
+// have been a blip, or fixed since. An answer that listed stays.
+func forgetAKSFailure(cfg *PromptedConfig) {
+	if cached, ok := aksVersionsCache[aksVersionsKey(cfg)]; ok && cached.err != nil {
+		delete(aksVersionsCache, aksVersionsKey(cfg))
+	}
 }

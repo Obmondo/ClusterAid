@@ -19,6 +19,7 @@ import (
 
 	"github.com/charmbracelet/huh"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/aws"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
@@ -480,22 +481,21 @@ func (p *awsPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCon
 		cfg.AWSNodeInstanceType = defaultAWSNodeInstanceType
 	}
 
-	// Control-plane flavour comes BEFORE credentials : the credentials are the
-	// same either way, but every question after them differs — EKS has no HA /
-	// replica choice (AWS runs the control plane multi-AZ), no AMI (CAPA
-	// resolves the EKS optimized AL2023 image itself) and no SSH key name.
-	if err := ui.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[bool]().
-				Title("Control plane:").
-				Options(
-					huh.NewOption("Self-managed (EC2, kubeadm)", false),
-					huh.NewOption("EKS (managed by AWS)", true),
-				).
-				Value(&cfg.AWSEKS),
-		).Title("AWS control plane").Description(docsLink("reference/config-reference.md#awsconfig")),
-	).Run(); err != nil {
-		return err
+	// The version step asked the control plane, and for EKS the credentials and region, to list
+	// EKS's versions. AWS owns the control plane, and CAPA resolves the worker AMIs : nothing more
+	// to collect. Self-managed has an HA / replica choice, AMIs and an SSH key name.
+	if cfg.AWSEKS {
+		// A resumed config without its secrets.yaml skipped that step : settle the profile again, as
+		// it did. ~/.aws's only profile is taken without a question ; with none, or several to pick
+		// from, the step is asked again.
+		if cfg.AWSAccessKeyID != "" || cfg.AWSProfile != "" {
+			return nil
+		}
+		if len(detectAWSProfiles()) == 1 {
+			_, err := chooseAWSProfile(cfg)
+			return err
+		}
+		return promptEKSAccessUntilListed(cfg)
 	}
 
 	// Where the credentials come from is settled before we decide whether to
@@ -532,10 +532,7 @@ func (p *awsPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCon
 			Description("An existing key pair in this region, for SSH to the nodes. clusteraid doesn't create it.").
 			Value(&cfg.AWSSSHKeyName).
 			Validate(nonEmpty),
-	).WithHideFunc(func() bool {
-		// EKS control planes are HA by design — nothing to ask.
-		return cfg.AWSEKS
-	})
+	)
 
 	err = ui.NewForm(
 		credGroup,
@@ -543,12 +540,6 @@ func (p *awsPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCon
 	).Run()
 	if err != nil {
 		return err
-	}
-
-	if cfg.AWSEKS {
-		// AWS owns the control plane and CAPA resolves worker AMIs — nothing
-		// more to collect.
-		return nil
 	}
 
 	cfg.AWSCPReplicas = "1"
@@ -608,4 +599,139 @@ func (p *awsPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCon
 	}
 
 	return nil
+}
+
+// promptAWSControlPlane asks for EKS or a self-managed control plane. It comes before the version
+// step : EKS runs its own Kubernetes versions, self-managed whatever the AMI carries.
+func promptAWSControlPlane(cfg *PromptedConfig) error {
+	return ui.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[bool]().
+				Title("Control plane:").
+				Description("EKS runs its own Kubernetes versions, so this decides the versions offered next.").
+				Options(
+					huh.NewOption("Self-managed (EC2, kubeadm)", false),
+					huh.NewOption("EKS (managed by AWS)", true),
+				).
+				Value(&cfg.AWSEKS),
+		).Title("AWS control plane").Description(docsLink("reference/config-reference.md#awsconfig")),
+	).Run()
+}
+
+// promptEKSAccess asks the AWS credentials and region before the version step, for EKS : EKS's
+// versions differ per region, and only AWS's API lists them.
+func promptEKSAccess(cfg *PromptedConfig) error {
+	if cfg.AWSRegion == "" {
+		cfg.AWSRegion = "eu-west-1"
+	}
+	promptForKeys, err := chooseAWSProfile(cfg)
+	if err != nil {
+		return err
+	}
+	return ui.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Access Key ID:").
+				Value(&cfg.AWSAccessKeyID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Secret Access Key:").
+				EchoMode(huh.EchoModePassword).
+				Value(&cfg.AWSSecretAccessKey).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Session Token (leave empty if not needed):").
+				Value(&cfg.AWSSessionToken),
+		).WithHide(!promptForKeys),
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Region:").
+				Description("aws ec2 describe-regions --query 'Regions[].RegionName' --output text").
+				Value(&cfg.AWSRegion).
+				Validate(nonEmpty),
+		).Title("EKS — credentials and region").
+			Description("Asked now, to list the Kubernetes versions EKS has in your region."),
+	).Run()
+}
+
+// promptEKSAccessUntilListed asks EKS's credentials and region until AWS lists the region's
+// versions, or the operator carries on with upstream's : a wrong key or region would otherwise only
+// show at bootstrap.
+func promptEKSAccessUntilListed(cfg *PromptedConfig) error {
+	for {
+		if err := promptEKSAccess(cfg); err != nil {
+			return err
+		}
+		forgetEKSFailure(cfg)
+		_, err := listEKSVersions(cfg)
+		if err == nil {
+			return nil
+		}
+		retry := true
+		if err := ui.NewForm(huh.NewGroup(
+			huh.NewSelect[bool]().
+				Title("Couldn't list EKS's versions in "+cfg.AWSRegion+":").
+				Description(shortError(err)).
+				Options(
+					huh.NewOption("Re-enter the credentials and region", true),
+					huh.NewOption("Continue with upstream's versions (bootstrap checks the one picked)", false),
+				).
+				Value(&retry),
+		)).Run(); err != nil {
+			return err
+		}
+		if !retry {
+			eksVersionsCache[eksVersionsKey(cfg)] = eksListing{err: err}
+			return nil
+		}
+	}
+}
+
+// listEKSVersions is replaced in tests. It asks AWS once per credentials and region : the
+// credentials step checks them, and the version table then uses the same answer.
+var listEKSVersions = func(cfg *PromptedConfig) ([]aws.EKSVersion, error) {
+	creds := aws.Credentials{
+		Profile: cfg.AWSProfile, AccessKeyID: cfg.AWSAccessKeyID,
+		SecretAccessKey: cfg.AWSSecretAccessKey, SessionToken: cfg.AWSSessionToken,
+	}
+	key := eksVersionsKey(cfg)
+	if cached, ok := eksVersionsCache[key]; ok {
+		return cached.versions, cached.err
+	}
+	ctx := context.Background()
+	sdkConfig, err := aws.SDKConfigFor(ctx, creds, cfg.AWSRegion)
+	if err != nil {
+		return nil, err
+	}
+	var versions []aws.EKSVersion
+	withSpinner("Listing EKS's Kubernetes versions in "+cfg.AWSRegion, func() {
+		versions, err = aws.EKSKubernetesVersions(ctx, sdkConfig)
+	})
+	if err == nil {
+		eksVersionsCache[key] = eksListing{versions: versions}
+	}
+	return versions, err
+}
+
+func eksVersionsKey(cfg *PromptedConfig) string {
+	return strings.Join([]string{
+		cfg.AWSProfile, cfg.AWSAccessKeyID, cfg.AWSSecretAccessKey, cfg.AWSSessionToken, cfg.AWSRegion,
+	}, "\x00")
+}
+
+type eksListing struct {
+	versions []aws.EKSVersion
+	err      error
+}
+
+// eksVersionsCache holds listEKSVersions' answers for this run, and the failure the operator chose
+// to carry on past : the version table doesn't ask AWS again.
+var eksVersionsCache = map[string]eksListing{}
+
+// forgetEKSFailure drops the failure remembered after "Continue", so the access step asks again : it may
+// have been a blip, or fixed since. An answer that listed stays.
+func forgetEKSFailure(cfg *PromptedConfig) {
+	if cached, ok := eksVersionsCache[eksVersionsKey(cfg)]; ok && cached.err != nil {
+		delete(eksVersionsCache, eksVersionsKey(cfg))
+	}
 }

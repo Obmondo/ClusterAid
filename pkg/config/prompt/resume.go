@@ -10,13 +10,16 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 
+	releaseversion "github.com/Masterminds/semver/v3"
 	"github.com/charmbracelet/huh"
 	"gopkg.in/yaml.v3"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/render"
+	repourl "github.com/Obmondo/clusteraid/pkg/repository/url"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -445,19 +448,39 @@ func applySecretsConfigToPromptedConfig(secrets *config.SecretsConfig, cfg *Prom
 
 func completedPromptStateFromValues(cfg *PromptedConfig) promptState {
 	return promptState{
-		K8sProfile:          cfg.K8sVersion != "",
-		Basics:              !missingBasics(cfg),
-		VPNKeycloak:         cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNKeycloak(cfg),
-		VPNEndpoints:        cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNEndpoints(cfg),
-		WorkloadLockdown:    cfg.ClusterType == constants.ClusterTypeVPN || cfg.Lockdown != nil,
-		Security:            cfg.VulnerabilityScanning != nil || cfg.RuntimeDetection != nil,
-		Backups:             !backupsAsked(cfg) || cfg.DisasterRecovery != nil,
-		ProviderCredentials: !missingProviderPromptConfig(cfg),
-		GitSSH:              !missingGitSSH(cfg),
-		KeysByHand:          cfg.KeysByHand,
-		ObmondoSupport:      !missingObmondoSupportConfig(cfg),
-		NetBirdDNSZone:      netBirdStepDone(cfg),
+		K8sProfile:               cfg.K8sVersion != "",
+		Basics:                   !missingBasics(cfg),
+		VPNKeycloak:              cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNKeycloak(cfg),
+		VPNEndpoints:             cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNEndpoints(cfg),
+		WorkloadLockdown:         cfg.ClusterType == constants.ClusterTypeVPN || cfg.Lockdown != nil,
+		Security:                 cfg.VulnerabilityScanning != nil || cfg.RuntimeDetection != nil,
+		Backups:                  !backupsAsked(cfg) || cfg.DisasterRecovery != nil,
+		ProviderCredentials:      !missingProviderPromptConfig(cfg),
+		GitSSH:                   !missingGitSSH(cfg),
+		KeysByHand:               cfg.KeysByHand,
+		ObmondoSupport:           !missingObmondoSupportConfig(cfg),
+		NetBirdDNSZone:           netBirdStepDone(cfg),
+		ProviderVersionQuestions: providerVersionQuestionsAnswered(cfg),
 	}
+}
+
+// moveToBuiltInKubeAid moves a loaded forks.kubeaid.version that's an older KubeAid release to
+// builtIn, the release clusteraid is built against : the versions config generate offers are that
+// release's. Only forward : a newer release would roll every ArgoCD app back (bootstrap refuses it,
+// and says to update clusteraid), and a branch, a tag that isn't a release, or a fork's version is
+// the operator's choice. It returns the version it replaced.
+func moveToBuiltInKubeAid(cfg *PromptedConfig, builtIn string) (string, bool) {
+	from := cfg.KubeaidVersion
+	if !repourl.IsObmondoKubeAid(cfg.KubeaidForkURL) {
+		return "", false
+	}
+	loaded, errLoaded := releaseversion.StrictNewVersion(strings.TrimPrefix(from, "v"))
+	target, errTarget := releaseversion.StrictNewVersion(strings.TrimPrefix(builtIn, "v"))
+	if errLoaded != nil || errTarget != nil || loaded.Prerelease() != "" || !loaded.LessThan(target) {
+		return "", false
+	}
+	cfg.KubeaidVersion = builtIn
+	return from, true
 }
 
 func firstNonEmpty(candidate string, fallback string) string {

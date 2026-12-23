@@ -51,8 +51,8 @@ except for these:
 
 | Question | Answer |
 |---|---|
-| K8s version profile | Keep the default. See [Kubernetes versions](#kubernetes-versions) |
 | Cloud provider | `local-k0s (k0s on this Linux machine)` |
+| K8s version profile | Keep the default. It comes after the provider, and offers only what k0s has released. See [Kubernetes versions](#kubernetes-versions) |
 | Who should reach the cluster's API? | See [Reach the cluster from your LAN](#reach-the-cluster-from-your-lan). k0s listens on every interface, so this picks who gets a kubeconfig |
 
 Unlike K3D, which is for throwaway clusters, k0s is also asked what the cloud
@@ -71,21 +71,24 @@ cloud:
 
 ### Kubernetes versions
 
-k0s picks its Kubernetes version the way the cloud providers do: from the same
-version profiles, into `cluster.k8sVersion`. k0s releases every Kubernetes
-patch as `<version>+k0s.0`, and sometimes rebuilds it as `+k0s.1` for a fix of
-its own: bootstrap installs the newest build of that version.
+k0s picks its Kubernetes version the way the cloud providers do: from the
+version profiles, into `cluster.k8sVersion`. The rows are what k0s has
+released, checked against k0s's GitHub releases when you run `config generate`.
+k0s releases every Kubernetes patch as `<version>+k0s.0`, and sometimes
+rebuilds it as `+k0s.1` for a fix of its own: bootstrap installs the newest
+build of that version.
 
-k0s releases each minor version from `.1`. If you pick Bleeding Edge, the
-newest minor's `.0`, clusteraid moves it to the `.1` after you pick
-`local-k0s`, and says so:
+k0s releases a patch a few days after upstream, and since 1.31 each minor
+version from `.1`. So a row can be a patch behind upstream's newest, and a new
+minor version k0s hasn't released yet is listed under the table as not
+offered:
 
 ```text
-  local-k0s runs Kubernetes v1.37.1: k0s releases each Kubernetes version from .1, not v1.37.0.
+  1.38 isn't offered : k0s hasn't released 1.38 yet.
 ```
 
-k0s releases a patch a few days after upstream. `config generate` picks the
-newest patch k0s has released. If you set a newer one in `cluster.k8sVersion`
+When GitHub can't be reached, the rows are upstream's, without a `.0`, and
+bootstrap checks k0s has the version. If you set a newer one in `cluster.k8sVersion`
 by hand, bootstrap stops before it installs anything:
 
 ```text

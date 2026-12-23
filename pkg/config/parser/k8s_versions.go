@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -16,12 +17,14 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/version"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/aws"
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
 	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
+	repourl "github.com/Obmondo/clusteraid/pkg/repository/url"
 	"github.com/Obmondo/clusteraid/pkg/utils"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k0s"
 )
@@ -103,11 +106,12 @@ func ProviderLabel(provider, localDistribution string) string {
 // patches come from dl.k8s.io, falling back to the end-of-life data. Then each provider keeps
 // what it can run :
 //   - AWS, Azure, Hetzner and BYOH run Cluster API, up to the newest minor version the Cluster API
-//     of the KubeAid release clusteraid is built against supports (pkg/compatibility). On Hetzner
-//     and self-managed Azure, KubeAid installs upstream's packages, out the same day. On AWS
-//     self-managed it installs none : the AMI must have the version. AKS and EKS run their own
-//     patches. BYOH installs Platform9's bundles, so it keeps the patches with a bundle for the
-//     hosts' Ubuntu release.
+//     of the KubeAid release clusteraid is built against supports (pkg/compatibility), and on
+//     Hetzner its CAPH. On Hetzner and self-managed Azure, KubeAid installs upstream's packages, out
+//     the same day. On AWS self-managed it installs none : the AMI must have the version. AKS and
+//     EKS run their own versions : the prompt narrows the rows with AKSK8sVersions and
+//     EKSK8sVersions. BYOH installs Platform9's bundles, so it keeps the patches with a bundle for
+//     the hosts' Ubuntu release.
 //   - Bare Metal runs KubeOne, up to MaxKubeOneSupportedK8sVersion.
 //   - Local K3D runs the K3s images built into clusteraid.
 //   - Local k0s runs what k0s has released, a few days to weeks after upstream. Since 1.31 it
@@ -452,9 +456,14 @@ func sortMinorsNewestFirst(minors []string) {
 }
 
 // CheckProviderK8sVersion makes validation check that the provider can install the K8s version.
-// Only `cluster bootstrap` and `config check` set it : the other commands run on a cluster that
-// already exists, which a newer release elsewhere mustn't lock out, and skip the network calls.
+// Only `cluster bootstrap`, `cluster upgrade` and `config check` set it : the other commands run on
+// a cluster that already exists, which a newer release elsewhere mustn't lock out, and skip the
+// network calls.
 var CheckProviderK8sVersion bool
+
+// WarnUncheckedKubeAid makes the provider check say when it couldn't check another KubeAid's Cluster
+// API and CAPH : only config check sets it. Bootstrap and upgrade check them against the clone.
+var WarnUncheckedKubeAid bool
 
 // providerK8sVersionCheck runs checkProviderK8sVersion for the config being validated, when
 // CheckProviderK8sVersion is set.
@@ -469,10 +478,91 @@ func providerK8sVersionCheck(ctx context.Context, k8sVersion string) error {
 	if err := checkProviderK8sVersion(ctx, globals.CloudProviderName, distribution, k8sVersion); err != nil {
 		return err
 	}
-	if globals.CloudProviderName == constants.CloudProviderAzure && config.AKSEnabled() {
+	if WarnUncheckedKubeAid {
+		warnUncheckedKubeAid(ctx, globals.CloudProviderName)
+	}
+	switch {
+	case globals.CloudProviderName == constants.CloudProviderAzure && config.AKSEnabled():
 		return checkAKSK8sVersion(ctx, k8sVersion)
+	case globals.CloudProviderName == constants.CloudProviderAWS && config.EKSEnabled():
+		return checkEKSK8sVersion(ctx, k8sVersion)
 	}
 	return nil
+}
+
+// listEKSVersionsFn is replaced in tests.
+var listEKSVersionsFn = func(ctx context.Context) ([]aws.EKSVersion, error) {
+	var creds aws.Credentials
+	if secrets := config.ParsedSecretsConfig; secrets != nil && secrets.AWS != nil {
+		creds = aws.Credentials{
+			Profile: secrets.AWS.Profile, AccessKeyID: secrets.AWS.AWSAccessKeyID,
+			SecretAccessKey: secrets.AWS.AWSSecretAccessKey, SessionToken: secrets.AWS.AWSSessionToken,
+		}
+	}
+	cfg, err := aws.SDKConfigFor(ctx, creds, config.ParsedGeneralConfig.Cloud.AWS.Region)
+	if err != nil {
+		return nil, err
+	}
+	return aws.EKSKubernetesVersions(ctx, cfg)
+}
+
+// checkEKSK8sVersion fails when EKS doesn't offer k8sVersion's minor version in the cluster's region
+// on standard support : EKS adds a minor version weeks after upstream, and runs its own patch. When
+// AWS can't be asked, it warns.
+func checkEKSK8sVersion(ctx context.Context, k8sVersion string) error {
+	region := config.ParsedGeneralConfig.Cloud.AWS.Region
+	versions, err := listEKSVersionsFn(ctx)
+	if err != nil {
+		warnOperator(ctx, fmt.Sprintf("Couldn't check that EKS has Kubernetes %s in %s : %v", k8sVersion, region, err))
+		return nil
+	}
+	parsed, err := version.ParseGeneric(k8sVersion)
+	if err != nil {
+		return err
+	}
+	minor := fmt.Sprintf("%d.%d", parsed.Major(), parsed.Minor())
+	offered := make([]string, 0, len(versions))
+	for _, v := range versions {
+		if v.Minor == minor {
+			return nil
+		}
+		offered = append(offered, v.Minor)
+	}
+	return fmt.Errorf("EKS has no Kubernetes %s in %s on standard support. It has %s", minor, region,
+		strings.Join(offered, ", "))
+}
+
+// EKSK8sVersions narrows versions to the minor versions EKS offers, eksVersions from AWS's API : EKS
+// adds each minor version weeks after upstream. Each keeps upstream's end of life, or EKS's end of
+// standard support when that's earlier. EKS picks the patch itself.
+func EKSK8sVersions(versions K8sVersions, eksVersions []aws.EKSVersion, region string) K8sVersions {
+	offered := map[string]aws.EKSVersion{}
+	eksMinors := make([]string, 0, len(eksVersions))
+	for _, v := range eksVersions {
+		offered[v.Minor] = v
+		eksMinors = append(eksMinors, v.Minor)
+	}
+	for cycle := range versions.Newest {
+		eksVersion, ok := offered[cycle]
+		if !ok {
+			delete(versions.Newest, cycle)
+			if !versions.PastEOL(cycle) {
+				versions.Unavailable[cycle] = "EKS has no " + cycle + " in " + region + " " + yetOrAnyMore(cycle, eksMinors)
+			}
+			continue
+		}
+		// The earlier date : bootstrap refuses a version past upstream's end of life, which is
+		// usually a month or two before EKS's end of standard support.
+		if eks := eksVersion.EndOfStandardSupport; eks != "" && (versions.EOL[cycle] == "" || eks < versions.EOL[cycle]) {
+			versions.EOL[cycle] = eks
+		}
+		// The patch shown stays upstream's, so a stale one stays marked.
+	}
+	addReason(versions, func(cycle string) bool { _, ok := offered[cycle]; return ok },
+		func(cycle string) string {
+			return "EKS has no " + cycle + " in " + region + " " + yetOrAnyMore(cycle, eksMinors)
+		})
+	return versions
 }
 
 // listAKSVersionsFn is replaced in tests.
@@ -555,13 +645,19 @@ func byohK8sVersions(ctx context.Context, versions *K8sVersions, osVersion strin
 		if !ok {
 			delete(versions.Newest, cycle)
 			if !versions.PastEOL(cycle) {
-				versions.Unavailable[cycle] = "Platform9 has no BYOH bundle for " + cycle + byohOn(osVersion) + " yet"
+				versions.Unavailable[cycle] = "Platform9 has no BYOH bundle for " + cycle + byohOn(osVersion) + " " +
+					yetOrAnyMore(cycle, slices.Collect(maps.Keys(newest)))
 			}
 			continue
 		}
 		versions.Newest[cycle] = "v" + bundle.String()
 		delete(versions.Stale, cycle)
 	}
+	addReason(*versions, func(cycle string) bool { _, ok := newest[cycle]; return ok },
+		func(cycle string) string {
+			return "Platform9 has no BYOH bundle for " + cycle + byohOn(osVersion) + " " +
+				yetOrAnyMore(cycle, slices.Collect(maps.Keys(newest)))
+		})
 }
 
 // byohOn names the Ubuntu release in a reason, like " on Ubuntu 22.04".
@@ -592,14 +688,44 @@ func AKSK8sVersions(versions K8sVersions, aksVersions []string, location string)
 		if !ok {
 			delete(versions.Newest, cycle)
 			if !versions.PastEOL(cycle) {
-				versions.Unavailable[cycle] = "AKS has no " + cycle + " in " + location + " yet"
+				versions.Unavailable[cycle] = "AKS has no " + cycle + " in " + location + " " +
+					yetOrAnyMore(cycle, slices.Collect(maps.Keys(newest)))
 			}
 			continue
 		}
 		versions.Newest[cycle] = "v" + patch.String()
 		delete(versions.Stale, cycle)
 	}
+	addReason(versions, func(cycle string) bool { _, ok := newest[cycle]; return ok },
+		func(cycle string) string {
+			return "AKS has no " + cycle + " in " + location + " " + yetOrAnyMore(cycle, slices.Collect(maps.Keys(newest)))
+		})
 	return versions
+}
+
+// yetOrAnyMore says whether a minor version the provider doesn't have is still to come ("yet") or
+// one it has dropped ("any more") : newer than every minor version it offers, or not.
+func yetOrAnyMore(cycle string, offered []string) string {
+	n, ok := minorOf(cycle)
+	if !ok {
+		return "yet"
+	}
+	for _, minor := range offered {
+		if m, ok := minorOf(minor); ok && m > n {
+			return "any more"
+		}
+	}
+	return "yet"
+}
+
+// addReason adds the provider's own reason to the minor versions already not offered for another,
+// when the provider doesn't have them either : every reason that keeps one out is listed.
+func addReason(versions K8sVersions, has func(cycle string) bool, why func(cycle string) string) {
+	for cycle, other := range versions.Unavailable {
+		if reason := why(cycle); !has(cycle) && !strings.Contains(other, reason) {
+			versions.Unavailable[cycle] = other + ", and " + reason
+		}
+	}
 }
 
 // patchAhead is k8sVersion n patches later : v1.37.0, 20 is v1.37.20.
@@ -632,13 +758,39 @@ func (v K8sVersions) NearEOL(minor string) bool {
 	return now.Before(eol) && eol.Sub(now) <= nearEOLWindow
 }
 
+// warnUncheckedKubeAid says when the Cluster API and CAPH caps weren't checked, as
+// forks.kubeaid.version isn't the KubeAid release clusteraid is built against : config check
+// doesn't clone it, so it mustn't read like a pass. Bootstrap and upgrade check its clone.
+func warnUncheckedKubeAid(ctx context.Context, provider string) {
+	if !slices.Contains([]string{
+		constants.CloudProviderAWS, constants.CloudProviderAzure,
+		constants.CloudProviderHetzner, constants.CloudProviderBYOH,
+	}, provider) {
+		return
+	}
+	file, err := compatibilityFn()
+	if err != nil || !otherKubeAid(file) {
+		return
+	}
+	fork := config.ParsedGeneralConfig.Forks.KubeaidFork
+	which := fmt.Sprintf("forks.kubeaid.version is KubeAid %s, not %s, which this clusteraid is built against",
+		fork.Version, file.KubeAid.Release)
+	if !repourl.IsObmondoKubeAid(fork.URL) {
+		which = fmt.Sprintf("forks.kubeaid.url is a fork, %s, at %s", fork.URL, fork.Version)
+	}
+	warnOperator(ctx, which+" : the Kubernetes version wasn't checked against its Cluster API or infrastructure "+
+		"provider here. cluster bootstrap and cluster upgrade check them against its clone.")
+}
+
 // otherKubeAid reports whether the parsed config uses another KubeAid than the release clusteraid
-// is built against, like an older or newer release, or a fork's branch. config generate has no
-// parsed config, and uses that release.
+// is built against, like an older or newer release, a branch, or a fork, even one with the same
+// tag, as it may pin other versions. config generate has no parsed config : it moves a loaded
+// config on an older release to that release.
 func otherKubeAid(file compatibility.File) bool {
 	general := config.ParsedGeneralConfig
 	if general == nil || general.Forks.KubeaidFork.Version == "" {
 		return false
 	}
-	return strings.TrimPrefix(general.Forks.KubeaidFork.Version, "v") != file.KubeAid.Release
+	return !repourl.IsObmondoKubeAid(general.Forks.KubeaidFork.URL) ||
+		strings.TrimPrefix(general.Forks.KubeaidFork.Version, "v") != file.KubeAid.Release
 }

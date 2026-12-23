@@ -21,16 +21,19 @@ install:
 |---|---|
 | **Latest** | the newest minor the provider has, at its newest patch. Its next upgrade is a new minor version. |
 | **Balanced** ★ | the minor before it, preselected. Fixes only, until its end-of-life date. |
-| **Proven** | the minor before that, marked when its end of life is under 90 days away. |
+| **Proven** | the minor before that. |
+
+Any row is marked when its end of life is under 90 days away. When that's Balanced's, Latest is preselected
+instead.
 
 Where each provider's versions come from:
 
 | Provider | Versions |
 |---|---|
-| Hetzner, Azure self-managed | upstream's `stable-1.N.txt`, out the same day (KubeAid installs it from pkgs.k8s.io), up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports |
+| Hetzner, Azure self-managed | upstream's `stable-1.N.txt`, out the same day (KubeAid installs it from pkgs.k8s.io), up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports. On Hetzner, also up to what that KubeAid's CAPH supports |
 | AWS self-managed | the same rows, but KubeAid installs no Kubernetes on the nodes: the AMI must have the version |
-| AKS | the patches AKS has in your region, from Azure's API: the control plane, credentials and region are asked just before the versions |
-| EKS | the same rows as AWS; EKS runs its own patch of the minor version |
+| AKS | the patches AKS has in your region, from Azure's API: the control plane, credentials and region are asked just before the versions. If Azure can't be asked, you can re-enter them, or carry on with upstream's rows, and bootstrap checks the one picked. |
+| EKS | the minor versions AWS's `DescribeClusterVersions` lists on standard support, asked in your region, with upstream's end-of-life dates (or EKS's end of standard support, when it's earlier): the control plane, AWS profile or keys, and region are asked just before the versions. Each row shows upstream's newest patch, which goes into `cluster.k8sVersion`, but EKS uses only the minor version and picks the patch itself. If AWS can't be asked, or lists nothing, the same choice as AKS |
 | BYOH | the same, at the newest patch Platform9 has a bundle for on your hosts' Ubuntu release, asked just before the versions |
 | Bare metal | upstream's, up to what KubeOne v1.14 supports |
 | `local-k3d` | the K3s images built into clusteraid (`make fetch-k8s-eol` refreshes them) |
@@ -39,13 +42,29 @@ Where each provider's versions come from:
 Every provider also stops at the newest minor a kube-prometheus release KubeAid vendors supports, as every
 cluster runs it.
 
-Both limits come from `pkg/compatibility/k8s-compatibility.yaml`, built into the binary: the KubeAid release
-clusteraid is built against, the Cluster API, BYOH and kube-prometheus versions it pins, and the Kubernetes
-versions Cluster API and kube-prometheus support. Support for a new Kubernetes minor comes with a clusteraid
-release. `config generate` sets `forks.kubeaid.version` to that KubeAid release, and `cluster bootstrap`, `cluster upgrade`
-and `config check` refuse a newer KubeAid release, which needs a newer clusteraid. `cluster bootstrap` also checks the KubeAid it clones (`forks.kubeaid.version`, or your fork): it
-refuses a Kubernetes version newer than its Cluster API supports, or a kube-prometheus version it doesn't
-vendor.
+These limits come from `pkg/compatibility/k8s-compatibility.yaml`, built into the binary: the KubeAid release
+clusteraid is built against, the Cluster API, infrastructure provider (CAPA, CAPH, CAPZ), BYOH and
+kube-prometheus versions it pins, and the Kubernetes versions Cluster API, CAPH and kube-prometheus support,
+per release line. CAPA and CAPZ support whatever their Cluster API does, so they have no rows of their own.
+CAPH's come from the ✅ cells of its
+[support table](https://github.com/syself/cluster-api-provider-hetzner/blob/main/docs/caph/01-getting-started/01-introduction.md)
+on main, one column per release line, so each row starts at the line's `.0`. Cluster API's rows are read from
+main and the pinned release's branch. Rows that drop off a table are kept.
+
+Support for a new Kubernetes minor comes with a clusteraid release: the daily refresh opens a pull request for
+each new KubeAid release, and a clusteraid release ships it. `config generate` sets `forks.kubeaid.version` to
+the KubeAid release clusteraid is built against. A loaded config on an older release moves to it too, and says
+so, as the versions it offers are that release's. A newer release, a branch or a fork's version stays. `cluster bootstrap`, `cluster upgrade` and `config check`
+refuse a newer KubeAid release, and say to update clusteraid. A fork's versions aren't compared.
+
+`cluster bootstrap` and `cluster upgrade` also check the KubeAid they clone (`forks.kubeaid.version`, or your
+fork), against the versions its own `argocd-helm-charts/capi-cluster/values.yaml` pins, before they create or
+change anything. They refuse a Kubernetes version newer than its Cluster API or CAPH supports, and bootstrap a
+kube-prometheus version it doesn't vendor (unless `--skip-monitoring-setup`). A Cluster API or CAPH release line this clusteraid doesn't know is
+refused too, with what to do: use a newer clusteraid, or a KubeAid release it knows. `config check` doesn't
+clone it : for a KubeAid other than the one clusteraid is built against, it warns that those weren't checked.
+`cluster recover` and `devenv create` only check that the KubeAid has the BYOH and kube-prometheus versions
+the cluster needs, so a Cluster API line this clusteraid doesn't know can't lock out a running cluster.
 
 A newer minor upstream has released but the provider can't install yet is listed under the table with the
 reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38
@@ -64,7 +83,8 @@ out a cluster that already runs.
 one minor at a time. Before `v0.34.0`, every command refused an end-of-life version.
 
 - **Cluster API clouds** — the Cluster API version your KubeAid release pins must support the Kubernetes
-  version too. Use KubeAid `39.0.1` or newer: it pins Cluster API `v1.13.8`, which covers `v1.35` – `v1.37`.
+  version too, and on Hetzner its CAPH: CAPH `v1.1.x` covers `v1.32` – `v1.37`, `v1.0.x` stops at `v1.34`.
+  Use KubeAid `39.0.1` or newer: it pins Cluster API `v1.13.8`, which covers `v1.35` – `v1.37`.
   KubeAid `39.0.0` pins Cluster API `v1.11`, which stops at `v1.34`: `cluster bootstrap` refuses `v1.35` or
   newer on it.
 - **Bare metal** — deprecated. Frozen at `v1.35` – `v1.36`: **KubeOne v1.14**, which won't be upgraded,

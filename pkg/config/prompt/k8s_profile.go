@@ -5,6 +5,7 @@ package prompt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -43,6 +44,9 @@ const k8sProfileDefaultName = "balanced"
 // k8sProfileRows is how many minor versions are offered : the newest and the two before it.
 const k8sProfileRows = 3
 
+// errNoK8sVersions is pickK8sProfile's error when the provider can install no supported version.
+var errNoK8sVersions = errors.New("can't install any Kubernetes version that's still supported")
+
 // availableK8sVersionsFn is parser.AvailableK8sVersions. Tests replace it.
 var availableK8sVersionsFn = parser.AvailableK8sVersions
 
@@ -55,15 +59,21 @@ var availableK8sVersionsFn = parser.AvailableK8sVersions
 // current is the version already in the config. Its row starts selected, so going round again
 // after "Looks good? No" doesn't quietly reset the pick.
 //
-// aks is the config when the cluster is on AKS, nil otherwise : the rows are then AKS's versions in
-// its region, from Azure's API.
+// managed is the config when the cluster is on AKS or EKS, nil otherwise : the rows are then the
+// cloud's versions in its region, from its API.
 func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fallback string,
-	aks *PromptedConfig,
+	managed *PromptedConfig,
 ) (string, error) {
-	versions, err := availableK8sVersionsFn(context.Background(), provider, localDistribution, byohOS)
-	aksNote := ""
-	if err == nil && aks != nil {
-		versions, aksNote = aksK8sVersions(versions, aks)
+	var (
+		versions parser.K8sVersions
+		err      error
+	)
+	withSpinner("Looking up the Kubernetes versions", func() {
+		versions, err = availableK8sVersionsFn(context.Background(), provider, localDistribution, byohOS)
+	})
+	managedNote := ""
+	if err == nil && managed != nil {
+		versions, managedNote = managedK8sVersions(versions, managed)
 	}
 	if err != nil {
 		slog.Warn("Couldn't look up the K8s versions; skipping the version picker", slog.Any("error", err))
@@ -77,8 +87,7 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 		if notOffered := renderUnavailableK8sMinors(versions); notOffered != "" {
 			fmt.Println(notOffered)
 		}
-		return "", fmt.Errorf("%s can't install any Kubernetes version that's still supported",
-			parser.ProviderLabel(provider, localDistribution))
+		return "", fmt.Errorf("%s %w", parser.ProviderLabel(provider, localDistribution), errNoK8sVersions)
 	}
 
 	// The docs link sits under the step header, as on every other step.
@@ -91,9 +100,9 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 	if notOffered := renderUnavailableK8sMinors(versions); notOffered != "" {
 		fmt.Println(notOffered)
 	}
-	if note := providerK8sVersionNote(provider); aksNote != "" || note != "" {
-		if aksNote != "" {
-			note = aksNote
+	if note := providerK8sVersionNote(provider); managedNote != "" || note != "" {
+		if managedNote != "" {
+			note = managedNote
 		}
 		fmt.Println(lipgloss.NewStyle().Faint(true).Render("  " + note))
 	}
@@ -132,9 +141,7 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 		}
 		// The config's own patch stays when its row is kept : a self-managed AWS AMI, say, carries
 		// that exact patch. Unless the provider has nothing that new, and knows it.
-		// Only where any upstream patch installs : BYOH and AKS have only some, on one Ubuntu release
-		// or in one region.
-		if p.Name == currentRow && current != p.Version && provider != constants.CloudProviderBYOH && aks == nil &&
+		if p.Name == currentRow && current != p.Version && installsAnyUpstreamPatch(provider, managed != nil) &&
 			keepCurrentPatch(versions, current, p.Version) {
 			fmt.Printf("  Picked: %s — Kubernetes %s, from the config (the newest patch is %s)\n",
 				p.Label, current, p.Version)
@@ -299,14 +306,34 @@ func pickK8sProfileTitle(kubeAidTag string) string {
 }
 
 // providerK8sVersionNote says where a provider's Kubernetes comes from, when it isn't upstream's
-// packages : on AKS and EKS the cloud runs its own versions, and on AWS the AMIs carry them.
+// packages : on self-managed AWS the AMIs carry it. AKS's and EKS's notes come with their versions.
 func providerK8sVersionNote(provider string) string {
 	switch provider {
 	case constants.CloudProviderAWS:
-		return "On EKS, AWS picks the patch and the end-of-life date, not the ones above : only the minor version " +
-			"counts. Self-managed, KubeAid installs no Kubernetes on the nodes : the AMI must have this version."
+		return "KubeAid installs no Kubernetes on the nodes : the AMI must have this version."
 	}
 	return ""
+}
+
+// managedK8sVersions narrows versions to the managed control plane's, AKS's or EKS's.
+func managedK8sVersions(versions parser.K8sVersions, cfg *PromptedConfig) (parser.K8sVersions, string) {
+	if cfg.CloudProvider == constants.CloudProviderAWS {
+		return eksK8sVersions(versions, cfg)
+	}
+	return aksK8sVersions(versions, cfg)
+}
+
+// eksK8sVersions narrows versions to EKS's in the cluster's region, and says where they come from.
+// When EKS can't be asked, they stay upstream's, and say so : bootstrap checks the version.
+func eksK8sVersions(versions parser.K8sVersions, cfg *PromptedConfig) (parser.K8sVersions, string) {
+	listed, err := listEKSVersions(cfg)
+	if err != nil {
+		return versions, fmt.Sprintf("Couldn't list EKS's versions in %s (%s) : these are upstream's, which EKS "+
+			"may not have, and bootstrap checks the one picked.", cfg.AWSRegion, shortError(err))
+	}
+	return parser.EKSK8sVersions(versions, listed, cfg.AWSRegion),
+		"These are the versions EKS has in " + cfg.AWSRegion + ", with upstream's end of life, or EKS's end of " +
+			"standard support when it's earlier. EKS picks the patch : only the minor version counts."
 }
 
 // aksK8sVersions narrows versions to AKS's in the cluster's region, and says where they come from.
@@ -331,6 +358,22 @@ func profileMinors(profiles []K8sProfile) []string {
 		}
 	}
 	return minors
+}
+
+// installsAnyUpstreamPatch reports whether provider installs any of upstream's patches, so the
+// config's own can stay : Hetzner, self-managed Azure and AWS, and bare metal. BYOH, AKS and EKS
+// have only some, on one Ubuntu release or in one region, and local-k3d and local-k0s their own
+// builds : k0s has no .0, which a K3s config may carry.
+func installsAnyUpstreamPatch(provider string, managed bool) bool {
+	if managed {
+		return false
+	}
+	switch provider {
+	case constants.CloudProviderHetzner, constants.CloudProviderAzure, constants.CloudProviderAWS,
+		constants.CloudProviderBareMetal:
+		return true
+	}
+	return false
 }
 
 // keepCurrentPatch reports whether current, a patch of newest's minor version, can stay : it's

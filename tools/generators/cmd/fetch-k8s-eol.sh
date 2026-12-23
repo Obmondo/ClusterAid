@@ -95,14 +95,11 @@ rm -f "${K3S_TMP}"
 
 # The KubeAid release clusteraid is built against, what it pins, and the Kubernetes versions
 # Cluster API and kube-prometheus support. When a source can't be reached or has changed, it keeps
-# the file and fails, so check-k8s-eol and the version bump's hook don't pass on stale data.
-(cd "${REPO_ROOT}" && go run ./tools/generators/k8scompat)
-k8scompat_status=$?
-if [ "${k8scompat_status}" -ne 0 ]; then
+# the file, like the others : STRICT=1 then fails, so check-k8s-eol and the version bump's hook
+# don't pass on stale data.
+if ! (cd "${REPO_ROOT}" && go run ./tools/generators/k8scompat); then
     echo "fetch-k8s-eol: k8scompat failed, keeping existing pkg/compatibility/k8s-compatibility.yaml" >&2
-fi
-if [ "${k8scompat_status}" -ne 0 ]; then
-    exit "${k8scompat_status}"
+    stale=1
 fi
 if [ "${STRICT}" = "1" ] && [ "${stale}" -ne 0 ]; then
     echo "fetch-k8s-eol: kept stale data, see above" >&2

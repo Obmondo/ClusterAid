@@ -379,3 +379,29 @@ func TestResumedGitStepKeepsKeysByHand(t *testing.T) {
 	assert.True(t, cfg.KeysByHand)
 	assert.Equal(t, "ssh-ed25519 AAAAagent", cfg.AgentPushKey)
 }
+
+func TestMoveToBuiltInKubeAid(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, version, want string
+		moved                    bool
+	}{
+		{"an older release", constants.KubeAidPublicHTTPSURL, "39.0.0", "42.0.0", true},
+		{"an older v release", "git@github.com:Obmondo/KubeAid.git", "v41.2.0", "42.0.0", true},
+		{"a newer release isn't rolled back", constants.KubeAidPublicHTTPSURL, "43.0.0", "43.0.0", false},
+		{"Obmondo's main stays", constants.KubeAidPublicHTTPSURL, "main", "main", false},
+		{"a pre-release stays", constants.KubeAidPublicHTTPSURL, "41.0.0-rc1", "41.0.0-rc1", false},
+		{"already it", constants.KubeAidPublicHTTPSURL, "v42.0.0", "v42.0.0", false},
+		{"a fork keeps its own", "https://github.com/acme/KubeAid.git", "39.0.0", "39.0.0", false},
+		{"local's empty one", constants.KubeAidPublicHTTPSURL, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &PromptedConfig{KubeaidForkURL: tc.url, KubeaidVersion: tc.version}
+			from, moved := moveToBuiltInKubeAid(cfg, "42.0.0")
+			assert.Equal(t, tc.moved, moved)
+			assert.Equal(t, tc.want, cfg.KubeaidVersion)
+			if moved {
+				assert.Equal(t, tc.version, from)
+			}
+		})
+	}
+}

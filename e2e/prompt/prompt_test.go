@@ -418,7 +418,10 @@ func TestAWS_PromptFlow(t *testing.T) {
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-aws")
-	// The version comes once the provider is known.
+	// Control-plane flavour select, before the version : EKS runs its own versions. Default is the
+	// first option, self-managed, which asks no credentials yet.
+	c.expectString("Control plane:")
+	c.acceptDefault()
 	c.expectString("K8s version profile:")
 	c.acceptDefault()
 
@@ -433,11 +436,6 @@ func TestAWS_PromptFlow(t *testing.T) {
 	c.sendLine("mesh.example.com")
 	c.expectString("service-user token")
 	c.sendLine("nbp_e2etoken")
-
-	// Control-plane flavour select (before credentials). Default is
-	// the first option: self-managed.
-	c.expectString("Control plane:")
-	c.acceptDefault()
 
 	// AWS credentials form.
 	// HOME is set to a scratch dir in newConsole so ~/.aws is empty.

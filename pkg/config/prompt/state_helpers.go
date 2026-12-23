@@ -27,6 +27,25 @@ type promptState struct {
 	// NetBirdDNSZone marks the NetBird step done: the vpn zone form, or the
 	// workload join gate (set even when a workload declines the mesh).
 	NetBirdDNSZone bool `yaml:"netbirdDNSZone"`
+	// ProviderVersionQuestions marks the questions the version step asks before the table answered :
+	// BYOH's Ubuntu release, Azure's or AWS's control plane, and AKS's or EKS's credentials and
+	// region. A state saved before it existed falls back to providerVersionQuestionsAnswered.
+	ProviderVersionQuestions bool `yaml:"providerVersionQuestions,omitempty"`
+}
+
+// providerVersionQuestionsAnswered reports from the config's values whether the questions the
+// version step asks before the table were answered. EKS writes no control-plane block, so its
+// region stands in for them.
+func providerVersionQuestionsAnswered(cfg *PromptedConfig) bool {
+	switch cfg.CloudProvider {
+	case constants.CloudProviderBYOH:
+		return cfg.BYOHOSVersion != ""
+	case constants.CloudProviderAzure:
+		return cfg.AzureTenantID != ""
+	case constants.CloudProviderAWS:
+		return (cfg.AWSEKS && cfg.AWSRegion != "") || cfg.AWSCPInstanceType != ""
+	}
+	return true
 }
 
 func missingBasics(cfg *PromptedConfig) bool {

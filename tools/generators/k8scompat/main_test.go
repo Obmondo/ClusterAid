@@ -103,7 +103,7 @@ func TestParseCAPIClusterValues(t *testing.T) {
 		"  byoh:\n    version: v2026.12.0-55-g70b60ec5\n  capa:\n    version: v2.13.1\n" +
 		"  caph:\n    version: v1.1.14\n  capz:\n    version: v1.26.2\n"))
 	require.NoError(t, err)
-	assert.Equal(t, capiClusterPins{
+	assert.Equal(t, compatibility.CAPIClusterPins{
 		ClusterAPI: "v1.13.8", BYOH: "v2026.12.0-55-g70b60ec5",
 		Providers: map[string]string{"capa": "v2.13.1", "caph": "v1.1.14", "capz": "v1.26.2"},
 	}, pins)
@@ -147,4 +147,21 @@ func TestMergeKubePrometheusMinors(t *testing.T) {
 	assert.Equal(t, []string{"v1.35"},
 		mergeKubePrometheusMinors([]string{"v1.35", "v1.36"}, []string{"v1.35"}, window),
 		"v1.36 is in the window, and no longer ticked")
+}
+
+// GitHub lists the release published last first : a backport to an older line mustn't win.
+func TestHighestRelease(t *testing.T) {
+	got, err := highestRelease([]byte(`[
+		{"tag_name": "41.3.1", "draft": false, "prerelease": false},
+		{"tag_name": "43.0.0-rc1", "draft": false, "prerelease": true},
+		{"tag_name": "44.0.0", "draft": true, "prerelease": false},
+		{"tag_name": "42.0.0", "draft": false, "prerelease": false},
+		{"tag_name": "kd-50.0.0", "draft": false, "prerelease": false},
+		{"tag_name": "39.0.1", "draft": false, "prerelease": false}
+	]`))
+	require.NoError(t, err)
+	assert.Equal(t, "42.0.0", got)
+
+	_, err = highestRelease([]byte(`[]`))
+	require.Error(t, err)
 }

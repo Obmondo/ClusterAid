@@ -16,9 +16,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/aws"
 	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
+	"github.com/Obmondo/clusteraid/pkg/globals"
 )
 
 // stubAvailableK8sVersions makes checkProviderK8sVersion see versions, without asking upstream.
@@ -437,6 +439,11 @@ func TestCheckAKSK8sVersion(t *testing.T) {
 	require.NoError(t, checkAKSK8sVersion(ctx, "v1.37.1"))
 	require.EqualError(t, checkAKSK8sVersion(ctx, "v1.37.4"),
 		"AKS has no Kubernetes v1.37.4 in westeurope. It has v1.37.1, v1.36.5")
+	require.EqualError(t, checkAKSK8sVersion(ctx, "v1.35.9"),
+		"AKS has no Kubernetes v1.35.9 in westeurope. It has v1.37.1, v1.36.5", "a minor AKS doesn't have")
+	require.EqualError(t, checkAKSK8sVersion(ctx, "v1.36.2"),
+		"AKS has no Kubernetes v1.36.2 in westeurope. It has v1.37.1, v1.36.5",
+		"an older patch too : bootstrap and config check are where a cluster is created, and AKS would refuse it")
 
 	stub(nil, errors.New("timeout"))
 	printed := captureOperatorOutput(t)
@@ -453,8 +460,48 @@ func TestAKSK8sVersions(t *testing.T) {
 	assert.Equal(t, []string{"1.37", "1.36"}, got.Minors())
 	assert.Equal(t, "v1.37.2", got.Newest["1.37"], "AKS's newest patch, not upstream's v1.37.5")
 	assert.Equal(t, "v1.36.6", got.Newest["1.36"])
-	assert.Equal(t, "AKS has no 1.35 in uaenorth yet", got.Unavailable["1.35"])
+	assert.Equal(t, "AKS has no 1.35 in uaenorth any more", got.Unavailable["1.35"], "dropped, as it has 1.36")
 	assert.Contains(t, got.Unavailable["1.38"], "Cluster API supports Kubernetes up to v1.37", "other reasons stay")
+}
+
+func TestCheckEKSK8sVersion(t *testing.T) {
+	ctx := context.Background()
+	prevConfig := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = prevConfig })
+	config.ParsedGeneralConfig = &config.GeneralConfig{}
+	config.ParsedGeneralConfig.Cloud.AWS = &config.AWSConfig{Region: "eu-west-1", EKS: true}
+
+	stub := func(versions []aws.EKSVersion, err error) {
+		prev := listEKSVersionsFn
+		t.Cleanup(func() { listEKSVersionsFn = prev })
+		listEKSVersionsFn = func(context.Context) ([]aws.EKSVersion, error) { return versions, err }
+	}
+
+	stub([]aws.EKSVersion{{Minor: "1.36"}, {Minor: "1.35"}}, nil)
+	require.NoError(t, checkEKSK8sVersion(ctx, "v1.36.2"), "EKS picks the patch")
+	require.EqualError(t, checkEKSK8sVersion(ctx, "v1.37.1"),
+		"EKS has no Kubernetes 1.37 in eu-west-1 on standard support. It has 1.36, 1.35")
+
+	stub(nil, errors.New("AccessDenied"))
+	printed := captureOperatorOutput(t)
+	require.NoError(t, checkEKSK8sVersion(ctx, "v1.37.1"), "AWS unreachable only warns")
+	assert.Contains(t, printed.String(), "Couldn't check that EKS has Kubernetes v1.37.1 in eu-west-1")
+}
+
+func TestEKSK8sVersions(t *testing.T) {
+	stubUpstream(t, false)
+	versions, err := AvailableK8sVersions(context.Background(), constants.CloudProviderAWS, "", "")
+	require.NoError(t, err)
+
+	got := EKSK8sVersions(versions, []aws.EKSVersion{
+		{Minor: "1.36", EndOfStandardSupport: "2099-08-02"}, {Minor: "1.35", EndOfStandardSupport: "2000-01-01"},
+	}, "eu-west-1")
+	assert.Equal(t, []string{"1.36", "1.35"}, got.Minors())
+	assert.Equal(t, versions.EOL["1.36"], got.EOL["1.36"], "upstream's, earlier : bootstrap refuses by it")
+	assert.Equal(t, "2000-01-01", got.EOL["1.35"], "EKS's, when it's earlier")
+	assert.Equal(t, "EKS has no 1.37 in eu-west-1 yet", got.Unavailable["1.37"])
+	assert.Contains(t, got.Unavailable["1.38"], "Cluster API supports Kubernetes up to v1.37", "other reasons stay")
+	assert.Contains(t, got.Unavailable["1.38"], ", and EKS has no 1.38 in eu-west-1 yet", "and EKS's is added")
 }
 
 // config check, bootstrap and upgrade check the version before validation checks the Azure block.
@@ -522,6 +569,12 @@ func TestCheckKubeAidNotNewer(t *testing.T) {
 	for _, version := range []string{"42.0.0", "39.0.1", "v41.2.0", "main", "kd-32.9.1", "43.0.0-rc1"} {
 		require.NoError(t, checkKubeAidNotNewer(ctx, version), version)
 	}
+	require.Error(t, validateKubeAidForkVersion(ctx, config.KubeAidForkConfig{
+		URL: "git@github.com:Obmondo/KubeAid.git", Version: "43.0.0",
+	}, constants.CloudProviderHetzner))
+	require.NoError(t, validateKubeAidForkVersion(ctx, config.KubeAidForkConfig{
+		URL: "git@github.com:acme/KubeAid.git", Version: "43.0.0",
+	}, constants.CloudProviderHetzner), "a fork's tags aren't KubeAid's releases")
 
 	CheckProviderK8sVersion = false
 	require.NoError(t, checkKubeAidNotNewer(ctx, "43.0.0"), "other commands act on a cluster that already runs")
@@ -535,8 +588,10 @@ func TestInfrastructureProviderCap(t *testing.T) {
 	t.Cleanup(func() { compatibilityFn = prev })
 	compatibilityFn = func() (compatibility.File, error) {
 		return compatibility.File{
-			KubeAid: compatibility.KubeAid{Release: "42.0.0", ClusterAPI: "v1.13.8",
-				Providers: map[string]string{"caph": "v1.1.14", "capa": "v2.13.1", "capz": "v1.26.2"}},
+			KubeAid: compatibility.KubeAid{
+				Release: "42.0.0", ClusterAPI: "v1.13.8",
+				Providers: map[string]string{"caph": "v1.1.14", "capa": "v2.13.1", "capz": "v1.26.2"},
+			},
 			ClusterAPI: []compatibility.ClusterAPIRow{{From: "v1.13.0", Kubernetes: "v1.37"}},
 			Providers:  map[string][]compatibility.ClusterAPIRow{"caph": {{From: "v1.1.0", Kubernetes: "v1.36"}}},
 			KubePrometheus: map[string][]string{
@@ -554,4 +609,58 @@ func TestInfrastructureProviderCap(t *testing.T) {
 	aws, err := AvailableK8sVersions(ctx, constants.CloudProviderAWS, "", "")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"1.37", "1.36", "1.35"}, aws.Minors(), "CAPA follows Cluster API")
+}
+
+// config check doesn't clone another KubeAid, so it says the caps weren't checked rather than pass.
+func TestWarnUncheckedKubeAid(t *testing.T) {
+	prev := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = prev })
+	config.ParsedGeneralConfig = &config.GeneralConfig{}
+	file, err := compatibility.Load()
+	require.NoError(t, err)
+
+	config.ParsedGeneralConfig.Forks.KubeaidFork.Version = "39.0.0"
+	printed := captureOperatorOutput(t)
+	warnUncheckedKubeAid(context.Background(), constants.CloudProviderHetzner)
+	assert.Contains(t, printed.String(), "forks.kubeaid.version is KubeAid 39.0.0, not "+file.KubeAid.Release)
+	assert.Contains(t, printed.String(), "cluster bootstrap and cluster upgrade check them against its clone")
+
+	printed.Reset()
+	warnUncheckedKubeAid(context.Background(), constants.CloudProviderLocal)
+	assert.Empty(t, printed.String(), "local runs no Cluster API")
+
+	config.ParsedGeneralConfig.Forks.KubeaidFork.Version = file.KubeAid.Release
+	warnUncheckedKubeAid(context.Background(), constants.CloudProviderHetzner)
+	assert.Empty(t, printed.String(), "the built-in KubeAid's caps are checked")
+
+	config.ParsedGeneralConfig.Forks.KubeaidFork.URL = "https://github.com/acme/KubeAid.git"
+	warnUncheckedKubeAid(context.Background(), constants.CloudProviderHetzner)
+	assert.Contains(t, printed.String(), "forks.kubeaid.url is a fork, https://github.com/acme/KubeAid.git, at "+
+		file.KubeAid.Release, "a fork with the same tag may pin others")
+}
+
+// Bootstrap and upgrade check another KubeAid against its clone : only config check, which
+// doesn't clone it, says it wasn't checked.
+func TestUncheckedKubeAidWarnsOnlyInConfigCheck(t *testing.T) {
+	prevGeneral, prevProvider := config.ParsedGeneralConfig, globals.CloudProviderName
+	prevCheck, prevWarn, prevFn := CheckProviderK8sVersion, WarnUncheckedKubeAid, availableK8sVersionsFn
+	t.Cleanup(func() {
+		config.ParsedGeneralConfig, globals.CloudProviderName = prevGeneral, prevProvider
+		CheckProviderK8sVersion, WarnUncheckedKubeAid, availableK8sVersionsFn = prevCheck, prevWarn, prevFn
+	})
+	config.ParsedGeneralConfig = &config.GeneralConfig{}
+	config.ParsedGeneralConfig.Forks.KubeaidFork.Version = "39.0.0"
+	globals.CloudProviderName = constants.CloudProviderHetzner
+	availableK8sVersionsFn = func(context.Context, string, string) (K8sVersions, error) {
+		return K8sVersions{Newest: map[string]string{"1.36": "v1.36.8"}}, nil
+	}
+	CheckProviderK8sVersion = true
+	printed := captureOperatorOutput(t)
+
+	require.NoError(t, providerK8sVersionCheck(context.Background(), "v1.36.8"))
+	assert.Empty(t, printed.String(), "bootstrap and upgrade")
+
+	WarnUncheckedKubeAid = true
+	require.NoError(t, providerK8sVersionCheck(context.Background(), "v1.36.8"))
+	assert.Contains(t, printed.String(), "forks.kubeaid.version is KubeAid 39.0.0", "config check")
 }
