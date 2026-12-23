@@ -5,7 +5,9 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -101,7 +103,8 @@ func PRBranch(directory, purpose string) string {
 }
 
 // RefSafe turns s, like a folder name, into something git takes inside a branch name : any rune but
-// a letter, digit, '.', '_' or '-' becomes '-', and so does "..", which git refuses.
+// a letter, digit, '.', '_' or '-' becomes '-', and so does "..", which git refuses. When s had to
+// change, a short hash of it is added, so "prod eu" and "prod-eu" don't share a branch.
 func RefSafe(s string) string {
 	safe := strings.Map(func(r rune) rune {
 		switch {
@@ -113,11 +116,16 @@ func RefSafe(s string) string {
 	for strings.Contains(safe, "..") {
 		safe = strings.ReplaceAll(safe, "..", "-")
 	}
-	return strings.Trim(safe, ".-")
+	safe = strings.Trim(safe, ".-")
+	if safe != s {
+		safe += "-" + fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:8]
+	}
+	return safe
 }
 
-// CreateAndCheckoutToBranch checks out a new branch with the given name, from the default branch.
-// One an earlier run left is started over: the push replaces it on the remote too.
+// CreateAndCheckoutToBranch checks out a new branch with the given name, from the default branch, and
+// fetches the one an earlier run may have pushed to origin : the commit goes on top of it (see
+// prBranchParents), so the push needs no force.
 func CreateAndCheckoutToBranch(ctx context.Context,
 	repo *goGit.Repository,
 	branch string,
@@ -131,6 +139,8 @@ func CreateAndCheckoutToBranch(ctx context.Context,
 	// Checkout to default branch (no fetch — CloneRepo's re-run path
 	// already fetched). All changes in the current branch get discarded.
 	checkoutDefaultBranch(ctx, repo, workTree, authMethod)
+
+	assert.AssertErrNil(ctx, fetchPRBranch(ctx, repo, branch, authMethod), "Failed fetching the pull request branch")
 
 	branchRef := plumbing.NewBranchReferenceName(branch)
 	if _, err := repo.Reference(branchRef, false); err == nil {

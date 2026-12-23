@@ -13,12 +13,14 @@ import (
 	"os"
 	"strings"
 
+	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	goGit "github.com/go-git/go-git/v5"
 	goGitConfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	"golang.org/x/term"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
@@ -52,6 +54,8 @@ func AddCommitAndPushChanges(ctx context.Context,
 	assert.AssertErrNil(ctx, err, "Failed determining git status")
 	slog.InfoContext(ctx, "Determined git status", slog.Any("git-status", status))
 
+	onPRBranch := branch != defaultBranchName
+
 	// Skip the whole commit-push-prompt-merge dance when nothing
 	// actually changed. Without this guard, AllowEmptyCommits: true
 	// would create an empty commit, push it, and surface a noop PR
@@ -62,13 +66,23 @@ func AddCommitAndPushChanges(ctx context.Context,
 	// WaitUntilPRMerged on that.
 	if status.IsClean() {
 		slog.InfoContext(ctx, "No changes to commit; skipping push + PR merge")
+		if onPRBranch && prBranchOutdated(repo, branch) {
+			warn(ctx, fmt.Sprintf("Nothing changed, but branch %s on the config repo has changes %s doesn't: "+
+				"close its pull request if it's still open", branch, defaultBranchName))
+		}
 		return plumbing.ZeroHash
 	}
 
 	author, attributedMessage := OperatorAttribution(commitMessage)
+	var parents []plumbing.Hash
+	if onPRBranch {
+		parents, err = prBranchParents(ctx, repo, branch, author)
+		assert.AssertErrNil(ctx, err, "Failed updating the pull request branch")
+	}
 	commit, err := commitWithGPGRetry(ctx, workTree, attributedMessage, &goGit.CommitOptions{
-		Author: author,
-		Signer: CommitSigner(ctx),
+		Author:  author,
+		Signer:  CommitSigner(ctx),
+		Parents: parents,
 		// AllowEmptyCommits stays false (the default) — the
 		// IsClean() guard above is the user-facing check; this is
 		// belt-and-braces in case status reports clean but Commit
@@ -80,10 +94,10 @@ func AddCommitAndPushChanges(ctx context.Context,
 	commitObject, err := repo.CommitObject(commit)
 	assert.AssertErrNil(ctx, err, "Failed getting commit object")
 
-	if branch == defaultBranchName {
-		err = pushBranch(ctx, repo, branch, authMethod, nil)
+	if onPRBranch {
+		err = pushPRBranch(ctx, repo, branch, authMethod)
 	} else {
-		err = pushPRBranch(ctx, repo, branch, authMethod, commitObject.Hash)
+		err = pushBranch(ctx, repo, branch, authMethod)
 	}
 	assert.AssertErrNil(ctx, err, "Failed pushing commit to upstream")
 
@@ -94,7 +108,7 @@ func AddCommitAndPushChanges(ctx context.Context,
 	// When we didn't push the changes to the default branch, and rather to a feature branch,
 	// log the create-PR URL so the operator has it in their bootstrap log. WaitUntilPRMerged
 	// also surfaces it at the interactive prompt; the slog line here gives a permanent record.
-	if branch != defaultBranchName {
+	if onPRBranch {
 		slog.InfoContext(ctx, "Create and merge PR please",
 			slog.String("URL", BuildPRCompareURL(repo, defaultBranchName, branch)))
 	}
@@ -102,64 +116,45 @@ func AddCommitAndPushChanges(ctx context.Context,
 	return commitObject.Hash
 }
 
-// pushPRBranch pushes a pull request branch, commit at its tip. When an earlier run pushed it (see
-// PRBranch), it's replaced only while it's still the commit this clone last pushed there : not once
-// anyone pushed to it, amended it, or ran from another clone. A lease makes the push overwrite
-// nothing pushed in between.
-func pushPRBranch(ctx context.Context,
-	repo *goGit.Repository, branch string, authMethod transport.AuthMethod, commit plumbing.Hash,
-) error {
-	err := pushBranch(ctx, repo, branch, authMethod, nil)
+// pushPRBranch pushes a pull request branch. It's always a fast-forward of the tip fetchPRBranch saw
+// (see prBranchParents), so a refused push means someone pushed to the branch since.
+func pushPRBranch(ctx context.Context, repo *goGit.Repository, branch string, authMethod transport.AuthMethod) error {
+	err := pushBranch(ctx, repo, branch, authMethod)
 	if nonFastForward(err) {
-		tip, fetchErr := fetchRemoteBranch(ctx, repo, branch, authMethod)
-		if fetchErr != nil {
-			return fmt.Errorf("fetching the pull request branch an earlier run pushed: %w", fetchErr)
-		}
-		if pushed, recorded := lastPushed(repo, branch); !recorded || pushed != tip {
-			return fmt.Errorf("branch %s on the config repo is at %s, not the commit this clone last pushed "+
-				"there : someone else, or another run, pushed to it. Delete the branch on the config repo, "+
-				"after merging or closing its pull request, then run this again", branch, tip.String()[:8])
-		}
-		err = pushBranch(ctx, repo, branch, authMethod, &goGit.ForceWithLease{Hash: tip})
+		return fmt.Errorf("branch %s on the config repo changed while this run was making its commit : "+
+			"another run, or someone else, pushed to it. Run this again once that's done", branch)
 	}
-	if err != nil {
-		return err
-	}
-	recordPushed(ctx, repo, branch, commit)
-	return nil
+	return err
 }
 
-// pushBranch pushes branch to origin. With lease, it replaces the branch there, as long as it's still
-// at lease.Hash.
-func pushBranch(ctx context.Context,
-	repo *goGit.Repository, branch string, authMethod transport.AuthMethod, lease *goGit.ForceWithLease,
-) error {
+// pushBranch pushes branch to origin.
+func pushBranch(ctx context.Context, repo *goGit.Repository, branch string, authMethod transport.AuthMethod) error {
 	releasePushTouch := requestTouchIfAuth(ctx, "push branch to "+originShortName(repo), authMethod)
 	defer releasePushTouch()
 	return retryGitOperation(ctx, "push branch to origin", func() error {
 		return repo.PushContext(ctx, &goGit.PushOptions{
-			RemoteName:     goGit.DefaultRemoteName,
-			Auth:           authMethod,
-			CABundle:       config.ParsedGeneralConfig.Git.CABundle,
-			RefSpecs:       []goGitConfig.RefSpec{goGitConfig.RefSpec("refs/heads/" + branch + ":refs/heads/" + branch)},
-			ForceWithLease: lease,
+			RemoteName: goGit.DefaultRemoteName,
+			Auth:       authMethod,
+			CABundle:   config.ParsedGeneralConfig.Git.CABundle,
+			RefSpecs:   []goGitConfig.RefSpec{goGitConfig.RefSpec("refs/heads/" + branch + ":refs/heads/" + branch)},
 		})
 	})
 }
 
 // nonFastForward reports whether a push was refused because the remote branch has commits the local
-// one doesn't, or because a lease no longer held. go-git says so in the message only : it doesn't
-// wrap ErrNonFastForwardUpdate there.
+// one doesn't. go-git says so in the message only : it doesn't wrap ErrNonFastForwardUpdate there.
 func nonFastForward(err error) bool {
 	return err != nil && strings.Contains(err.Error(), goGit.ErrNonFastForwardUpdate.Error())
 }
 
-// fetchRemoteBranch fetches branch from origin into refs/remotes/origin/<branch>, and returns its tip.
-func fetchRemoteBranch(ctx context.Context,
+// fetchPRBranch fetches branch from origin into refs/remotes/origin/<branch>, where an earlier run
+// may have pushed it. When origin has no such branch, the copy an earlier fetch left is removed.
+func fetchPRBranch(ctx context.Context,
 	repo *goGit.Repository, branch string, authMethod transport.AuthMethod,
-) (plumbing.Hash, error) {
+) error {
 	remoteRef := plumbing.NewRemoteReferenceName(goGit.DefaultRemoteName, branch)
 	releaseFetchTouch := requestTouchIfAuth(ctx, "fetch "+branch+" from "+originShortName(repo), authMethod)
+	defer releaseFetchTouch()
 	err := retryGitOperation(ctx, "fetch the pull request branch", func() error {
 		return repo.FetchContext(ctx, &goGit.FetchOptions{
 			Auth:     authMethod,
@@ -167,38 +162,129 @@ func fetchRemoteBranch(ctx context.Context,
 			RefSpecs: []goGitConfig.RefSpec{goGitConfig.RefSpec("+refs/heads/" + branch + ":" + remoteRef.String())},
 		})
 	})
-	releaseFetchTouch()
-	if err != nil && !errors.Is(err, goGit.NoErrAlreadyUpToDate) {
-		return plumbing.ZeroHash, err
+	switch {
+	case errors.Is(err, goGit.NoMatchingRefSpecError{}):
+		return repo.Storer.RemoveReference(remoteRef)
+	case errors.Is(err, goGit.NoErrAlreadyUpToDate):
+		return nil
 	}
-	tip, err := repo.Reference(remoteRef, true)
+	return err
+}
+
+// remotePRBranch is the tip of branch on origin, as fetchPRBranch saw it, or nil when there's none.
+func remotePRBranch(repo *goGit.Repository, branch string) (*object.Commit, error) {
+	ref, err := repo.Reference(plumbing.NewRemoteReferenceName(goGit.DefaultRemoteName, branch), true)
+	if errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return plumbing.ZeroHash, err
+		return nil, err
 	}
-	return tip.Hash(), nil
+	return repo.CommitObject(ref.Hash())
 }
 
-// pushedRef records, in this clone, the commit it last pushed to a pull request branch.
-func pushedRef(branch string) plumbing.ReferenceName {
-	return plumbing.ReferenceName("refs/clusteraid/pushed/" + branch)
-}
-
-// lastPushed is the commit this clone last pushed to branch, if it recorded one.
-func lastPushed(repo *goGit.Repository, branch string) (plumbing.Hash, bool) {
-	ref, err := repo.Reference(pushedRef(branch), false)
+// prBranchParents returns the parents of the next commit on a pull request branch, nil for just
+// HEAD. When an earlier run left the branch on origin with commits HEAD doesn't have, they're HEAD
+// first, then that tip : the push is a fast-forward, so an open pull request gets the new commit, and
+// the pull request shows only the generated files. HEAD has to come first, since
+// isCommitMergedIntoBranch diffs against the first parent. The commit drops the tip's changes, so
+// when someone else made the tip, and its changes aren't on HEAD, the operator is asked first.
+func prBranchParents(ctx context.Context,
+	repo *goGit.Repository, branch string, author *object.Signature,
+) ([]plumbing.Hash, error) {
+	head, err := repo.Head()
 	if err != nil {
-		return plumbing.ZeroHash, false
+		return nil, err
 	}
-	return ref.Hash(), true
+	tip, err := remotePRBranch(repo, branch)
+	if err != nil || tip == nil || isCommitPresentInBranch(repo, tip.Hash, head.Hash()) {
+		return nil, err
+	}
+	if tip.Author.Email != author.Email || tip.Committer.Email != author.Email {
+		merged, err := isCommitMergedIntoBranch(repo, tip.Hash, head.Hash())
+		if err != nil {
+			return nil, err
+		}
+		if !merged {
+			if err := confirmReplace(ctx, branch, tip); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return []plumbing.Hash{head.Hash(), tip.Hash}, nil
 }
 
-// recordPushed records hash as the commit this clone last pushed to branch. Unrecorded, the next run
-// can't tell its own push from someone else's, and asks for the branch to be deleted.
-func recordPushed(ctx context.Context, repo *goGit.Repository, branch string, hash plumbing.Hash) {
-	if err := repo.Storer.SetReference(plumbing.NewHashReference(pushedRef(branch), hash)); err != nil {
-		slog.WarnContext(ctx, "Failed recording the commit pushed to the pull request branch",
-			slog.String("branch", branch), slog.Any("error", err))
+// stdinIsTerminal and askToReplace are variables so tests can answer for the operator.
+var (
+	stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) } //nolint:gosec // G115: file descriptors fit an int.
+	askToReplace    = askToReplaceCommit
+)
+
+// confirmReplace asks the operator whether this run may drop the changes of tip, someone else's commit
+// at the end of branch. Without a terminal to ask on, the answer is no.
+func confirmReplace(ctx context.Context, branch string, tip *object.Commit) error {
+	subject, _, _ := strings.Cut(tip.Message, "\n")
+	last := fmt.Sprintf("%s %q by %s <%s>", tip.Hash.String()[:8], subject, tip.Author.Name, tip.Author.Email)
+	if !stdinIsTerminal() {
+		return fmt.Errorf("the last commit on branch %s is %s, and there's no terminal to ask if this run may "+
+			"replace its changes: run this in a terminal, or merge or close its pull request and delete the "+
+			"branch, then run this again", branch, last)
 	}
+
+	bar := progress.FromCtx(ctx)
+	bar.PauseForInput()
+	defer bar.Resume()
+	replace, err := askToReplace(branch, last)
+	if err != nil {
+		return fmt.Errorf("asking whether to replace the last commit on branch %s: %w", branch, err)
+	}
+	if !replace {
+		return fmt.Errorf("kept %s on branch %s: merge or close its pull request and delete the branch, "+
+			"then run this again", last, branch)
+	}
+	return nil
+}
+
+// Defaults to no.
+func askToReplaceCommit(branch, last string) (bool, error) {
+	replace := false
+	err := ui.NewForm(
+		huh.NewGroup(
+			huh.NewNote().
+				Title("Someone else committed to "+branch).
+				Description("Its last commit is "+last+".\n"+
+					"This run's commit puts the generated files in its place, so its changes leave the pull request."),
+			ui.NewConfirm().
+				Title("Replace its changes?").
+				Affirmative("Yes, replace them").
+				Negative("No, stop").
+				Value(&replace),
+		),
+	).Run()
+	return replace, err
+}
+
+// prBranchOutdated reports whether branch on origin has changes HEAD, the default branch, doesn't.
+func prBranchOutdated(repo *goGit.Repository, branch string) bool {
+	head, err := repo.Head()
+	if err != nil {
+		return false
+	}
+	tip, err := remotePRBranch(repo, branch)
+	if err != nil || tip == nil {
+		return false
+	}
+	merged, err := isCommitMergedIntoBranch(repo, tip.Hash, head.Hash())
+	return err == nil && !merged
+}
+
+// warn shows message above the progress bar, and logs it.
+func warn(ctx context.Context, message string) {
+	slog.WarnContext(ctx, message)
+	bar := progress.FromCtx(ctx)
+	bar.Pause()
+	fmt.Fprintln(os.Stderr, ui.Warning("  ⚠ "+message))
+	bar.Resume()
 }
 
 // commitWithGPGRetry wraps workTree.Commit so a transient GPG signing

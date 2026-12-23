@@ -420,7 +420,7 @@ func raiseLockdownPR(ctx context.Context, authMethod transport.AuthMethod, acces
 	}
 
 	defaultBranch := gitUtils.GetDefaultBranchName(ctx, authMethod, repo)
-	// After the cluster's folder, unique in the repo : the push replaces this branch.
+	// After the cluster's folder, unique in the repo : a rerun adds its commit to this branch's pull request.
 	branchName := "enable-host-firewall-" + gitUtils.RefSafe(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory)
 	gitUtils.CreateAndCheckoutToBranch(ctx, repo, branchName, workTree, authMethod)
 
