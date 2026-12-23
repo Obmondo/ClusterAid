@@ -4,7 +4,7 @@ Status: the steps (sections 0–10 and the other kinds) were locked on 2026-12-0
 
 ## Why
 
-No KubeAid cluster has been fully recovered from its backups yet. `cluster recover` works only on AWS and Azure today: it rebuilds the cluster and restores the newest Velero backup through the API. On Hetzner and bare metal it panics on the missing `disasterRecovery` config. Recovery has to work on every provider where we run the control plane. It has to restore each database the way that database is backed up. And git has to stay the only record of what runs. Today's backups have gaps too: the CLI never turns on the sealed-secrets key backup, so a cluster has one only if someone turned it on by hand.
+No KubeAid cluster has been fully recovered from its backups yet. `cluster recover` works only on AWS and Azure today: it rebuilds the cluster and restores the newest Velero backup through the API. On every other provider it stops with a message that it supports only AWS and Azure. Recovery has to work on every provider where we run the control plane. It has to restore each database the way that database is backed up. And git has to stay the only record of what runs. Today's backups have gaps too: the CLI never turns on the sealed-secrets key backup, so a cluster has one only if someone turned it on by hand.
 
 ## Goals
 
@@ -25,7 +25,7 @@ No KubeAid cluster has been fully recovered from its backups yet. `cluster recov
 
 ## Non-goals
 
-- Restoring Kubernetes objects with Velero. Argo CD recreates them from git. Velero brings back volume data only, never database volumes.
+- Restoring Kubernetes objects with Velero. Argo CD recreates them from git. Velero brings back volume data only, never database volumes. This changes recovery for today's AWS and Azure users, whose recover restores the whole Velero backup, objects included: an object that isn't in git, such as one made by hand with kubectl, no longer comes back.
 - etcd snapshots for disaster recovery, drills or restore in place. A snapshot brings back the old nodes and Machines.
 - Encrypting the key backups and etcd snapshots. In v1 the key backup stays as today, gzipped and uploaded, and etcd snapshots aren't encrypted either. Both get fixed together later, with the security work, because a snapshot holds the sealed-secrets keys too and encrypting only one protects nothing (2026-12-07).
 - Upgrade and security. They are planned next, per provider.
@@ -89,6 +89,13 @@ The screens use the CLI's own style: huh forms, `printBox` summaries, and the me
 ### 0. Before the questions
 
 The config comes from `~/.config/clusteraid/demo-cluster/configs` (via `--cluster-name`) or from `--configs-directory`, as for every command. If `general.yaml` is missing (the laptop is gone, or another operator runs this), the CLI offers to fetch the copy bootstrap already commits as `clusteraid.general.yaml` (task 4). A cluster last bootstrapped before the rename has it as `kubeaid-cli.general.yaml`, so the CLI falls back to that name. Today every `cluster` command refuses to start without local config, so recover needs that gate opened. The folder in kubeaid-config can differ from the cluster name; if it isn't found, the CLI asks for it. Then the CLI checks `secrets.yaml`. If it's missing, the CLI asks for everything it should hold; if it's there, only for what's missing. That covers the provider credentials (on the same screens as `config generate`), the bucket keys, and the secrets bootstrap generated: NetBird's datastore key, relay and TURN passwords, and with managed Keycloak its admin password and NetBird's client secret. Recovery never makes up a secret, because a new one wouldn't match the restored data.
+
+On a new machine, the CLI also needs, and checks before the first question:
+- **Git access to kubeaid-config:** an SSH key or agent that can read it, for the first fetch of `clusteraid.general.yaml`, and push to it, for commits 1 and 2. With the GitHub App, its login (kept in memory for the run) opens and merges the pull requests. If the branch needs signed commits, the signing key too.
+- **Provider credentials:** for the rebuild, and for 6b's power-off. On bare metal that's the Hetzner Robot credentials, which `secrets.yaml` holds.
+- **The bucket keys:** section 2.
+
+A missing one stops the run here, before anything changes, with what to set up.
 
 ```text
  Recover · cluster config
@@ -157,7 +164,7 @@ The sealed-secrets bucket comes first because the keys in it open every SealedSe
  ┃ Secret access key
  ┃ > ••••••••••••
 
-✓ 14 keys downloaded (newest 2026-12-01)
+✓ 14 key backups read, each holding every key (newest 2026-12-01)
 ✓ 37 of 37 SealedSecrets in k8s/demo-cluster open with them
 
  Backups · backups bucket                                         Step 2/5
@@ -411,7 +418,7 @@ Databases restore side by side. One failure never stops the others, and only the
  ┃   Stop here (run the same command again to continue)
 ```
 
-- Retry: the CLI deletes the failed database and its volumes, and Argo CD recreates it from the same git settings. If the failed attempt already wrote to the new backup folder, the retry needs another folder, which is one commit.
+- Retry: the CLI deletes the failed database and its volumes, and Argo CD recreates it from the same git settings. Picking it is enough, with no typed confirm: it deletes only what the failed attempt created, never a backup, and no app has used that database yet. If the failed attempt already wrote to the new backup folder, the retry needs another folder, which is one commit.
 - As far as the WAL goes: as for Retry, but one commit drops the target time, so CNPG replays up to the gap. The screen shows the time that reaches.
 - Newest dump or empty: the CLI deletes the failed database and its volumes, as for Retry, because CNPG reads its start-up settings only when a database is created. One commit switches that database's settings, moves its backup folder if the attempt wrote to it, and records in git what was really restored.
 - Leave it: the report flags it, and commit 2 keeps its recover settings so a later restore in place picks it up.
@@ -480,7 +487,8 @@ Then the CLI lists what the run left on this machine and asks before deleting it
  ┃ so nothing writes to live buckets, sends mail or runs cron jobs.
  ┃ Its own API address (the new load balancer's IP) and NetBird registration.
  ┃ Off: writing backups (Velero, Postgres, MongoDB dumps, etcd, sealed-secrets keys),
- ┃ external-dns, alerts, the Obmondo agent, automatic sync (the CLI syncs each step).
+ ┃ external-dns, alerts, the Obmondo agent, automatic sync (the CLI syncs each step),
+ ┃ live bare-metal servers and the failover IP. Its own hcloud network.
  ┃ Certificates are self-signed, so none is ordered for the live hostnames.
  ┃ Bucket keys in the copy are read-only, so a backup that still runs fails.
  ┃ Go on?
@@ -530,7 +538,7 @@ Picked on 2026-12-05: through the PR, with the rules in sections 3, 5 and 9b. Th
 | What the PR shows | which database goes back to which time | a folder bump |
 | Per-engine work | KubeAid charts | CLI code |
 
-- To test on the PR route: CNPG must accept Argo CD writing the normal spec back onto a restored database (commit 2).
+- To test on the PR route: CNPG must accept Argo CD writing the normal spec back onto a restored database (commit 2). If it refuses to drop `bootstrap.recovery`, commit 2 leaves that block in place for the restored database and changes only the backup settings: CNPG reads `bootstrap` only when it creates a database, so the leftover block does nothing, and the next restore replaces it.
 - MongoDB dumps need no folder bump.
 - KubeAid doesn't template MariaDB or MySQL today; they take the PR route too once it does.
 
@@ -581,14 +589,17 @@ What goes where:
 
 | Provider | Disaster recovery | Control plane lost | Restore in place | Drill | Storage step |
 |---|---|---|---|---|---|
-| AWS | partly built today | yes | yes | yes | EBS CSI (not wired yet) |
-| Azure | partly built today (Blob) | yes | yes | yes | Azure Disk CSI |
-| Hetzner cloud | new | yes | yes | yes | hcloud CSI (volumes not restored in v1) |
-| Hetzner bare metal | new | yes | yes | on Hetzner cloud servers | Rook Ceph or ZFS LocalPV |
-| Hetzner hybrid | new | yes | yes | on Hetzner cloud servers | as bare metal |
-| EKS, AKS | refused | n/a (managed etcd) | yes | refused | none |
+| AWS | partly built today | blocked: etcd snapshots | yes | yes | none: Cluster API on AWS has no EBS CSI yet |
+| Azure | partly built today (Blob) | blocked: etcd snapshots | yes | yes | Azure Disk CSI |
+| Hetzner cloud | new | blocked: etcd snapshots | yes | yes | hcloud CSI (volumes not restored in v1) |
+| Hetzner bare metal | new | blocked: etcd snapshots | yes | on Hetzner cloud servers | Rook Ceph or ZFS LocalPV |
+| Hetzner hybrid | new | blocked: etcd snapshots | yes | on Hetzner cloud servers | as bare metal |
+| BYOH | refused: the hosts are the operator's own | refused | yes | refused | none |
+| EKS, AKS | refused | n/a (managed etcd) | yes, once `recover` stops refusing EKS and AKS (it refuses every kind today) | refused | EKS: EBS CSI |
 | KubeOne bare metal | refused | refused | yes | refused | none |
-| Local (k3d) | refused | refused | refused | refused | none |
+| Local (k3d, k0s) | refused | refused | refused | refused | none |
+
+"Blocked: etcd snapshots" means "control plane lost" waits for the peer's etcd snapshot backups and for the CA question in "Left to the builder"; it isn't in v1 until both are settled.
 
 ## Plan, in build order
 
@@ -624,7 +635,7 @@ Task numbers match the session task list.
 
 ## Open questions
 
-- None. The design review's four decisions were answered on 2026-12-15 (Decided, above).
+- **AWS: IAM roles or fixed keys?** The Decided table moves AWS to fixed bucket keys, so every provider works the same. That trades short-lived IAM credentials for long-lived keys. Keep IRSA on AWS, or accept fixed keys scoped to the two buckets and rotated by the operator? (Raised 2026-12-23.)
 
 ## TODO
 
@@ -648,7 +659,7 @@ Task numbers match the session task list.
 - Commit 1 comes after the questions and before the rebuild.
 - Restore in place works on any provider with a running cluster except Local (k3d), because it never touches the infrastructure.
 - Bootstrap's app order with the two recovery steps (section 9), with 20 minutes per step before the CLI asks.
-- The list of things the drill turns off.
+- The list of things the drill turns off, including, on Hetzner, the bare-metal host entries and Robot credentials in values-capi-cluster (the copy must never claim or reprovision live servers), the failover IP controller (it would move the live failover IP), and routes on a shared hcloud network (the copy gets its own network).
 - In "control plane lost", the check and power-off cover the old control-plane nodes other than the one the restore runs on; the workers keep running.
 - A drill on a store that can't make read-only keys runs only after the operator types the cluster name, with every backup turned off and a check that none runs in the copy.
 - A run writes a lock (`recovery.lock`: who and when) to the backups bucket before commit 1 and removes it after commit 2. A second run that finds it stops and shows it, unless the operator types the cluster name to take over. Drills don't take the lock.
