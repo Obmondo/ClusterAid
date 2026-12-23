@@ -19,8 +19,10 @@ import (
 )
 
 // A rerun after a stopped run starts its pull request branch over and replaces it on the remote,
-// so the open pull request gets the new commit. The default branch is left as it is.
+// so the open pull request gets the new commit. Not once someone else pushed to it. The default
+// branch is left as it is.
 func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
+	// No global git config : commits get clusteraid's own identity (see OperatorAttribution).
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	ctx := context.Background()
@@ -40,35 +42,68 @@ func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 	assert.Equal(t, "kubeaid-test-setup", branch)
 	assert.NotEqual(t, PRBranch("prod-eu", "setup"), PRBranch("prod-us", "setup"),
 		"two clusters named prod in different folders don't share a branch")
-	push := func(values string) plumbing.Hash {
+
+	// One run, as AddCommitAndPushChanges does it : a plain push, and on a rerun the branch is
+	// replaced only when it holds clusteraid's commits alone.
+	run := func(values string) (plumbing.Hash, []string) {
 		CreateAndCheckoutToBranch(ctx, repo, branch, workTree, nil)
 		path := filepath.Join(clone, "k8s", "test", "values.yaml")
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
 		require.NoError(t, os.WriteFile(path, []byte(values), 0o600))
-		hash := commitAll(t, workTree)
-		require.NoError(t, repo.Push(&goGit.PushOptions{
-			RemoteName: "origin", RefSpecs: []goGitConfig.RefSpec{pushRefSpec(branch, "master")},
-		}))
-		return hash
+		require.NoError(t, workTree.AddGlob("."))
+		author, message := OperatorAttribution("(cluster/test) : created / updated KubeAid config files")
+		hash, err := workTree.Commit(message, &goGit.CommitOptions{Author: author})
+		require.NoError(t, err)
+
+		err = pushBranch(ctx, repo, branch, nil, false)
+		if !nonFastForward(err) {
+			require.NoError(t, err)
+			return hash, nil
+		}
+		others, err := commitsNotByClusteraid(ctx, repo, branch, "master", nil)
+		require.NoError(t, err)
+		if len(others) == 0 {
+			require.NoError(t, pushBranch(ctx, repo, branch, nil, true))
+		}
+		return hash, others
 	}
-	first := push("one\n")
-	rerun := push("two\n")
 
 	originRepo, err := goGit.PlainOpen(origin)
 	require.NoError(t, err)
-	pushed, err := originRepo.Reference(plumbing.NewBranchReferenceName(branch), true)
-	require.NoError(t, err)
-	assert.Equal(t, rerun, pushed.Hash(), "the rerun's commit replaced the branch")
+	remoteTip := func() plumbing.Hash {
+		ref, err := originRepo.Reference(plumbing.NewBranchReferenceName(branch), true)
+		require.NoError(t, err)
+		return ref.Hash()
+	}
 
+	first, _ := run("one\n")
+	rerun, others := run("two\n")
+	assert.Empty(t, others)
+	assert.Equal(t, rerun, remoteTip(), "the rerun's commit replaced the branch")
 	commit, err := originRepo.CommitObject(rerun)
 	require.NoError(t, err)
 	assert.Equal(t, []plumbing.Hash{master}, commit.ParentHashes, "started over from the default branch, not on top of the first run")
 	assert.NotEqual(t, first, rerun)
 
+	// A reviewer pushes a fixup to the open pull request : the next rerun leaves the branch alone.
+	reviewer := t.TempDir()
+	reviewerRepo, err := goGit.PlainClone(reviewer, false, &goGit.CloneOptions{
+		URL: "file://" + origin, ReferenceName: plumbing.NewBranchReferenceName(branch),
+	})
+	require.NoError(t, err)
+	reviewerTree, err := reviewerRepo.Worktree()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(reviewer, "fixup"), []byte("x\n"), 0o600))
+	fixup := commitAll(t, reviewerTree)
+	require.NoError(t, reviewerRepo.Push(&goGit.PushOptions{RemoteName: "origin"}))
+
+	_, others = run("three\n")
+	assert.Equal(t, []string{fixup.String()[:8]}, others)
+	assert.Equal(t, fixup, remoteTip(), "the reviewer's commit is still there")
+
 	defaultBranch, err := originRepo.Reference(plumbing.Master, true)
 	require.NoError(t, err)
 	assert.Equal(t, master, defaultBranch.Hash(), "the default branch isn't touched")
-	assert.Equal(t, "refs/heads/master:refs/heads/master", pushRefSpec("master", "master").String(), "never forced")
 }
 
 func commitAll(t *testing.T, workTree *goGit.Worktree) plumbing.Hash {

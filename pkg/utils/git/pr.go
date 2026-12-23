@@ -80,18 +80,18 @@ func AddCommitAndPushChanges(ctx context.Context,
 	commitObject, err := repo.CommitObject(commit)
 	assert.AssertErrNil(ctx, err, "Failed getting commit object")
 
-	releasePushTouch := requestTouchIfAuth(ctx,
-		"push branch to "+originShortName(repo), authMethod,
-	)
-	err = retryGitOperation(ctx, "push branch to origin", func() error {
-		return repo.PushContext(ctx, &goGit.PushOptions{
-			RemoteName: "origin",
-			Auth:       authMethod,
-			CABundle:   config.ParsedGeneralConfig.Git.CABundle,
-			RefSpecs:   []goGitConfig.RefSpec{pushRefSpec(branch, defaultBranchName)},
-		})
-	})
-	releasePushTouch()
+	err = pushBranch(ctx, repo, branch, authMethod, false)
+	// An earlier run pushed this pull request branch (see PRBranch) : replace it, unless someone else
+	// added to it, like a reviewer's fixup. The default branch is never replaced.
+	if nonFastForward(err) && branch != defaultBranchName {
+		others, checkErr := commitsNotByClusteraid(ctx, repo, branch, defaultBranchName, authMethod)
+		assert.AssertErrNil(ctx, checkErr, "Failed checking the pull request branch an earlier run pushed")
+		assert.Assert(ctx, len(others) == 0, fmt.Sprintf(
+			"Branch %s on the config repo has commits clusteraid didn't make (%s) : "+
+				"merge or close its pull request, or delete the branch, then run this again",
+			branch, strings.Join(others, ", ")))
+		err = pushBranch(ctx, repo, branch, authMethod, true)
+	}
 	assert.AssertErrNil(ctx, err, "Failed pushing commit to upstream")
 
 	slog.InfoContext(ctx, "Added, committed and pushed changes",
@@ -109,14 +109,102 @@ func AddCommitAndPushChanges(ctx context.Context,
 	return commitObject.Hash
 }
 
-// pushRefSpec replaces a pull request branch an earlier run pushed (see PRBranch). Never the
-// default branch: that's only ever added to.
-func pushRefSpec(branch, defaultBranchName string) goGitConfig.RefSpec {
+// pushBranch pushes branch to origin, replacing it there when force is set.
+func pushBranch(ctx context.Context,
+	repo *goGit.Repository, branch string, authMethod transport.AuthMethod, force bool,
+) error {
+	releasePushTouch := requestTouchIfAuth(ctx, "push branch to "+originShortName(repo), authMethod)
+	defer releasePushTouch()
+	return retryGitOperation(ctx, "push branch to origin", func() error {
+		return repo.PushContext(ctx, &goGit.PushOptions{
+			RemoteName: goGit.DefaultRemoteName,
+			Auth:       authMethod,
+			CABundle:   config.ParsedGeneralConfig.Git.CABundle,
+			RefSpecs:   []goGitConfig.RefSpec{pushRefSpec(branch, force)},
+		})
+	})
+}
+
+// nonFastForward reports whether a push was refused because the remote branch has commits the local
+// one doesn't. go-git says so in the message only : it doesn't wrap ErrNonFastForwardUpdate there.
+func nonFastForward(err error) bool {
+	return err != nil && strings.Contains(err.Error(), goGit.ErrNonFastForwardUpdate.Error())
+}
+
+func pushRefSpec(branch string, force bool) goGitConfig.RefSpec {
 	refSpec := "refs/heads/" + branch + ":refs/heads/" + branch
-	if branch != defaultBranchName {
+	if force {
 		refSpec = "+" + refSpec
 	}
 	return goGitConfig.RefSpec(refSpec)
+}
+
+// commitsNotByClusteraid fetches branch from origin and lists the commits on it, past the default
+// branch, that clusteraid didn't make : someone else's work, which replacing the branch would drop.
+func commitsNotByClusteraid(ctx context.Context,
+	repo *goGit.Repository, branch, defaultBranchName string, authMethod transport.AuthMethod,
+) ([]string, error) {
+	remoteRef := plumbing.NewRemoteReferenceName(goGit.DefaultRemoteName, branch)
+	releaseFetchTouch := requestTouchIfAuth(ctx, "fetch "+branch+" from "+originShortName(repo), authMethod)
+	err := retryGitOperation(ctx, "fetch the pull request branch", func() error {
+		return repo.FetchContext(ctx, &goGit.FetchOptions{
+			Auth:     authMethod,
+			CABundle: config.ParsedGeneralConfig.Git.CABundle,
+			RefSpecs: []goGitConfig.RefSpec{goGitConfig.RefSpec("+refs/heads/" + branch + ":" + remoteRef.String())},
+		})
+	})
+	releaseFetchTouch()
+	if err != nil && !errors.Is(err, goGit.NoErrAlreadyUpToDate) {
+		return nil, err
+	}
+
+	tipRef, err := repo.Reference(remoteRef, true)
+	if err != nil {
+		return nil, err
+	}
+	defaultRef, err := repo.Reference(plumbing.NewBranchReferenceName(defaultBranchName), true)
+	if err != nil {
+		return nil, err
+	}
+	defaultCommit, err := repo.CommitObject(defaultRef.Hash())
+	if err != nil {
+		return nil, err
+	}
+
+	// The commits reachable from the branch's tip and not from the default branch.
+	var others []string
+	seen := map[plumbing.Hash]bool{}
+	pending := []plumbing.Hash{tipRef.Hash()}
+	for len(pending) > 0 {
+		hash := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[hash] {
+			continue
+		}
+		seen[hash] = true
+		commit, err := repo.CommitObject(hash)
+		if err != nil {
+			return nil, err
+		}
+		onDefault, err := commit.IsAncestor(defaultCommit)
+		if err != nil {
+			return nil, err
+		}
+		if onDefault {
+			continue
+		}
+		if !madeByClusteraid(commit) {
+			others = append(others, hash.String()[:8])
+		}
+		pending = append(pending, commit.ParentHashes...)
+	}
+	return others, nil
+}
+
+// madeByClusteraid reports whether clusteraid made commit : see OperatorAttribution.
+func madeByClusteraid(commit *object.Commit) bool {
+	return commit.Author.Email == obmondoIdentityEmail ||
+		strings.Contains(commit.Message, "Co-Authored-By: "+obmondoIdentityName+" <"+obmondoIdentityEmail+">")
 }
 
 // commitWithGPGRetry wraps workTree.Commit so a transient GPG signing
@@ -283,7 +371,8 @@ func openAndMergeOnGitHub(ctx context.Context,
 		title, _, _ = strings.Cut(commit.Message, "\n")
 	}
 
-	prURL, err := githubapp.OpenAndMergePR(ctx, remote.Config().URLs[0], defaultBranchName, branch, title)
+	prURL, err := githubapp.OpenAndMergePR(ctx, remote.Config().URLs[0], defaultBranchName, branch,
+		commitHash.String(), title)
 	switch {
 	case err == nil:
 		return prURL, true

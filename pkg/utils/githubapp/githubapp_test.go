@@ -231,11 +231,12 @@ func TestOpenAndMergePR(t *testing.T) {
 					}
 					want := map[bool]string{false: "merge", true: "squash"}[tt.squashed]
 					assert.Equal(t, want, body["merge_method"])
+					assert.Equal(t, "c0ffee", body["sha"], "only the commit clusteraid pushed")
 					reply(tt.mergeStatus, tt.mergeBody)(w, r)
 				},
 			})
 
-			prURL, err := OpenAndMergePR(context.Background(), repoURL, "main", "kubeaid-demo-1", "add cluster")
+			prURL, err := OpenAndMergePR(context.Background(), repoURL, "main", "kubeaid-demo-1", "c0ffee", "add cluster")
 			assert.Equal(t, "https://github.com/acme/kubeaid-config/pull/7", prURL)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
@@ -508,7 +509,7 @@ func TestNewRepoURL(t *testing.T) {
 }
 
 func TestNotOnGitHub(t *testing.T) {
-	_, err := OpenAndMergePR(context.Background(), "git@gitea.example.com:acme/kubeaid-config.git", "main", "branch", "title")
+	_, err := OpenAndMergePR(context.Background(), "git@gitea.example.com:acme/kubeaid-config.git", "main", "branch", "c0ffee", "title")
 	assert.ErrorIs(t, err, ErrNotGitHub)
 	assert.False(t, Enabled("git@gitea.example.com:acme/kubeaid-config.git"))
 }

@@ -288,10 +288,11 @@ func openPR(ctx context.Context, repo repoRef, base, head, title string) (*githu
 	return pr, err
 }
 
-// OpenAndMergePR opens a pull request from head into base and merges it. prURL is set once the pull
-// request exists. The error is ErrNotMerged, with GitHub's reason, when it's open but GitHub won't
-// merge it, for example when branch protection wants a review.
-func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prURL string, err error) {
+// OpenAndMergePR opens a pull request from head into base and merges it, only while head is still at
+// headSHA, the commit just pushed : GitHub refuses the merge when someone pushed to it since. prURL is
+// set once the pull request exists. The error is ErrNotMerged, with GitHub's reason, when it's open
+// but GitHub won't merge it, for example when branch protection wants a review.
+func OpenAndMergePR(ctx context.Context, repoURL, base, head, headSHA, title string) (prURL string, err error) {
 	repo, err := parseRepo(repoURL)
 	if err != nil {
 		return "", err
@@ -308,7 +309,7 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prU
 	}
 	// A merge commit keeps clusteraid's own commit on base. A repo that allows none gets a squash
 	// merge, which WaitUntilPRMerged finds by content.
-	options := &github.PullRequestOptions{MergeMethod: "merge"}
+	options := &github.PullRequestOptions{MergeMethod: "merge", SHA: headSHA}
 	// Right after the pull request opens, GitHub may still be working out if it can merge it: its state
 	// is unknown, or a merge says it isn't mergeable. Anything else, like a required review, won't
 	// change by waiting.

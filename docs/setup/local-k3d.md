@@ -185,7 +185,8 @@ What happens:
    clone, and pushes it to the branch `kubeaid-<folder>-setup`, after the cluster's
    folder in the repo (`k8s/<folder>/`, the cluster name unless you set
    `forks.kubeaidConfig.directory`). A run after one that stopped replaces that
-   branch, so its open pull request is reused.
+   branch, so its open pull request is reused. When someone else has pushed to
+   it, the run stops and says so instead.
 3. It opens the pull request on GitHub and merges it. When it can't, for
    example with a build of your own or when the branch needs a review, it
    prints a box with the link and waits. Open the link, merge the pull request

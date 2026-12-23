@@ -335,6 +335,9 @@ func fetchPinnedRefSpec(ctx context.Context,
 // Initializes a repository locally, at the given path.
 // Adds the given remote repository as 'origin'.
 // Then creates and pushes an empty commit.
+//
+// It's built next to dirPath and moved there once pushed : a run that stops before the push leaves no
+// clone that looks finished while the remote is still empty, and the next run starts over.
 func initRepo(ctx context.Context,
 	dirPath,
 	originURL string,
@@ -342,8 +345,11 @@ func initRepo(ctx context.Context,
 ) *goGit.Repository {
 	slog.InfoContext(ctx, "Detected remote repository is empty! Initializing repo locally")
 
+	building := dirPath + ".init"
+	assert.AssertErrNil(ctx, os.RemoveAll(building), "Failed removing what an earlier run left of the new repo")
+
 	// Initialize repository locally.
-	repo, err := goGit.PlainInitWithOptions(dirPath, &goGit.PlainInitOptions{
+	repo, err := goGit.PlainInitWithOptions(building, &goGit.PlainInitOptions{
 		InitOptions: goGit.InitOptions{
 			DefaultBranch: plumbing.Main,
 		},
@@ -383,5 +389,10 @@ func initRepo(ctx context.Context,
 	releasePushTouch()
 	assert.AssertErrNil(ctx, err, "Failed pushing commit to upstream")
 
+	// A clone of the empty remote may have left an empty directory there : nothing to keep.
+	assert.AssertErrNil(ctx, os.RemoveAll(dirPath), "Failed clearing the clone's directory")
+	assert.AssertErrNil(ctx, os.Rename(building, dirPath), "Failed moving the new repo into place")
+	repo, err = goGit.PlainOpen(dirPath)
+	assert.AssertErrNil(ctx, err, "Failed opening the new repo")
 	return repo
 }
