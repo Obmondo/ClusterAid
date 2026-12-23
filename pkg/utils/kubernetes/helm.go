@@ -80,16 +80,18 @@ func (f *realHelmFactory) NewInstall(releaseName, namespace string) HelmInstallR
 	act.ReleaseName = releaseName
 	act.Namespace = namespace
 	act.CreateNamespace = true
-	act.Timeout = 10 * time.Minute
+	act.Timeout = helmTimeout
 	act.Wait = true
+	act.Labels = helmRunLabels()
 	return &reportingInstallRunner{HelmInstallRunner: act, actionConfig: f.cfg}
 }
 
 func (f *realHelmFactory) NewUpgrade(namespace string) HelmUpgradeRunner {
 	act := action.NewUpgrade(f.cfg)
 	act.Namespace = namespace
-	act.Timeout = 10 * time.Minute
+	act.Timeout = helmTimeout
 	act.Wait = true
+	act.Labels = helmRunLabels()
 	// MaxHistory caps how many release revisions Helm keeps. Without
 	// this, every upgrade adds a new revision to etcd indefinitely.
 	act.MaxHistory = 10
@@ -213,7 +215,8 @@ func helmInstallWithFactory(ctx context.Context, factory HelmActionFactory, args
 // Unlike `helm install`, `helm upgrade` works regardless of the
 // release's current status (deployed, failed, superseded — all fine).
 // Helm refuses a pending-* release, the lock a run that stopped mid-way,
-// like on Ctrl+C, leaves behind: it's marked failed first.
+// like on Ctrl+C, leaves behind: it's marked failed first, once
+// takeOverPending finds no run still working on it.
 //
 // Requires that the release already exists (caller's invariant);
 // returns an error otherwise instead of falling back to install.
@@ -230,9 +233,10 @@ func helmUpgradeWithFactory(ctx context.Context, factory HelmActionFactory, args
 		)
 	}
 
-	// ponytail: assumes one clusteraid run per cluster. A pending release from a run still going
-	// would be taken over; check the release's age if two runs ever share a cluster.
 	if existingHelmRelease.Info.Status.IsPending() {
+		if err := takeOverPending(existingHelmRelease); err != nil {
+			return err
+		}
 		slog.WarnContext(ctx, "An earlier run stopped while Helm was working on this release, taking it over",
 			slog.String("status", string(existingHelmRelease.Info.Status)),
 		)
