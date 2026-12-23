@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,7 +35,8 @@ func initialBackups() []initialBackup {
 		backups = append(backups, initialBackup{
 			description: "Velero backup",
 			take: func(ctx context.Context, clusterClient client.Client) error {
-				return kubernetes.CreateBackup(ctx, "init", clusterClient)
+				// A recovered cluster's Velero lists the old cluster's backups, its "init" one too.
+				return kubernetes.CreateBackup(ctx, fmt.Sprintf("init-%d", time.Now().Unix()), clusterClient)
 			},
 		})
 	}

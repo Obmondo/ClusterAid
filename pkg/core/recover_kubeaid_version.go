@@ -47,10 +47,15 @@ func checkKubeAidVersion(ctx context.Context, kubeAidVersion string) error {
 // kubeAidVersionTooOld reports whether kubeAidVersion is older than the oldest supported release.
 // known is false when it isn't a release number.
 func kubeAidVersionTooOld(kubeAidVersion string) (tooOld, known bool) {
+	return kubeAidVersionOlderThan(kubeAidVersion, constants.OldestSupportedKubeAidVersion)
+}
+
+// kubeAidVersionOlderThan reports whether kubeAidVersion is older than release. known is false
+// when it isn't a release number.
+func kubeAidVersionOlderThan(kubeAidVersion, release string) (older, known bool) {
 	parsed, err := version.ParseSemantic(strings.TrimPrefix(kubeAidVersion, "v"))
 	if err != nil {
 		return false, false
 	}
-	oldest := version.MustParseSemantic(constants.OldestSupportedKubeAidVersion)
-	return parsed.LessThan(oldest), true
+	return parsed.LessThan(version.MustParseSemantic(release)), true
 }

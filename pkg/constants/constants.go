@@ -52,6 +52,11 @@ const (
 // longer writes plugin images. Raise it whenever ClusterAid starts relying on a newer chart.
 const OldestSupportedKubeAidVersion = "41.1.0"
 
+// OldestDatabaseRecoveryKubeAidVersion is the first KubeAid release whose kubeaid-addons
+// recovers a Postgres database to a point in time (recover.targetTime), and gives the restored
+// database the owner and app Secret its app logs in with.
+const OldestDatabaseRecoveryKubeAidVersion = "42.1.0"
+
 // CLI flags.
 const (
 	FlagNameDebug = "debug"
