@@ -8,18 +8,21 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/hcloud"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Obmondo/clusteraid/pkg/config"
 )
 
 // TestPrivateIPOnNetwork pins down the pure helper that resolves the
 // server's private IP within a specific Hetzner network. Regression
 // test for the panic that fired on a fresh re-run after the operator
-// deleted the NAT gateway from the Hetzner console: the previous
+// deleted the bastion host from the Hetzner console: the previous
 // code blindly indexed `server.PrivateNet[0].IP` and crashed when
 // hcloud's Server.GetByName / Server.Create response came back with
 // the attachment not yet populated.
@@ -95,7 +98,7 @@ func TestPrivateIPOnNetwork(t *testing.T) {
 }
 
 // TestEnsureServerAttachedToNetwork exercises the poll-then-attach
-// fallback that ensureNATRouteOnNetwork relies on. Mirrors the
+// fallback that CreateBastionHost relies on. Mirrors the
 // scenarios that cause the original `server.PrivateNet[0]` panic.
 func TestEnsureServerAttachedToNetwork(t *testing.T) {
 	// Drives the GetByID poll cadence. With the real 2s tick this
@@ -164,7 +167,7 @@ func TestEnsureServerAttachedToNetwork(t *testing.T) {
 					return nil, nil, fmt.Errorf("api unavailable")
 				},
 			},
-			wantErrMsg:   "re-fetching NAT gateway server",
+			wantErrMsg:   "re-fetching bastion host",
 			wantGetCalls: 1,
 		},
 	}
@@ -360,6 +363,154 @@ func TestGetHCloudServerIDsForCluster(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantIDs, got)
+		})
+	}
+}
+
+// newTestHCloudClient returns an HCloud client talking to a fake API which only
+// knows about the SSH key with the given name.
+func newTestHCloudClient(t *testing.T, sshKeyName string, sshKeyID int) *hcloud.Client {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/ssh_keys", r.URL.Path)
+		assert.Equal(t, sshKeyName, r.URL.Query().Get("name"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ssh_keys":[{"id":%d,"name":%q}]}`, sshKeyID, sshKeyName)
+	}))
+	t.Cleanup(server.Close)
+
+	return hcloud.NewClient(hcloud.WithEndpoint(server.URL), hcloud.WithToken("test"))
+}
+
+// Mutates config.ParsedGeneralConfig — sequential only.
+func TestCreateBastionHost(t *testing.T) {
+	const (
+		networkID = 42
+		sshKeyID  = 7
+	)
+
+	saved := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = saved })
+	config.ParsedGeneralConfig = &config.GeneralConfig{
+		Cluster: config.ClusterConfig{Name: "demo"},
+		Cloud: config.CloudConfig{
+			Hetzner: &config.HetznerConfig{
+				SSHKeyPair: config.HetznerSSHKeyPair{Name: "demo-key"},
+				HCloud:     &config.HCloudConfig{BastionServerType: "cpx22"},
+			},
+		},
+	}
+
+	bastion := &hcloud.Server{
+		ID:   1,
+		Name: "demo-bastion",
+		PrivateNet: []hcloud.ServerPrivateNet{
+			{Network: &hcloud.Network{ID: networkID}, IP: net.IPv4(10, 0, 0, 2)},
+		},
+	}
+
+	t.Run("creates a protected server with a public IPv4 on the network", func(t *testing.T) {
+		var created []hcloud.ServerCreateOpts
+		var protection hcloud.ServerChangeProtectionOpts
+
+		h := &Hetzner{
+			hcloudClient: newTestHCloudClient(t, "demo-key", sshKeyID),
+			serverClient: &fakeServerClient{
+				createFn: func(_ context.Context, opts hcloud.ServerCreateOpts) (hcloud.ServerCreateResult, *hcloud.Response, error) {
+					created = append(created, opts)
+					// Out of stock at the first location.
+					if len(created) == 1 {
+						return hcloud.ServerCreateResult{}, nil, hcloud.Error{Code: hcloud.ErrorCodeResourceUnavailable}
+					}
+					return hcloud.ServerCreateResult{Server: bastion}, hcloudResponse(http.StatusCreated), nil
+				},
+				changeProtectionFn: func(_ context.Context, _ *hcloud.Server, opts hcloud.ServerChangeProtectionOpts) (*hcloud.Action, *hcloud.Response, error) {
+					protection = opts
+					return nil, hcloudResponse(http.StatusCreated), nil
+				},
+			},
+		}
+
+		require.NoError(t, h.CreateBastionHost(context.Background(), networkID))
+
+		require.Len(t, created, 2)
+		assert.NotEqual(t, created[0].Location.Name, created[1].Location.Name)
+
+		opts := created[1]
+		assert.Equal(t, "demo-bastion", opts.Name)
+		assert.Equal(t, "cpx22", opts.ServerType.Name)
+		assert.True(t, opts.PublicNet.EnableIPv4)
+		assert.Equal(t, "owned", opts.Labels["caph-cluster-demo"])
+		require.Len(t, opts.SSHKeys, 1)
+		assert.Equal(t, sshKeyID, opts.SSHKeys[0].ID)
+		require.Len(t, opts.Networks, 1)
+		assert.Equal(t, networkID, opts.Networks[0].ID)
+
+		require.NotNil(t, protection.Delete)
+		require.NotNil(t, protection.Rebuild)
+		assert.True(t, *protection.Delete)
+		assert.True(t, *protection.Rebuild)
+	})
+
+	t.Run("reuses the existing server", func(t *testing.T) {
+		h := &Hetzner{
+			serverClient: &fakeServerClient{
+				getByNameFn: func(_ context.Context, name string) (*hcloud.Server, *hcloud.Response, error) {
+					assert.Equal(t, "demo-bastion", name)
+					return bastion, hcloudResponse(http.StatusOK), nil
+				},
+				createFn: func(_ context.Context, _ hcloud.ServerCreateOpts) (hcloud.ServerCreateResult, *hcloud.Response, error) {
+					t.Error("must not create a second bastion host")
+					return hcloud.ServerCreateResult{}, nil, fmt.Errorf("unexpected call")
+				},
+			},
+		}
+
+		require.NoError(t, h.CreateBastionHost(context.Background(), networkID))
+	})
+}
+
+// The NAT gateway of a cluster bootstrapped before the bastion host replaced it
+// must still lose its deletion protection, or else CAPH can't delete it.
+//
+// Mutates config.ParsedGeneralConfig — sequential only.
+func TestDisableDeletionProtectionServers(t *testing.T) {
+	saved := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = saved })
+	config.ParsedGeneralConfig = &config.GeneralConfig{Cluster: config.ClusterConfig{Name: "demo"}}
+
+	for _, existing := range []string{"demo-bastion", "demo-nat-gateway"} {
+		t.Run(existing, func(t *testing.T) {
+			var unprotected []string
+
+			h := &Hetzner{
+				loadBalancerClient: &fakeLoadBalancerClient{
+					getFn: func(_ context.Context, _ string) (*hcloud.LoadBalancer, *hcloud.Response, error) {
+						return nil, hcloudResponse(http.StatusOK), nil
+					},
+				},
+				serverClient: &fakeServerClient{
+					getByNameFn: func(_ context.Context, name string) (*hcloud.Server, *hcloud.Response, error) {
+						if name != existing {
+							return nil, hcloudResponse(http.StatusOK), nil
+						}
+						return &hcloud.Server{
+							Name:       name,
+							Protection: hcloud.ServerProtection{Delete: true, Rebuild: true},
+						}, hcloudResponse(http.StatusOK), nil
+					},
+					changeProtectionFn: func(_ context.Context, server *hcloud.Server, opts hcloud.ServerChangeProtectionOpts) (*hcloud.Action, *hcloud.Response, error) {
+						assert.False(t, *opts.Delete)
+						assert.False(t, *opts.Rebuild)
+						unprotected = append(unprotected, server.Name)
+						return nil, hcloudResponse(http.StatusCreated), nil
+					},
+				},
+			}
+
+			require.NoError(t, h.DisableDeletionProtection(context.Background()))
+			assert.Equal(t, []string{existing}, unprotected)
 		})
 	}
 }

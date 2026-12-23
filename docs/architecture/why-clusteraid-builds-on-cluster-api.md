@@ -35,7 +35,7 @@ ClusterAid does not reimplement CAPI reconciliation or `clusterctl move`.
 For Cluster API providers, bootstrap works like this:
 
 1. Prepare any prerequisites that CAPI cannot create itself. The Hetzner path
-   includes network, SSH, NAT, VSwitch, Robot operating-system installation,
+   includes network, SSH, bastion host, VSwitch, Robot operating-system installation,
    storage-plan, and control-plane load-balancer work.
 2. Clone the user's KubeAid Config repository and create a local K3D
    management cluster.
@@ -61,7 +61,7 @@ choices that `clusterctl` does not make:
 | ClusterAid behavior | Why ClusterAid owns it |
 | --- | --- |
 | `general.yaml`, `secrets.yaml`, prompts, defaults, validation, and resume behavior | This is ClusterAid's configuration API. |
-| Hetzner networks, NAT, VSwitches, Robot provisioning, and load-balancer preparation | Another CAPH user may use Terraform, Crossplane, existing network infrastructure, or a different bootstrap design. |
+| Hetzner networks, bastion host, VSwitches, Robot provisioning, and load-balancer preparation | Another CAPH user may use Terraform, Crossplane, existing network infrastructure, or a different bootstrap design. |
 | KubeAid Config repository cloning, rendering, commits, pushes, and Git authentication | Cluster API does not require Git or prescribe a repository layout. |
 | Argo CD, Sealed Secrets, Cilium, cert-manager, monitoring, storage, backup, and application sync order | These are KubeAid platform components. Other CAPI users may use Flux, another CNI, different secret handling, or no platform layer. |
 | KubeOne for generic SSH-only bare metal | This path is intentionally outside Cluster API. |

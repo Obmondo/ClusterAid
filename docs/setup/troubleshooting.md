@@ -43,11 +43,10 @@ rejected on sync.
 `Phase=Provisioned` + `InfrastructureReady=true` means the server is up but kubeadm
 hasn't finished on the node.
 
-A VPN cluster has no public IPv4 on the control plane, so SSH in via the NAT gateway
-and inspect:
+SSH into the control-plane node via the bastion host (`<cluster-name>-bastion`) and inspect:
 
 ```bash
-ssh -J root@<nat-gateway-public-ip> root@<cp-private-ip>
+ssh -J root@<bastion-public-ip> root@<cp-private-ip>
 cloud-init status
 tail -100 /var/log/cloud-init-output.log
 journalctl -u kubelet -n 100 --no-pager
@@ -55,9 +54,10 @@ ls /etc/kubernetes/    # admin.conf appears only once kubeadm init finishes
 crictl ps -a           # are the kube-apiserver / etcd static pods running?
 ```
 
-Common causes: a stalled image pull, an etcd port-bind failure, or a cert SAN mismatch.
+Common causes: no internet egress (HCloud nodes use their own public IPv4 for it, which
+needs KubeAid 38.0.1 or newer), a stalled image pull, an etcd port-bind failure, or a cert SAN mismatch.
 
-### NAT gateway deleted manually from the HCloud console
+### Bastion host deleted manually from the HCloud console
 
 `clusteraid` recreates it on the next run. Note that Hetzner's deletion-protection
 toggle must set `delete` and `rebuild` together — if your `clusteraid` predates that

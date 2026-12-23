@@ -24,9 +24,7 @@ type serverTypeClient interface {
 
 type networkClient interface {
 	Get(ctx context.Context, idOrName string) (*hcloud.Network, *hcloud.Response, error)
-	GetByID(ctx context.Context, id int) (*hcloud.Network, *hcloud.Response, error)
 	Create(ctx context.Context, opts hcloud.NetworkCreateOpts) (*hcloud.Network, *hcloud.Response, error)
-	AddRoute(ctx context.Context, network *hcloud.Network, opts hcloud.NetworkAddRouteOpts) (*hcloud.Action, *hcloud.Response, error)
 }
 
 //nolint:dupl // structurally similar to the fakeServerClient test double by nature — an interface and its mock can't be deduplicated.

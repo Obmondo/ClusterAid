@@ -21,14 +21,14 @@ flowchart TD
 
             LB["Internal Load Balancer - TCP 6443"]
             VPN_Node["Single-Node VPN Cluster - Control Plane & Worker"]
-            NAT["NAT Gateway - Provides outbound internet"]
+            Bastion["Bastion Host - SSH jump host"]
 
             LB -- "Ingress: Kubernetes API traffic" --> VPN_Node
-            VPN_Node -- "Egress: default route 0.0.0.0/0" --> NAT
+            Bastion -- "SSH over private IP" --> VPN_Node
         end
 
         Internet((Internet))
-        NAT -- "Egress: NAT / masquerade" --> Internet
+        VPN_Node -- "Egress: own public IPv4" --> Internet
     end
 
     subgraph Peer_Workloads [Peered Workload Networks - multiple clusters]
@@ -40,19 +40,20 @@ flowchart TD
     end
 
     Admin -. "Ingress: API access over private IP" .-> LB
+    Admin -. "SSH" .-> Bastion
     Peer_Workloads == "Ingress to VPN: private workload traffic over shared VPN / peering path" ==> VPN_Node
     VPN_Node -- "Egress from VPN: routed private responses over shared VPN / peering path" --> Peer_Workloads
 
     classDef node fill:#ecfeff,stroke:#0891b2,stroke-width:2px,color:#083344;
     classDef workload fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#052e16;
     classDef lb fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#451a03;
-    classDef nat fill:#fdf4ff,stroke:#a21caf,stroke-width:2px,color:#3b0764;
+    classDef bastion fill:#fdf4ff,stroke:#a21caf,stroke-width:2px,color:#3b0764;
     classDef net fill:#ffffff,stroke:#16a34a,stroke-width:2px,stroke-dasharray: 5 5;
 
     class VPN_Node node;
     class Workload_A,Workload_B,Workload_C workload;
     class LB lb;
-    class NAT nat;
+    class Bastion bastion;
     class Private_Network,Peer_Workloads net;
 ```
 
@@ -66,10 +67,11 @@ The VPN cluster relies on several infrastructural elements. These elements are o
 * **Config Reference**: `general.yaml` under `cloud.hetzner.hcloud.hetznerNetwork`.
 * **Helm Reference**: `argocd-helm-charts/capi-cluster/charts/hetzner/templates/HetznerCluster.yaml`. The `HetznerCluster` custom resource (CR) instructs ClusterAPI to use the pre-provisioned network (`spec.hcloudNetwork.enabled: true`).
 
-### B. NAT Gateway
-* **Purpose**: Since nodes are often placed in a private network without public IPv4, a NAT Gateway is required to provide outbound internet access (e.g., pulling container images).
-* **Code Reference (clusteraid)**: `pkg/cloud/hetzner/server.go` -> `CreateNATGateway()`. Provisions a small `cpx22` VM (configurable via `cloud.hetzner.hcloud.natGatewayServerType`), configures `iptables` for `MASQUERADE`, and adds a `0.0.0.0/0` route via this server in the Hetzner Network.
-* **Helm Reference**: `argocd-helm-charts/capi-cluster/charts/hetzner/templates/KubeadmConfigTemplate.yaml`. Nodes run a `preKubeadmCommand` script (`/connect-nat-gateway.sh`) to route default traffic through the NAT Gateway.
+### B. Bastion Host
+* **Purpose**: An SSH jump host into the cluster's nodes, over the private network: `ssh -J root@<bastion-public-ip> root@<node-private-ip>`. No cluster traffic goes through it.
+* **Code Reference (clusteraid)**: `pkg/cloud/hetzner/server.go` -> `CreateBastionHost()`. Provisions a small `cpx22` VM named `<cluster-name>-bastion` (configurable via `cloud.hetzner.hcloud.bastionServerType`), attached to the Hetzner Network. Skipped when the only node is a public control-plane node (one replica, no HCloud node-groups, no `hcloudVPNCluster`), as that node isn't on the private network.
+* **Internet egress**: Every HCloud node has its own public IPv4 and uses it for outbound internet access (e.g., pulling container images). This needs KubeAid 38.0.1 or newer; with older versions, nodes expect a NAT gateway, which clusteraid no longer creates.
+* **Helm Reference**: `argocd-helm-charts/capi-cluster/charts/hetzner/templates/HCloudMachineTemplate.yaml` (`publicNetwork.enableIPv4: true`).
 
 ### C. Single-Node Control Plane
 * **Purpose**: The Kubernetes control plane. By specifying `replicas: 1` and omitting node groups, this node also acts as the sole worker node.

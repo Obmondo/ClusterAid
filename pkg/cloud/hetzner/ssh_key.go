@@ -23,7 +23,7 @@ import (
 // entry), the existing entry is reused — Hetzner authenticates by
 // key material, not label. The in-memory cfg.SSHKeyPair.Name is
 // updated to match the existing entry so downstream readers
-// (CAPH chart values, the SealedSecret, NAT-gateway server
+// (CAPH chart values, the SealedSecret, bastion host
 // creation) all look up the right name.
 func (h *Hetzner) CreateHCloudSSHKey(ctx context.Context, name string, sshKeyPair config.SSHKeyPairConfig) error {
 	sshKeys, response, err := h.hcloudClient.SSHKey.List(ctx, hcloud.SSHKeyListOpts{})

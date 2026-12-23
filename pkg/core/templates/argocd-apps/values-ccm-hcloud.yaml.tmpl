@@ -1,6 +1,7 @@
-{{- /* $privateNodes: HCloud nodes that live on the private Hetzner Network
-     with no public interface (vpn / workload behind a VPN). The single
-     public CP node is the exception — public IPv4, no private network. */ -}}
+{{- /* $privateNodes: HCloud nodes that talk to each other over the private
+     Hetzner Network (vpn / workload behind a VPN); their public IPv4 is only
+     for internet egress. The single public CP node is the exception — it has
+     no private network. */ -}}
 {{- $privateNodes := (and (or (eq .ClusterConfig.Type "vpn") (and (eq .ClusterConfig.Type "workload") .HetznerConfig.HCloudVPNCluster)) (not .HCloudSingleNodePublic)) -}}
 ---
 ccm-hetzner:
@@ -25,7 +26,7 @@ ccm-hetzner:
            VPN only — a vpn cluster's own LBs (Keycloak / NetBird ingress)
            must keep a public frontend.
            USE_PRIVATE_IP (LB target attachment) covers all private nodes —
-           they have no public interface to attach over. */}}
+           LB traffic to them stays on the private network. */}}
     {{- if (and (eq .ClusterConfig.Type "workload") .HetznerConfig.HCloudVPNCluster) }}
     HCLOUD_LOAD_BALANCERS_DISABLE_PUBLIC_NETWORK:
       value: "true"

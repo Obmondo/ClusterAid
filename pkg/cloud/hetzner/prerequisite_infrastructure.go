@@ -85,18 +85,17 @@ func (h *Hetzner) ProvisionPrerequisiteInfrastructure(ctx context.Context) error
 		}
 		bar.Substep("Registered HCloud SSH key")
 
-		// Create the NAT gateway BEFORE the LB pre-create + DNS-wait
-		// block. NAT only depends on the Hetzner network + SSH key,
-		// not on the LB or on DNS resolution; running it earlier means
-		// the operator isn't watching the spinner spend an extra
-		// minute provisioning NAT after they've finished pasting DNS
-		// A records.
+		// Create the bastion host BEFORE the LB pre-create + DNS-wait
+		// block. It only depends on the Hetzner network + SSH key, not
+		// on the LB or on DNS resolution, and having it up early lets
+		// the operator SSH into a node that gets stuck coming up.
 		//
 		// Skipped for the single-node public control-plane topology: the
-		// lone node egresses over its own public IPv4 — no NAT needed.
+		// lone node isn't on the private network, so the operator SSHes
+		// straight to its public IPv4.
 		if !config.HCloudSingleNodePublic() {
-			if err := h.CreateNATGateway(ctx, network.ID); err != nil {
-				return fmt.Errorf("creating NAT gateway: %w", err)
+			if err := h.CreateBastionHost(ctx, network.ID); err != nil {
+				return fmt.Errorf("creating bastion host: %w", err)
 			}
 		}
 

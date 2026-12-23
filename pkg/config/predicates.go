@@ -89,11 +89,11 @@ func CoturnFloatingIPEnabled() bool {
 
 // HCloudSingleNodePublic reports whether this is the single-node public
 // control-plane topology: pure-HCloud, one CP replica, no HCloud worker
-// node-groups — any cluster.type. clusteraid then skips the NAT gateway +
+// node-groups — any cluster.type. clusteraid then skips the bastion host +
 // control-plane LB and puts the lone node on a public IPv4, reached via the
 // operator's api DNS name. Excluded: hybrid (private network to bare-metal
 // workers) and workloads behind an existing VPN (hcloudVPNCluster set) — both
-// stay private; a worker node-group would need the NAT gateway for egress.
+// use the private network, as does any cluster with a worker node-group.
 func HCloudSingleNodePublic() bool {
 	hetzner := ParsedGeneralConfig.Cloud.Hetzner
 	if hetzner == nil || hetzner.Mode != constants.HetznerModeHCloud {

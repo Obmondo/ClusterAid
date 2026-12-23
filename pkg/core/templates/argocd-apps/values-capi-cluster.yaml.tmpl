@@ -155,9 +155,8 @@ provider:
 hetzner:
   mode: {{ .HetznerConfig.Mode }}
   {{- if .HCloudSingleNodePublic }}
-  {{- /* Single public control-plane node: no private HCloud network, no NAT.
-       network.type=public flips the CP HCloudMachineTemplate to a public IPv4
-       and drops the HetznerCluster hcloudNetwork block. */}}
+  {{- /* Single public control-plane node: no private HCloud network.
+       network.type=public drops the HetznerCluster hcloudNetwork block. */}}
   network:
     type: public
   {{- end }}

@@ -144,9 +144,9 @@ func (h *Hetzner) reconcileExistingControlPlaneLB(ctx context.Context,
 //  2. A label-selector target keyed on `caph-cluster-<name>=owned`
 //     AND `machine_type=control_plane`. CAPH stamps both labels on the
 //     HCloud servers it creates for the control plane (server.go:1569
-//     in CAPH v1.1.0-alpha.5); the clusteraid-managed NAT gateway
+//     in CAPH v1.1.0-alpha.5); the clusteraid-managed bastion host
 //     only has the first label, so the `machine_type` half ensures we
-//     don't accidentally route apiserver traffic to the NAT gateway.
+//     don't accidentally route apiserver traffic to the bastion host.
 //     UsePrivateIP=true because we're talking to backends across the
 //     attached Hetzner Network.
 //

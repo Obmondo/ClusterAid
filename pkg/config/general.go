@@ -418,8 +418,8 @@ type (
 	SSHKeyPairConfig struct {
 		// PrivateKeyFilePath is the on-disk SSH private key
 		// clusteraid reads to derive PublicKey + Fingerprint and
-		// (for cloud-side SSH connections like the Hetzner NAT
-		// gateway setup) to authenticate the SSH session. Required
+		// (for SSH connections, like those to Hetzner bare-metal
+		// servers) to authenticate the SSH session. Required
 		// when UseSSHAgent is false, and asked for on a terminal if
 		// empty; ignored when UseSSHAgent is true (the agent owns
 		// the private key — yubikey case — so there's nothing on
@@ -611,12 +611,12 @@ type (
 		Zone      string `yaml:"zone"      validate:"notblank"`
 		ImageName string `yaml:"imageName" validate:"notblank" default:"ubuntu-26.04"`
 
-		// NATGatewayServerType is the HCloud server type for the NAT gateway
-		// that fronts the private network during bootstrap. cpx22 is a small,
-		// cost-optimised x86 box — ample for NAT. Override it if cpx22 is out
-		// of stock / not offered in your locations, or you need more throughput
+		// BastionServerType is the HCloud server type for the bastion host : the
+		// SSH jump host into the cluster's nodes. cpx22 is a small,
+		// cost-optimised x86 box — ample for SSH. Override it if cpx22 is out
+		// of stock / not offered in your locations
 		// (`hcloud server-type list` shows what's available).
-		NATGatewayServerType string `yaml:"natGatewayServerType" validate:"notblank" default:"cpx22"`
+		BastionServerType string `yaml:"bastionServerType" validate:"notblank" default:"cpx22"`
 
 		// Hetzner Network specific details.
 		HetznerNetwork HetznerNetworkConfig `yaml:"hetznerNetwork" validate:"required"`

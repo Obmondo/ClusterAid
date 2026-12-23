@@ -259,8 +259,7 @@ func (h *Hetzner) waitForHBMSReachable(
 // Auth: the pool's opener supplies both the agent socket (yubikey-
 // resident keys — operator's PrivateKey is empty in that case; see
 // parser.hydrateSSHKeyPairFromAgent) AND the supplied PrivateKey bytes
-// (file-based key path). Same shape as waitForNATGatewaySSH in
-// server.go.
+// (file-based key path).
 func (h *Hetzner) isHBMSReachable(ctx context.Context, address, privateKey string) bool {
 	if !isTCPPortOpen(ctx, address, 22, 3*time.Second) {
 		return false
