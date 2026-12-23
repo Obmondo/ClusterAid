@@ -14,12 +14,36 @@ Go's template engine emits them verbatim into the rendered YAML.
 */ -}}
 global:
   postgresql:
-    # Pinned off in clusteraid's overlay so the bootstrap doesn't depend
-    # on the cluster's kubeaid chart version carrying the chart-side
-    # default. TODO: make this a config toggle when clusteraid grows
-    # backup support.
+{{- with .NetBirdDatabaseBackup }}
+    revision: {{ .Revision }}
+    backups:
+      enabled: true
+      schedule: "0 0 2 * * *"
+      retentionPolicy: 30d
+      provider: aws
+      destinationPath: {{ .DestinationPath }}
+      {{- with .Endpoint }}
+      endpointURL: {{ . }}
+      {{- end }}
+      aws:
+        enableKube2IAMIntegration: false
+    logicalbackup:
+      enabled: true
+      schedule: "0 3 * * *"
+      provider: s3
+      s3bucket: {{ .Bucket }}
+      {{- with .Endpoint }}
+      s3endpoint: {{ . }}
+      {{- end }}
+      s3region: {{ .Region }}
+      s3bucketscopesuffix: {{ .Instance }}
+      retention: 30 days
+      pgversion: "18"
+{{- else }}
+    {{- /* Off unless general.yaml sets database backups, whatever the chart version's default. */}}
     backups:
       enabled: false
+{{- end }}
 
 netbird:
   fullnameOverride: netbird

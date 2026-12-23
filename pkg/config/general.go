@@ -427,6 +427,29 @@ type (
 		// SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means
 		// us-east-1, which most S3 stores other than AWS accept.
 		SealedSecretsBackupsRegion string `yaml:"sealedSecretsBackupsRegion"`
+
+		// DatabaseBackups is where the Postgres databases ClusterAid sets up, Keycloak's and
+		// NetBird's, keep their backups. Its keys are in secrets.yaml, under
+		// disasterRecovery.databaseBackups.
+		DatabaseBackups *DatabaseBackupsConfig `yaml:"databaseBackups"`
+	}
+
+	// DatabaseBackupsConfig is the bucket each database backs up to, in its own folder
+	// cnpg/<instance>/: point-in-time backups (base backups and WAL) in revision-N/, and
+	// nightly dumps in logical_backups/.
+	DatabaseBackupsConfig struct {
+		// Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.
+		Endpoint string `yaml:"endpoint" validate:"omitempty,url"`
+
+		BucketName string `yaml:"bucketName" validate:"required"`
+
+		// Region is the bucket's region. Empty means us-east-1.
+		Region string `yaml:"region"`
+
+		// Revisions is the point-in-time folder, revision-N, each database archives into,
+		// by instance name (keycloak, netbird). A database missing here uses 1. Recovery
+		// raises it, because a new database refuses to archive into a folder that holds backups.
+		Revisions map[string]int `yaml:"revisions" validate:"dive,gte=0"`
 	}
 
 	SSHKeyPairConfig struct {

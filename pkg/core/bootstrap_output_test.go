@@ -63,6 +63,15 @@ func TestBootstrapStepCount(t *testing.T) {
 	withDisasterRecovery := &config.GeneralConfig{
 		Cloud: config.CloudConfig{DisasterRecovery: &config.DisasterRecoveryConfig{}},
 	}
+	withDatabaseBackups := &config.GeneralConfig{
+		Cluster: config.ClusterConfig{
+			Type:     constants.ClusterTypeVPN,
+			Keycloak: &config.KeycloakConfig{Mode: constants.KeycloakModeManaged},
+		},
+		Cloud: config.CloudConfig{DisasterRecovery: &config.DisasterRecoveryConfig{
+			DatabaseBackups: &config.DatabaseBackupsConfig{BucketName: "demo-backups"},
+		}},
+	}
 
 	tests := []struct {
 		name                   string
@@ -97,9 +106,17 @@ func TestBootstrapStepCount(t *testing.T) {
 			want:          6,
 		},
 		{
+			// Nothing to back up yet: Hetzner has no Velero, and no bucket is set.
 			name:          "Hetzner with disaster recovery",
 			provider:      constants.CloudProviderHetzner,
 			generalConfig: withDisasterRecovery,
+			want:          7,
+		},
+		{
+			// Then the first database backups.
+			name:          "Hetzner VPN cluster with database backups",
+			provider:      constants.CloudProviderHetzner,
+			generalConfig: withDatabaseBackups,
 			want:          8,
 		},
 		{

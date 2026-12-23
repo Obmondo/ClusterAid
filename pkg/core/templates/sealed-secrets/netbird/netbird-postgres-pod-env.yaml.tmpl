@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  {{- /* Nightly dumps: kubeaid-addons' logical-backup CronJob reads this Secret. */}}
+  name: netbird-postgres-pod-env
+  namespace: netbird
+  labels:
+    kubeaid.io/managed-by: kubeaid
+type: Opaque
+stringData:
+  AWS_ACCESS_KEY_ID: {{ .NetBirdDatabaseBackup.AccessKeyID | quote }}
+  AWS_SECRET_ACCESS_KEY: {{ .NetBirdDatabaseBackup.SecretAccessKey | quote }}

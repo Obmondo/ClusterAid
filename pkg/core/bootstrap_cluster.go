@@ -196,33 +196,15 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	err = kubernetes.SyncAllArgoCDApps(ctx, args.SkipMonitoringSetup, orderedApps)
 	assert.AssertErrNil(ctx, err, "Failed syncing all ArgoCD apps")
 
-	// When we have setup Disaster Recovery,
-	// trigger the first Velero and SealedSecret backups.
-	if disasterRecoveryEnabled() {
+	if backups := initialBackups(); len(backups) > 0 {
 		bar.Describe("Creating initial backups")
-
-		// Create the first Velero backup.
-		releaseVelero := bar.InProgress("Creating initial Velero backup")
-		veleroErr := kubernetes.CreateBackup(ctx, "init", mainClusterClient)
-		releaseVelero()
-		if veleroErr != nil {
-			assert.AssertErrNil(ctx, veleroErr, "Failed creating initial Velero backup")
+		for _, backup := range backups {
+			release := bar.InProgress("Starting the first " + backup.description)
+			err := backup.take(ctx, mainClusterClient)
+			release()
+			assert.AssertErrNil(ctx, err, "Failed starting the first "+backup.description)
+			bar.Substep("Started the first " + backup.description)
 		}
-		bar.Substep("Created initial Velero backup")
-
-		// Create first Sealed Secrets backup.
-		releaseSS := bar.InProgress("Triggering Sealed Secrets backup CRONJob")
-		err = kubernetes.TriggerCRONJob(
-			ctx,
-			types.NamespacedName{
-				Name:      constants.CRONJobNameBackupSealedSecrets,
-				Namespace: constants.NamespaceSealedSecrets,
-			},
-			mainClusterClient,
-		)
-		releaseSS()
-		assert.AssertErrNil(ctx, err, "Failed triggering Sealed Secrets backup CRONJob")
-		bar.Substep("Triggered Sealed Secrets backup CRONJob")
 	}
 
 	// Read the Keycloak admin password while kube-apiserver is still
@@ -371,7 +353,7 @@ func bootstrapStepCount(args BootstrapClusterArgs) int {
 	}
 
 	steps++ // Syncing ArgoCD applications.
-	if disasterRecoveryEnabled() {
+	if len(initialBackups()) > 0 {
 		steps++ // Creating initial backups.
 	}
 	return steps

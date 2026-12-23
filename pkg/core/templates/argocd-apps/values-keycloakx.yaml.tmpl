@@ -16,3 +16,37 @@ keycloakx:
 
   adminSecret:
     name: keycloak-admin
+
+global:
+  postgresql:
+{{- with .KeycloakDatabaseBackup }}
+    revision: {{ .Revision }}
+    backups:
+      enabled: true
+      schedule: "0 0 2 * * *"
+      retentionPolicy: 30d
+      provider: aws
+      destinationPath: {{ .DestinationPath }}
+      {{- with .Endpoint }}
+      endpointURL: {{ . }}
+      {{- end }}
+      aws:
+        enableKube2IAMIntegration: false
+    logicalbackup:
+      enabled: true
+      schedule: "0 3 * * *"
+      provider: s3
+      s3bucket: {{ .Bucket }}
+      {{- with .Endpoint }}
+      s3endpoint: {{ . }}
+      {{- end }}
+      s3region: {{ .Region }}
+      s3bucketscopesuffix: {{ .Instance }}
+      retention: 30 days
+      pgversion: "18"
+{{- else }}
+    {{- /* The chart's own defaults back up through kube2iam with no destination, which
+         CNPG can't archive to. */}}
+    backups:
+      enabled: false
+{{- end }}

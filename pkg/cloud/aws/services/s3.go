@@ -15,6 +15,7 @@ import (
 	"github.com/sagikazarmark/slog-shim"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
@@ -35,7 +36,7 @@ func CreateS3Bucket(ctx context.Context, s3Client S3API, name string) error {
 	createBucketInput := &s3.CreateBucketInput{
 		Bucket: aws.String(name),
 	}
-	if config.ParsedGeneralConfig.Cloud.AWS.Region != defaultS3Region {
+	if config.ParsedGeneralConfig.Cloud.AWS.Region != constants.DefaultS3Region {
 		createBucketInput.CreateBucketConfiguration = &s3Types.CreateBucketConfiguration{
 			LocationConstraint: s3Types.BucketLocationConstraint(
 				config.ParsedGeneralConfig.Cloud.AWS.Region,
@@ -128,10 +129,6 @@ func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key stri
 	return objectstore.Gunzip(output.Body)
 }
 
-// defaultS3Region is AWS's first region: a bucket there takes no location constraint, and most S3
-// stores other than AWS accept it as their region.
-const defaultS3Region = "us-east-1"
-
 // S3Location is a bucket on any S3 store, with keys that read it.
 type S3Location struct {
 	// Endpoint is the store's URL, such as https://s3.example.com. Empty means AWS.
@@ -149,7 +146,7 @@ type S3Location struct {
 func NewS3Client(location S3Location) *s3.Client {
 	region := location.Region
 	if region == "" {
-		region = defaultS3Region
+		region = constants.DefaultS3Region
 	}
 
 	options := s3.Options{

@@ -396,6 +396,24 @@ var KeycloakManagedSecretTemplateNames = []string{
 	"sealed-secrets/keycloakx/keycloak-admin.yaml.tmpl",
 }
 
+// Database backup keys, one Secret for each reader: kubeaid-addons' ObjectStore for
+// point-in-time backups, and its logical-backup CronJob for dumps. Only when general.yaml
+// sets database backups.
+var (
+	KeycloakDatabaseBackupSecretTemplateNames = []string{
+		"sealed-secrets/keycloakx/keycloak-pgsql-backup-creds.yaml.tmpl",
+		"sealed-secrets/keycloakx/keycloak-postgres-pod-env.yaml.tmpl",
+	}
+	NetBirdDatabaseBackupSecretTemplateNames = []string{
+		"sealed-secrets/netbird/netbird-pgsql-backup-creds.yaml.tmpl",
+		"sealed-secrets/netbird/netbird-postgres-pod-env.yaml.tmpl",
+	}
+)
+
+// SealedSecretsBackupKeysSecretTemplateName holds the static keys the sealed-secrets key
+// backup writes with. Only when secrets.yaml has them.
+const SealedSecretsBackupKeysSecretTemplateName = "sealed-secrets/sealed-secrets/backup-sealed-secrets-s3-credentials.yaml.tmpl"
+
 // VPN-cluster NetBird SealedSecrets — both modes.
 //   - netbird: holds every credential the NetBird Helm chart's
 //     envFromSecret block references — OIDC client IDs/secret,

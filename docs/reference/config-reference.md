@@ -30,6 +30,7 @@
 - [CanonicalUbuntuImage](#canonicalubuntuimage)
 - [CloudConfig](#cloudconfig)
 - [ClusterConfig](#clusterconfig)
+- [DatabaseBackupsConfig](#databasebackupsconfig)
 - [DeployKeysConfig](#deploykeysconfig)
 - [DisasterRecoveryConfig](#disasterrecoveryconfig)
 - [DisasterRecoveryCredentials](#disasterrecoverycredentials)
@@ -442,6 +443,19 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 | additionalUsers | [][`UserConfig`](#userconfig) |  | Other than the root user, addtional users that you would like to be created in each node.<br>NOTE : Currently, we can't register additional SSH key-pairs against the root user.<br> |
 | argoCD | [`ArgoCDConfig`](#argocdconfig) |  | ArgoCD specific details.<br> |
 
+## DatabaseBackupsConfig
+
+<p>DatabaseBackupsConfig is the bucket each database backs up to, in its own folder
+cnpg/<instance>/: point-in-time backups (base backups and WAL) in revision-N/, and
+nightly dumps in logical_backups/.</p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| endpoint | `string` |  | Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.<br> |
+| bucketName | `string` |  |  |
+| region | `string` |  | Region is the bucket's region. Empty means us-east-1.<br> |
+| revisions | `map[string]int` |  | Revisions is the point-in-time folder, revision-N, each database archives into,<br>by instance name (keycloak, netbird). A database missing here uses 1. Recovery<br>raises it, because a new database refuses to archive into a folder that holds backups.<br> |
+
 ## DeployKeysConfig
 
 <p></p>
@@ -461,6 +475,7 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 | sealedSecretsBackupsBucketName | `string` |  |  |
 | sealedSecretsBackupsEndpoint | `string` |  | SealedSecretsBackupsEndpoint is the URL of the S3 store holding the sealed-secrets<br>bucket, such as https://s3.example.com. Empty means AWS. Its keys are in secrets.yaml,<br>under disasterRecovery.sealedSecretsBackups.<br> |
 | sealedSecretsBackupsRegion | `string` |  | SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means<br>us-east-1, which most S3 stores other than AWS accept.<br> |
+| databaseBackups | [`DatabaseBackupsConfig`](#databasebackupsconfig) |  | DatabaseBackups is where the Postgres databases ClusterAid sets up, Keycloak's and<br>NetBird's, keep their backups. Its keys are in secrets.yaml, under<br>disasterRecovery.databaseBackups.<br> |
 
 ## DisasterRecoveryCredentials
 
@@ -469,6 +484,7 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | sealedSecretsBackups | [`S3Credentials`](#s3credentials) |  | SealedSecretsBackups reads the sealed-secrets key backups. With no encryption on<br>those backups, these keys are the only lock on them.<br> |
+| databaseBackups | [`S3Credentials`](#s3credentials) |  | DatabaseBackups writes the database backups, and reads them back in a recovery.<br> |
 
 ## FileConfig
 

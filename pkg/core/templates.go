@@ -129,6 +129,15 @@ type TemplateValues struct {
 
 	*config.DisasterRecoveryConfig
 
+	// KeycloakDatabaseBackup and NetBirdDatabaseBackup are where the two databases back up
+	// to, nil when general.yaml sets no database backups.
+	KeycloakDatabaseBackup *DatabaseBackupValues
+	NetBirdDatabaseBackup  *DatabaseBackupValues
+
+	// SealedSecretsBackupKeys are the static keys the sealed-secrets key backup writes with,
+	// nil when it uses the cloud's own access instead.
+	SealedSecretsBackupKeys *config.S3Credentials
+
 	*config.ObmondoConfig
 
 	// Subject CN of the Obmondo-issued mTLS cert (ObmondoConfig.CertPath),
@@ -316,7 +325,10 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 		BYOHConfig:  config.ParsedGeneralConfig.Cloud.BYOH,
 		BYOHVersion: constants.BYOHVersion,
 
-		DisasterRecoveryConfig: config.ParsedGeneralConfig.Cloud.DisasterRecovery,
+		DisasterRecoveryConfig:  config.ParsedGeneralConfig.Cloud.DisasterRecovery,
+		KeycloakDatabaseBackup:  databaseBackupValues(constants.PostgresInstanceKeycloak),
+		NetBirdDatabaseBackup:   databaseBackupValues(constants.PostgresInstanceNetBird),
+		SealedSecretsBackupKeys: sealedSecretsBackupKeys(),
 
 		ObmondoConfig: config.ParsedGeneralConfig.Obmondo,
 
@@ -919,6 +931,25 @@ func getEmbeddedSecretTemplateNames() []string {
 	if config.ManagedKeycloakEnabled() {
 		embeddedTemplateNames = append(embeddedTemplateNames,
 			constants.KeycloakManagedSecretTemplateNames...,
+		)
+	}
+
+	if databaseBackupsEnabled() {
+		if config.VPNClusterEnabled() {
+			embeddedTemplateNames = append(embeddedTemplateNames,
+				constants.NetBirdDatabaseBackupSecretTemplateNames...,
+			)
+		}
+		if config.ManagedKeycloakEnabled() {
+			embeddedTemplateNames = append(embeddedTemplateNames,
+				constants.KeycloakDatabaseBackupSecretTemplateNames...,
+			)
+		}
+	}
+
+	if sealedSecretsBackupKeys() != nil {
+		embeddedTemplateNames = append(embeddedTemplateNames,
+			constants.SealedSecretsBackupKeysSecretTemplateName,
 		)
 	}
 
