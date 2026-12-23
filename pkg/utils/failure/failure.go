@@ -37,7 +37,8 @@ var (
 
 	exitState     atomic.Int32
 	configMistake atomic.Bool
-	declined      atomic.Bool
+	notAFailure   atomic.Bool
+	cancelled     atomic.Bool
 )
 
 // MarkConfigMistake says the run is failing because of the user's config files, like a missing
@@ -47,10 +48,11 @@ func MarkConfigMistake() {
 	configMistake.Store(true)
 }
 
-// MarkDeclined says the run is ending because the user chose not to go on, like answering No, or
-// because there was no terminal to ask on. That isn't a failure, so there's no failure report.
-func MarkDeclined() {
-	declined.Store(true)
+// MarkNotAFailure says the run is ending without failing: the user chose not to go on, like
+// answering No, there was no terminal to ask on, or there's nothing to do. There's no failure
+// report.
+func MarkNotAFailure() {
+	notAFailure.Store(true)
 }
 
 // BeforeExit registers fn to run when a failed run ends through Exit, so a run that fails still
@@ -86,7 +88,7 @@ func Exit() {
 	}
 
 	progress.StopActive()
-	if declined.Load() {
+	if notAFailure.Load() {
 		runBeforeExit()
 		exitFn(1)
 		return
@@ -111,8 +113,9 @@ func ExitWith(err error) {
 		Exit()
 		return
 	}
+	cancelled.Store(true)
 	if exitState.CompareAndSwap(running, cleaningUp) {
-		declined.Store(true)
+		notAFailure.Store(true)
 		runBeforeExit()
 	}
 	fmt.Fprintln(os.Stderr, "  Cancelled.")
@@ -121,12 +124,16 @@ func ExitWith(err error) {
 
 // exitAgain ends a second Exit: a BeforeExit function that failed, or another goroutine that failed
 // too. While the first Exit asks about the report it waits, but not forever, in case the first one
-// never gets to exit.
+// never gets to exit. A cancelled run still exits with 130.
 func exitAgain() {
 	if exitState.Load() == asking {
 		time.Sleep(3*promptTimeout + sendTimeout + time.Minute)
-	} else if !declined.Load() {
+	} else if !notAFailure.Load() {
 		printRunInfo()
+	}
+	if cancelled.Load() {
+		exitFn(130)
+		return
 	}
 	exitFn(1)
 }

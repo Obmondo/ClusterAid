@@ -33,8 +33,9 @@ flowchart TD
 ```
 
 Sending or not, the run exits with code 1 and its original error. A failure that logged no error,
-like a mistyped flag, has no report. Neither has a run you ended yourself: answering No to a
-question like "Delete the cluster?" exits with code 1, and Ctrl+C with 130.
+like a mistyped flag, has no report. Neither has a run you ended yourself, or one with nothing to
+do, like deleting a cluster that's already gone: answering No to a question like "Delete the
+cluster?" exits with code 1, and Ctrl+C with 130.
 
 The report is saved before the run cleans up after itself, so the error it shows is the one the
 run stopped on, not one the cleanup logged.
@@ -115,7 +116,7 @@ named like `<log name>-failure-report.txt`.
   `logger.LogFailureDetail` for detail the terminal already showed.
 - For a mistake in the user's config files, use `assert.AssertConfigErrNil`, `assert.AssertConfig`
   or `failure.MarkConfigMistake()`, so the report isn't offered.
-- When the user's answer ends the run, use `assert.AssertConsent` or `failure.MarkDeclined()`, so
+- When the user's answer ends the run, use `assert.AssertConsent`, `assert.AssertAsked` or `failure.MarkNotAFailure()`, so
   there's no report.
 - To stop background work before the report is offered, register it with `failure.BeforeExit`.
 - To keep another secret out of reports, call `failure.AddSecret(value)`, or

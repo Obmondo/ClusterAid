@@ -250,7 +250,7 @@ func confirmBYOHSync(ctx context.Context, bar *progress.Bar, currentVersion stri
 				Value(&proceed),
 		),
 	).Run()
-	assert.AssertErrNil(ctx, err,
+	assert.AssertAsked(ctx, err,
 		"Couldn't ask for sync confirmation (no TTY?). Pass --yes to run 'cluster sync' unattended",
 	)
 

@@ -28,6 +28,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k3d"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -70,13 +71,13 @@ func deleteCluster(ctx context.Context, args DeleteClusterArgs, c consent) {
 
 	k3dName := k3dNameToDelete(ctx, args)
 	if !kubernetes.UsingClusterAPI() {
-		stop(ctx, notClusterAPIReport(k3dName))
+		stopWithoutReport(ctx, notClusterAPIReport(k3dName))
 		return
 	}
 
 	pivot := requireSettledPivot(ctx)
 	if pivot.State == kubernetes.PivotStateNotProvisioned {
-		stop(ctx, nothingToDeleteReport(ctx, pivot))
+		stopWithoutReport(ctx, nothingToDeleteReport(ctx, pivot))
 		return
 	}
 
@@ -86,7 +87,7 @@ func deleteCluster(ctx context.Context, args DeleteClusterArgs, c consent) {
 	}
 
 	if agreed, reason := c.confirm(ctx, deleteClusterPrompt(pivot, k3dName)); !agreed {
-		stopDeclined(ctx, "Didn't delete "+clusterName()+withReason(reason)+". Nothing was deleted.")
+		stopWithoutReport(ctx, "Didn't delete "+clusterName()+withReason(reason)+". Nothing was deleted.")
 		return
 	}
 
@@ -139,6 +140,10 @@ func deleteManagementCluster(ctx context.Context, args DeleteClusterArgs, c cons
 
 	k3dName := k3dNameToDelete(ctx, args)
 	deletion := deleteK3DIfAgreed(ctx, c, k3dName)
+	if deletion.declined {
+		stopWithoutReport(ctx, keptK3DReport(k3dName, deletion))
+		return
+	}
 	if !deletion.gone() {
 		stop(ctx, keptK3DReport(k3dName, deletion))
 		return
@@ -289,6 +294,9 @@ type k3dDeletion struct {
 
 	// Why k3d is still there, or how deleting it failed. Empty when the operator answered no.
 	reason string
+
+	// The operator didn't agree to delete it, or there was no terminal to ask on.
+	declined bool
 }
 
 func (d k3dDeletion) gone() bool {
@@ -329,7 +337,7 @@ func deleteK3DIfAgreed(ctx context.Context, c consent, k3dName string) k3dDeleti
 		affirmative: "Yes, delete it",
 	})
 	if !agreed {
-		return k3dDeletion{outcome: k3dKept, reason: reason}
+		return k3dDeletion{outcome: k3dKept, reason: reason, declined: true}
 	}
 
 	release := progress.FromCtx(ctx).InProgress("Deleting k3d " + k3dName)
@@ -571,10 +579,9 @@ func (c consent) confirm(ctx context.Context, prompt deletionPrompt) (agreed boo
 	return agreed, ""
 }
 
-// Cancelling isn't a failure: 130, as for the config prompts.
+// Cancelling isn't a failure: 130, as for the config prompts, after the run cleans up.
 func exitCancelled() {
-	fmt.Fprintln(os.Stderr, "  Cancelled.")
-	os.Exit(130)
+	failure.ExitWith(huh.ErrUserAborted)
 }
 
 // A yes/no question before deleting something.

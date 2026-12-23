@@ -195,10 +195,10 @@ func stop(ctx context.Context, report string) {
 	exitFn()
 }
 
-// stopDeclined is stop for a run the user chose not to go on with. That isn't a failure, so there's
-// no failure report.
-func stopDeclined(ctx context.Context, report string) {
-	failure.MarkDeclined()
+// stopWithoutReport is stop for a run that ends without failing: the user chose not to go on, or
+// there's nothing this command can do. There's no failure report.
+func stopWithoutReport(ctx context.Context, report string) {
+	failure.MarkNotAFailure()
 	stop(ctx, report)
 }
 

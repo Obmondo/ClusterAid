@@ -28,7 +28,9 @@ func fakeExit(t *testing.T) *[]int {
 	t.Cleanup(func() {
 		exitFn, isInteractive, beforeExit = origExit, origInteractive, nil
 		exitState.Store(running)
-		declined.Store(false)
+		notAFailure.Store(false)
+		cancelled.Store(false)
+		configMistake.Store(false)
 		globals.LogFilePath = ""
 	})
 	isInteractive = func() bool { return false }
@@ -91,7 +93,7 @@ func TestExit_DeclinedRunHasNoReport(t *testing.T) {
 	cleaned := false
 	BeforeExit(func() { cleaned = true })
 	slog.Error("Didn't delete main. Nothing was deleted.")
-	MarkDeclined()
+	MarkNotAFailure()
 	Exit()
 
 	assert.True(t, cleaned)
@@ -112,4 +114,12 @@ func TestExitWith_CancelIsNotAFailure(t *testing.T) {
 	assert.True(t, cleaned)
 	assert.NoFileExists(t, strings.TrimSuffix(globals.LogFilePath, ".log")+"-failure-report.txt")
 	assert.Equal(t, []int{130}, *codes)
+}
+
+// A cleanup step that fails during a cancelled run doesn't turn it into a failure.
+func TestExitWith_CancelledRunStays130(t *testing.T) {
+	codes := fakeExit(t)
+	BeforeExit(func() { Exit() })
+	ExitWith(huh.ErrUserAborted)
+	assert.Equal(t, []int{130, 130}, *codes)
 }

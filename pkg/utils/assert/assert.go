@@ -5,8 +5,11 @@ package assert
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
+
+	"github.com/charmbracelet/huh"
 
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
@@ -49,8 +52,23 @@ func AssertConsent(ctx context.Context, value bool, errorMessage string, attribu
 	if value {
 		return
 	}
-	failure.MarkDeclined()
+	failure.MarkNotAFailure()
 	Assert(ctx, value, errorMessage, attributes...)
+}
+
+// AssertAsked is AssertErrNil for the error from asking the user a question. Ctrl+C ends the run
+// with 130, and a question that couldn't be asked, like without a terminal, isn't a failure
+// either: neither gives a failure report.
+func AssertAsked(ctx context.Context, err error, customErrorMessage string, attributes ...any) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, huh.ErrUserAborted) {
+		failure.ExitWith(err)
+		return
+	}
+	failure.MarkNotAFailure()
+	AssertErrNil(ctx, err, customErrorMessage, attributes...)
 }
 
 // Panics if the given value isn't nil.

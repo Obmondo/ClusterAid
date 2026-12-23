@@ -338,7 +338,7 @@ func deleteLocalK0sCluster(ctx context.Context, c consent) {
 		affirmative: "Yes, delete it",
 	})
 	if !agreed {
-		stopDeclined(ctx, "Didn't delete "+clusterName()+withReason(reason)+". Nothing was deleted.")
+		stopWithoutReport(ctx, "Didn't delete "+clusterName()+withReason(reason)+". Nothing was deleted.")
 		return
 	}
 
