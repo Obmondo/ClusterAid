@@ -745,6 +745,9 @@ func TestCreateUnfinished(t *testing.T) {
 		{name: "finished cluster", nodes: serverAndLB, readsLBs: 1},
 		{name: "finished cluster, config read fails otherwise", nodes: serverAndLB, lbErr: errors.New("docker unreachable"), readsLBs: 1},
 		{name: "server without a load balancer", nodes: []*k3dTypes.Node{node(k3dTypes.ServerRole), node(k3dTypes.AgentRole)}},
+		{name: "load balancer named but never made", nodes: []*k3dTypes.Node{{
+			Role: k3dTypes.ServerRole, RuntimeLabels: map[string]string{k3dTypes.LabelServerLoadBalancer: "k3d-acme-serverlb"},
+		}}, want: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

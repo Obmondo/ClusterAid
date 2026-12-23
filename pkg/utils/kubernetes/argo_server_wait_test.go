@@ -25,22 +25,26 @@ func TestWaitForArgoCDServer(t *testing.T) {
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, coreV1.AddToScheme(scheme))
-	pod := func(ready coreV1.ConditionStatus) *coreV1.Pod {
+	pod := func(phase coreV1.PodPhase, ready coreV1.ConditionStatus) *coreV1.Pod {
 		return &coreV1.Pod{
 			ObjectMeta: metaV1.ObjectMeta{
 				Namespace: constants.NamespaceArgoCD, Name: "argocd-server-abc",
 				Labels: map[string]string{"app.kubernetes.io/name": "argocd-server"},
 			},
-			Status: coreV1.PodStatus{Conditions: []coreV1.PodCondition{{Type: coreV1.PodReady, Status: ready}}},
+			Status: coreV1.PodStatus{Phase: phase, Conditions: []coreV1.PodCondition{{Type: coreV1.PodReady, Status: ready}}},
 		}
 	}
 
-	up := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod(coreV1.ConditionTrue)).Build()
+	up := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod(coreV1.PodRunning, coreV1.ConditionTrue)).Build()
 	require.NoError(t, WaitForArgoCDServer(context.Background(), up, time.Second))
 
 	// Right after its node restarted: the Pod is there, but not Ready yet.
-	starting := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod(coreV1.ConditionFalse)).Build()
+	starting := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod(coreV1.PodRunning, coreV1.ConditionFalse)).Build()
 	require.Error(t, WaitForArgoCDServer(context.Background(), starting, 50*time.Millisecond))
+
+	// The old pod, left Completed by the node's restart, can't take the port-forward.
+	completed := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod(coreV1.PodSucceeded, coreV1.ConditionTrue)).Build()
+	require.Error(t, WaitForArgoCDServer(context.Background(), completed, 50*time.Millisecond))
 
 	missing := fake.NewClientBuilder().WithScheme(scheme).Build()
 	require.Error(t, WaitForArgoCDServer(context.Background(), missing, 50*time.Millisecond))

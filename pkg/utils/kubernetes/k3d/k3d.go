@@ -154,10 +154,10 @@ func (dockerK3DRuntime) CreateUnfinished(ctx context.Context, name string) (bool
 	}), nil
 }
 
-// createUnfinished decides CreateUnfinished from the cluster's nodes : no server, or a load
-// balancer whose config k3d never wrote (it does near the end of a create). readLBConfig is only
-// called when there's a load balancer. Any other error reading it isn't taken as unfinished : a
-// finished cluster is never deleted.
+// createUnfinished decides CreateUnfinished from the cluster's nodes : no server, no load balancer
+// though the nodes name one, or a load balancer whose config k3d never wrote (it does near the end
+// of a create). readLBConfig is only called when there's a load balancer. Any other error reading
+// it isn't taken as unfinished : a finished cluster is never deleted.
 func createUnfinished(nodes []*k3dTypes.Node, readLBConfig func() error) bool {
 	if !hasRole(nodes, k3dTypes.ServerRole) {
 		return true
@@ -165,7 +165,11 @@ func createUnfinished(nodes []*k3dTypes.Node, readLBConfig func() error) bool {
 	if hasRole(nodes, k3dTypes.LoadBalancerRole) {
 		return errors.Is(readLBConfig(), k3dRuntimeErrors.ErrRuntimeFileNotFound)
 	}
-	return false
+	// k3d makes the load balancer after the servers and agents, and labels each node with its name.
+	// One that's named but not there is a create that stopped before it.
+	return slices.ContainsFunc(nodes, func(node *k3dTypes.Node) bool {
+		return node.RuntimeLabels[k3dTypes.LabelServerLoadBalancer] != ""
+	})
 }
 
 func hasRole(nodes []*k3dTypes.Node, role k3dTypes.Role) bool {

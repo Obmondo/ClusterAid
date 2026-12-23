@@ -27,7 +27,7 @@ func WaitForArgoCDServer(ctx context.Context, clusterClient client.Client, timeo
 		pods := &coreV1.PodList{}
 		err := clusterClient.List(ctx, pods, client.InNamespace(constants.NamespaceArgoCD),
 			client.MatchingLabels{"app.kubernetes.io/name": "argocd-server"})
-		if err == nil && slices.ContainsFunc(pods.Items, func(pod coreV1.Pod) bool { return isPodReadyOrSucceeded(&pod) }) {
+		if err == nil && slices.ContainsFunc(pods.Items, argoCDServerServes) {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -43,4 +43,13 @@ func WaitForArgoCDServer(ctx context.Context, clusterClient client.Client, timeo
 		case <-time.After(argoCDServerPollInterval):
 		}
 	}
+}
+
+// argoCDServerServes reports whether pod can take the port-forward : Running and Ready. A pod left
+// Completed by a node restart can't.
+func argoCDServerServes(pod coreV1.Pod) bool {
+	return pod.Status.Phase == coreV1.PodRunning && slices.ContainsFunc(pod.Status.Conditions,
+		func(condition coreV1.PodCondition) bool {
+			return condition.Type == coreV1.PodReady && condition.Status == coreV1.ConditionTrue
+		})
 }
