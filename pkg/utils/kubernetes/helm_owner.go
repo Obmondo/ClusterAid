@@ -42,14 +42,21 @@ func helmRunLabels() map[string]string {
 }
 
 // takeOverPending decides whether a release left pending-install, pending-upgrade or
-// pending-rollback can be taken over, or why not. It can when the clusteraid run that started it was
-// on this machine and has stopped, as after Ctrl+C, or when it started longer ago than Helm's
-// timeout. Otherwise another run, or a hand-run helm, may still be working on it.
+// pending-rollback can be taken over, or why not.
+//   - The clusteraid run that started it was on this machine : only once it has stopped, as after
+//     Ctrl+C. While it runs, never, however long : Helm's timeout counts each hook and the wait
+//     apart, so an install can take longer.
+//   - Another machine's run, or a hand-run helm, whose process can't be checked : once it started
+//     longer ago than Helm's timeout.
 func takeOverPending(rel *release.Release) error {
 	host, _ := hostnameFn()
 	pid, err := strconv.Atoi(rel.Labels[helmRunPIDLabel])
-	if err == nil && rel.Labels[helmRunHostLabel] == labelValue(host) && !processAliveFn(pid) {
-		return nil
+	if err == nil && rel.Labels[helmRunHostLabel] == labelValue(host) {
+		if !processAliveFn(pid) {
+			return nil
+		}
+		return fmt.Errorf("helm release %q is %s, and clusteraid (process %d on this machine) is still working on it : "+
+			"let it finish, or stop it, then run this again", rel.Name, rel.Info.Status, pid)
 	}
 
 	// Helm stores it in UTC : shown in the user's time.

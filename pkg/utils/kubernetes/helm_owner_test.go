@@ -41,11 +41,16 @@ func TestTakeOverPending(t *testing.T) {
 
 	err := takeOverPending(pending(ours("4242"), time.Minute))
 	require.Error(t, err, "that run is still going")
-	assert.Contains(t, err.Error(), "clusteraid (process 4242 on laptop) may still be working on it")
-	assert.Contains(t, err.Error(), "run this again after "+now.Add(9*time.Minute).Local().Format(time.TimeOnly))
+	assert.Contains(t, err.Error(), "clusteraid (process 4242 on this machine) is still working on it")
+	require.Error(t, takeOverPending(pending(ours("4242"), time.Hour)),
+		"still going, however long : Helm's timeout counts each hook and the wait apart")
 
 	other := map[string]string{helmRunHostLabel: "ci-runner", helmRunPIDLabel: "999"}
-	require.Error(t, takeOverPending(pending(other, time.Minute)), "another machine's run : its process can't be checked")
+	err = takeOverPending(pending(other, time.Minute))
+	require.Error(t, err, "another machine's run : its process can't be checked")
+	assert.Contains(t, err.Error(), "clusteraid (process 999 on ci-runner) may still be working on it")
+	assert.Contains(t, err.Error(), "run this again after "+now.Add(9*time.Minute).Local().Format(time.TimeOnly))
+	require.NoError(t, takeOverPending(pending(other, 11*time.Minute)), "past Helm's timeout")
 	err = takeOverPending(pending(nil, time.Minute))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "another run, or helm by hand,")
