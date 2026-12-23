@@ -24,8 +24,9 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 )
 
-// When a sync or a wait fails, these details are logged as errors, so they reach the log, the
-// terminal and the failure report. The limits keep them short.
+// When a sync or a wait fails, these details reach the log and the failure report. Argo CD's are
+// logged as errors, so the terminal shows them too; the Cluster API wait already showed its status
+// there. The limits keep them short.
 const (
 	maxListedResources   = 15
 	maxWarningEvents     = 10
