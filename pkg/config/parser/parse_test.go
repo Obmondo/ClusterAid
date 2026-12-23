@@ -395,3 +395,16 @@ func TestNodeGroupsWithoutLabelsKeepLaterDefaults(t *testing.T) {
 		})
 	}
 }
+
+// A value yaml quotes in an unmarshal error, maybe part of a secret, stays out of the log.
+func TestWithoutYAMLValues(t *testing.T) {
+	var secrets config.SecretsConfig
+	err := yaml.Unmarshal([]byte("hetzner: supersecrettokenvalue123\n"), &secrets)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "`superse...`", "yaml.v3 quotes the value")
+
+	cleaned := withoutYAMLValues(err)
+	assert.NotContains(t, cleaned.Error(), "superse")
+	assert.Contains(t, cleaned.Error(), "line 1: cannot unmarshal !!str a value into")
+	assert.NoError(t, withoutYAMLValues(nil))
+}

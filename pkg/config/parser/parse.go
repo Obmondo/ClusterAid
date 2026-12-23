@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"regexp"
 	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -17,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/util/version"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud"
 	awsCloudProvider "github.com/Obmondo/clusteraid/pkg/cloud/aws"
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
@@ -56,7 +58,7 @@ func ParseConfigFiles(ctx context.Context, configsDirectory string) {
 
 		//nolint:musttag
 		err = yaml.Unmarshal([]byte(config.GeneralConfigFileContents), config.ParsedGeneralConfig)
-		assert.AssertConfigErrNil(ctx, err, "Failed unmarshalling general config")
+		assert.AssertConfigErrNil(ctx, withoutYAMLValues(err), "Failed unmarshalling general config")
 
 		// Set globals.CloudProviderName by detecting the underlying cloud-provider being used.
 		detectCloudProviderName()
@@ -112,8 +114,9 @@ func ParseConfigFiles(ctx context.Context, configsDirectory string) {
 		hydrateNetBirdDefaults()
 
 		// Default KubePrometheus version when not explicitly provided.
+		// It only fails on a cluster.k8sVersion it can't use.
 		err = hydrateKubePrometheusVersion(ctx)
-		assert.AssertErrNil(ctx, err, "Failed defaulting KubePrometheus version")
+		assert.AssertConfigErrNil(ctx, err, "Failed defaulting KubePrometheus version")
 	}
 
 	// Read contents of the secrets config file into ParsedSecretsConfig.
@@ -123,7 +126,7 @@ func ParseConfigFiles(ctx context.Context, configsDirectory string) {
 		assert.AssertConfigErrNil(ctx, err, "Failed reading secrets config file")
 
 		err = yaml.Unmarshal([]byte(secretsConfigFileContents), config.ParsedSecretsConfig)
-		assert.AssertConfigErrNil(ctx, err, "Failed unmarshalling secrets config")
+		assert.AssertConfigErrNil(ctx, withoutYAMLValues(err), "Failed unmarshalling secrets config")
 
 		// Any AWS credentials the config file didn't carry are retrieved from
 		// the files in ~/.aws. And we panic on failure.
@@ -392,6 +395,27 @@ func hydrateBYOHSSHPorts() {
 	}
 }
 
+// assertVMSpecs stops the run when a node group's VM type couldn't be looked up. A type the cloud
+// doesn't have is a mistake in general.yaml.
+func assertVMSpecs(ctx context.Context, err error, message string, vmType slog.Attr) {
+	if errors.Is(err, cloud.ErrUnknownVMType) {
+		failure.MarkConfigMistake()
+	}
+	assert.AssertErrNil(ctx, err, message, vmType)
+}
+
+// yamlValue is a value yaml quotes in an unmarshal error, like `superse...`.
+var yamlValue = regexp.MustCompile("`[^`]*`")
+
+// withoutYAMLValues takes the values out of a yaml unmarshal error. One that wasn't parsed isn't
+// known to the failure report's redaction, and it may be part of a secret.
+func withoutYAMLValues(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(yamlValue.ReplaceAllString(err.Error(), "a value"))
+}
+
 // For each node-group, fills up the cpu and memory (fetched using the corresponding cloud SDK) of
 // the corresponding VM type being used.
 func hydrateVMSpecs(ctx context.Context) {
@@ -401,9 +425,7 @@ func hydrateVMSpecs(ctx context.Context) {
 
 		for i, nodeGroup := range awsConfig.NodeGroups {
 			instanceSpecs, err := globals.CloudProvider.GetVMSpecs(ctx, nodeGroup.InstanceType)
-			assert.AssertErrNil(ctx, err, "Failed getting VM specs for instance type",
-				slog.String("instance-type", nodeGroup.InstanceType),
-			)
+			assertVMSpecs(ctx, err, "Failed getting VM specs for instance type", slog.String("instance-type", nodeGroup.InstanceType))
 
 			awsConfig.NodeGroups[i].CPU = instanceSpecs.CPU
 			awsConfig.NodeGroups[i].Memory = instanceSpecs.Memory
@@ -414,9 +436,7 @@ func hydrateVMSpecs(ctx context.Context) {
 
 		for i, nodeGroup := range azureConfig.NodeGroups {
 			vmSpecs, err := globals.CloudProvider.GetVMSpecs(ctx, nodeGroup.VMSize)
-			assert.AssertErrNil(ctx, err, "Failed getting VM specs for VM size",
-				slog.String("vm-size", nodeGroup.VMSize),
-			)
+			assertVMSpecs(ctx, err, "Failed getting VM specs for VM size", slog.String("vm-size", nodeGroup.VMSize))
 
 			azureConfig.NodeGroups[i].CPU = vmSpecs.CPU
 			azureConfig.NodeGroups[i].Memory = vmSpecs.Memory
@@ -427,9 +447,7 @@ func hydrateVMSpecs(ctx context.Context) {
 
 		for i, nodeGroup := range hetznerConfig.NodeGroups.HCloud {
 			machineSpecs, err := globals.CloudProvider.GetVMSpecs(ctx, nodeGroup.MachineType)
-			assert.AssertErrNil(ctx, err, "Failed getting VM specs for machine type",
-				slog.String("machine-type", nodeGroup.MachineType),
-			)
+			assertVMSpecs(ctx, err, "Failed getting VM specs for machine type", slog.String("machine-type", nodeGroup.MachineType))
 			assert.AssertNotNil(
 				ctx,
 				machineSpecs.RootVolumeSize,

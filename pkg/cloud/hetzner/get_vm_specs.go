@@ -18,7 +18,7 @@ func (h *Hetzner) GetVMSpecs(ctx context.Context, machineType string) (*cloud.VM
 		return nil, fmt.Errorf("getting machine details for %q: %w", machineType, err)
 	}
 	if machineDetails == nil {
-		return nil, fmt.Errorf("machine type %q not found", machineType)
+		return nil, fmt.Errorf("machine type %q not found: %w", machineType, cloud.ErrUnknownVMType)
 	}
 
 	return &cloud.VMSpec{

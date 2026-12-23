@@ -5,9 +5,14 @@ package cloud
 
 import (
 	"context"
+	"errors"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// ErrUnknownVMType is what GetVMSpecs wraps when the cloud has no such VM type: a mistake in
+// general.yaml, not a failed lookup.
+var ErrUnknownVMType = errors.New("unknown VM type")
 
 type (
 	CloudProvider interface {

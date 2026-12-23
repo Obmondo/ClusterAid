@@ -5,10 +5,12 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud"
 )
@@ -25,12 +27,16 @@ func (a *AWS) GetVMSpecs(ctx context.Context, vmType string) (*cloud.VMSpec, err
 			instanceType,
 		},
 	})
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidInstanceType" {
+		return nil, fmt.Errorf("instance type %s not found: %w", vmType, cloud.ErrUnknownVMType)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("describing EC2 instance type %s: %w", vmType, err)
 	}
 
 	if len(output.InstanceTypes) == 0 {
-		return nil, fmt.Errorf("no instance type info returned for %s", vmType)
+		return nil, fmt.Errorf("no instance type info returned for %s: %w", vmType, cloud.ErrUnknownVMType)
 	}
 
 	instanceDetails := output.InstanceTypes[0]
