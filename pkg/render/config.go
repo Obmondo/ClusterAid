@@ -38,6 +38,36 @@ type ObmondoConfig struct {
 	KeyPath string `yaml:"keyPath"`
 }
 
+// DisasterRecovery is general.yaml's cloud.disasterRecovery block, with the bucket keys
+// secrets.yaml holds. It mirrors pkg/config's types, so a rerun of config generate keeps
+// the whole block, the parts it doesn't ask about included.
+type DisasterRecovery struct {
+	VeleroBackupsBucketName        string
+	SealedSecretsBackupsBucketName string
+	SealedSecretsBackupsEndpoint   string
+	SealedSecretsBackupsRegion     string
+	SealedSecretsBackupKeys        *S3Keys
+
+	DatabaseBackups    *DatabaseBackups
+	DatabaseBackupKeys *S3Keys
+}
+
+// DatabaseBackups is the bucket the databases ClusterAid sets up back up to.
+type DatabaseBackups struct {
+	Endpoint   string
+	BucketName string
+	Region     string
+	// Revisions is each database's point-in-time folder, by instance name. A recovery raises
+	// it, so a rerun must keep it.
+	Revisions map[string]int
+}
+
+// S3Keys is an access key for a bucket on any S3 store.
+type S3Keys struct {
+	AccessKeyID     string
+	SecretAccessKey string
+}
+
 type PromptedConfig struct {
 	// ConfigsDirectory is the on-disk path the rendered general.yaml
 	// and secrets.yaml are written to. Not rendered into the
@@ -284,6 +314,9 @@ type PromptedConfig struct {
 	LocalLANAddress   string
 
 	Obmondo *ObmondoConfig
+
+	// DisasterRecovery is nil when the cluster has no backups set up.
+	DisasterRecovery *DisasterRecovery
 }
 
 // HCloudNodeGroup is one hcloud worker node-group as the prompt carries

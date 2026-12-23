@@ -46,6 +46,11 @@ func printSummary(cfg *PromptedConfig, state *promptState) {
 		lines = append(lines, security...)
 	}
 
+	if backupsAsked(cfg) {
+		lines = append(lines, "", summarySection("Backups"))
+		lines = append(lines, backupsRows(cfg)...)
+	}
+
 	lines = append(lines, "", summarySection("Git"))
 	lines = append(lines, gitRows(cfg)...)
 
@@ -76,6 +81,8 @@ func stepSummary(cfg *PromptedConfig, step string) []string {
 	case stepSecurity:
 		// Lockdown is asked in this step, though the review box lists it with the mesh.
 		return append(lockdownRows(cfg), securityRows(cfg)...)
+	case stepBackups:
+		return backupsRows(cfg)
 	case stepGit:
 		return gitRows(cfg)
 	case stepObmondo:

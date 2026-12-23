@@ -449,6 +449,10 @@ func (s *promptSession) runPromptSteps() error {
 		return err
 	}
 
+	if err := s.collectBackupsIfNeeded(); err != nil {
+		return err
+	}
+
 	if err := s.collectGitSSHIfNeeded(); err != nil {
 		return err
 	}
@@ -1503,6 +1507,9 @@ func promptSteps(cfg *PromptedConfig) []string {
 	}
 	if !isLocalK3d(cfg) {
 		steps = append(steps, stepSecurity)
+	}
+	if backupsAsked(cfg) {
+		steps = append(steps, stepBackups)
 	}
 	steps = append(steps, stepGit)
 	if !isLocalK3d(cfg) {

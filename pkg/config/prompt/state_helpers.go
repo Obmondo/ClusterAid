@@ -13,7 +13,9 @@ type promptState struct {
 	// WorkloadLockdown gates the workload Host Firewall (CCNP) step.
 	WorkloadLockdown bool `yaml:"workloadLockdown"`
 	// Security gates the optional security Apps step.
-	Security            bool `yaml:"security"`
+	Security bool `yaml:"security"`
+	// Backups gates the optional backups step.
+	Backups             bool `yaml:"backups"`
 	ProviderCredentials bool `yaml:"providerCredentials"`
 	GitSSH              bool `yaml:"gitSSH"`
 	// KeysByHand and AgentPushKey are Git step answers a run stopped before writing general.yaml

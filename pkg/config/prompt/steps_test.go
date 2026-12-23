@@ -34,7 +34,7 @@ func TestPromptSteps(t *testing.T) {
 
 	vpn := &PromptedConfig{CloudProvider: constants.CloudProviderHetzner, ClusterType: constants.ClusterTypeVPN}
 	assert.Equal(t, []string{
-		stepK8sVersion, stepBasics, stepVPN, "Hetzner settings", stepSecurity, stepGit, stepObmondo,
+		stepK8sVersion, stepBasics, stepVPN, "Hetzner settings", stepSecurity, stepBackups, stepGit, stepObmondo,
 	}, promptSteps(vpn))
 }
 
@@ -47,7 +47,7 @@ func TestStepHeader(t *testing.T) {
 	assert.Contains(t, stepHeader(local, stepGit), "● [4/4] Git repo and keys")
 
 	hetzner := &PromptedConfig{CloudProvider: constants.CloudProviderHetzner, ClusterType: constants.ClusterTypeWorkload}
-	assert.Contains(t, stepHeader(hetzner, "Hetzner settings"), "● [4/7] Hetzner settings")
+	assert.Contains(t, stepHeader(hetzner, "Hetzner settings"), "● [4/8] Hetzner settings")
 }
 
 // A step the plan doesn't have, like NetBird on Local, gets no number rather than a wrong one.
