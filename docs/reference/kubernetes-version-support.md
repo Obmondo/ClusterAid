@@ -5,8 +5,8 @@ Every `cluster` command validates the Kubernetes version in `general.yaml`. It m
 - **start with `v`** — for example `v1.36.2`;
 - be a **released** version: not newer than upstream's `stable.txt`;
 - be a version **your provider has released**: k0s and K3s ship a few days to weeks after upstream, and
-  Cluster API and KubeOne stop at a maximum (see below). Only `cluster bootstrap` and `config check` check
-  this;
+  Cluster API and KubeOne stop at a maximum (see below). Only `cluster bootstrap`, `cluster upgrade` and
+  `config check` check this;
 - be **`v1.35` or newer**, and **within the range supported for your provider**:
 
 | ClusterAid | AWS · Azure · Hetzner (Cluster API) | Bare metal (KubeOne, deprecated) |
@@ -50,7 +50,7 @@ yet": every reason that applies is listed. End-of-life dates come from
 offline. Offline, the rows come from that copy too, and say so. `cluster bootstrap` refuses a version past its
 end-of-life date: `v1.35` reaches it on 2027-02-28.
 
-`cluster bootstrap` and `config check` run the same check: a `general.yaml` asking for a version the provider
+`cluster bootstrap`, `cluster upgrade` (for the version it moves to) and `config check` run the same check: a `general.yaml` asking for a version the provider
 hasn't released, like `v1.38.1` on `local-k0s`, fails with the newest version it has. When the provider's
 releases can't be reached, it only warns. The other commands skip it, so a newer release elsewhere doesn't lock
 out a cluster that already runs.
