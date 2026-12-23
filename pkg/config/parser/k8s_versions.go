@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/version"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
@@ -394,7 +396,42 @@ func providerK8sVersionCheck(ctx context.Context, k8sVersion string) error {
 	if general := config.ParsedGeneralConfig; general != nil && general.Cloud.Local != nil {
 		distribution = general.Cloud.Local.Distribution
 	}
-	return checkProviderK8sVersion(ctx, globals.CloudProviderName, distribution, k8sVersion)
+	if err := checkProviderK8sVersion(ctx, globals.CloudProviderName, distribution, k8sVersion); err != nil {
+		return err
+	}
+	if globals.CloudProviderName == constants.CloudProviderAzure && config.AKSEnabled() {
+		return checkAKSK8sVersion(ctx, k8sVersion)
+	}
+	return nil
+}
+
+// listAKSVersionsFn is replaced in tests.
+var listAKSVersionsFn = func(ctx context.Context, location string) ([]string, error) {
+	credential, err := azure.GetClientSecretCredentials()
+	if err != nil {
+		return nil, err
+	}
+	return azure.AKSKubernetesVersions(ctx, credential, config.ParsedGeneralConfig.Cloud.Azure.SubscriptionID, location)
+}
+
+// checkAKSK8sVersion fails when AKS doesn't have k8sVersion in the cluster's region : AKS runs its
+// own patch versions, region by region, and creating the cluster would fail on it. When AKS can't
+// be asked, it warns.
+func checkAKSK8sVersion(ctx context.Context, k8sVersion string) error {
+	location := config.ParsedGeneralConfig.Cloud.Azure.Location
+	versions, err := listAKSVersionsFn(ctx, location)
+	if err != nil {
+		warnOperator(ctx, fmt.Sprintf("Couldn't check that AKS has Kubernetes %s in %s : %v", k8sVersion, location, err))
+		return nil
+	}
+	if slices.Contains(versions, k8sVersion) {
+		return nil
+	}
+	hint := ""
+	if len(versions) > 0 {
+		hint = ". It has " + strings.Join(versions, ", ")
+	}
+	return fmt.Errorf("AKS has no Kubernetes %s in %s%s", k8sVersion, location, hint)
 }
 
 // byohBundleVersions lists the Kubernetes versions Platform9 has a BYOH bundle for, on any Ubuntu

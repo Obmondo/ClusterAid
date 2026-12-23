@@ -131,3 +131,10 @@ func TestDefaultPromptedConfigLeavesTheK8sVersionToThePicker(t *testing.T) {
 	profiles := buildK8sProfiles(k0sVersions())
 	assert.Empty(t, profileForVersion(profiles, cfg.K8sVersion), "so the picker starts on Balanced")
 }
+
+func TestAKSVersionFor(t *testing.T) {
+	versions := []string{"v1.37.1", "v1.37.0", "v1.36.5"}
+	assert.Equal(t, "v1.37.0", aksVersionFor(versions, "v1.37.0"), "one of AKS's is kept")
+	assert.Equal(t, "v1.36.5", aksVersionFor(versions, "v1.36.8"), "upstream's patch moves to AKS's newest of the minor")
+	assert.Equal(t, "v1.37.1", aksVersionFor(versions, "v1.35.12"), "a minor AKS doesn't have moves to its newest")
+}

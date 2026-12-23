@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Obmondo/clusteraid/pkg/compatibility"
+	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
@@ -390,4 +391,28 @@ func TestFetchK8sLifecycles(t *testing.T) {
 	k8sEOLURL = "http://127.0.0.1:1/"
 	_, err = fetchK8sLifecycles()
 	require.Error(t, err)
+}
+
+func TestCheckAKSK8sVersion(t *testing.T) {
+	ctx := context.Background()
+	prevConfig := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = prevConfig })
+	config.ParsedGeneralConfig = &config.GeneralConfig{}
+	config.ParsedGeneralConfig.Cloud.Azure = &config.AzureConfig{Location: "westeurope", AKS: true}
+
+	stub := func(versions []string, err error) {
+		prev := listAKSVersionsFn
+		t.Cleanup(func() { listAKSVersionsFn = prev })
+		listAKSVersionsFn = func(context.Context, string) ([]string, error) { return versions, err }
+	}
+
+	stub([]string{"v1.37.1", "v1.36.5"}, nil)
+	require.NoError(t, checkAKSK8sVersion(ctx, "v1.37.1"))
+	require.EqualError(t, checkAKSK8sVersion(ctx, "v1.37.4"),
+		"AKS has no Kubernetes v1.37.4 in westeurope. It has v1.37.1, v1.36.5")
+
+	stub(nil, errors.New("timeout"))
+	printed := captureOperatorOutput(t)
+	require.NoError(t, checkAKSK8sVersion(ctx, "v1.37.4"), "AKS unreachable only warns")
+	assert.Contains(t, printed.String(), "Couldn't check that AKS has Kubernetes v1.37.4 in westeurope")
 }

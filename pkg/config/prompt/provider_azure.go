@@ -12,12 +12,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/charmbracelet/huh"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -338,8 +342,8 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 
 	if cfg.AzureAKS {
 		// Azure owns the control plane, and there is no storage account to
-		// derive — nothing more to collect.
-		return nil
+		// derive : only the Kubernetes version is left, from AKS's own.
+		return promptAKSKubernetesVersion(cfg)
 	}
 
 	cfg.AzureCPReplicas = "1"
@@ -393,4 +397,72 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 	cfg.AzureStorageAccount = name
 
 	return nil
+}
+
+// listAKSVersions is replaced in tests.
+var listAKSVersions = func(cfg *PromptedConfig) ([]string, error) {
+	credential, err := azidentity.NewClientSecretCredential(cfg.AzureTenantID, cfg.AzureClientID,
+		cfg.AzureClientSecret, nil)
+	if err != nil {
+		return nil, err
+	}
+	return azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID, cfg.AzureLocation)
+}
+
+// promptAKSKubernetesVersion narrows the Kubernetes version to the ones AKS has in the cluster's
+// region : AKS runs its own patch versions, rolled out region by region, not upstream's. It keeps
+// the minor versions the version step offered. When AKS can't be asked, the version picked
+// earlier stays, and config check and bootstrap check it.
+func promptAKSKubernetesVersion(cfg *PromptedConfig) error {
+	listed, err := listAKSVersions(cfg)
+	if err != nil {
+		fmt.Printf("  Couldn't list AKS's Kubernetes versions in %s, keeping %s : bootstrap checks it. (%v)\n",
+			cfg.AzureLocation, cfg.K8sVersion, err)
+		return nil
+	}
+	offered := map[string]bool{}
+	if available, err := availableK8sVersionsFn(context.Background(), constants.CloudProviderAzure, ""); err == nil {
+		for _, minor := range available.Minors() {
+			offered[minor] = true
+		}
+	}
+	var versions []string
+	for _, v := range listed {
+		if minor, err := parseMinorVersion(v); err == nil && (len(offered) == 0 || offered[fmt.Sprintf("1.%d", minor)]) {
+			versions = append(versions, v)
+		}
+	}
+	if len(versions) == 0 {
+		fmt.Printf("  AKS has none of the offered Kubernetes versions in %s, keeping %s : bootstrap checks it.\n",
+			cfg.AzureLocation, cfg.K8sVersion)
+		return nil
+	}
+	cfg.K8sVersion = aksVersionFor(versions, cfg.K8sVersion)
+
+	return ui.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Kubernetes version:").
+				Description(fmt.Sprintf("AKS has these versions in %s. It runs its own patches, so the one picked "+
+					"earlier is moved to AKS's newest patch of the same minor version.", cfg.AzureLocation)).
+				Options(huh.NewOptions(versions...)...).
+				Value(&cfg.K8sVersion),
+		).Title("AKS — Kubernetes"),
+	).Run()
+}
+
+// aksVersionFor is picked when it's one of AKS's versions, else AKS's newest patch of its minor
+// version, else AKS's newest. versions are newest first.
+func aksVersionFor(versions []string, picked string) string {
+	if slices.Contains(versions, picked) {
+		return picked
+	}
+	if minor, err := parseMinorVersion(picked); err == nil {
+		for _, v := range versions {
+			if m, err := parseMinorVersion(v); err == nil && m == minor {
+				return v
+			}
+		}
+	}
+	return versions[0]
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss/table"
 
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -73,6 +74,9 @@ func pickK8sProfile(provider, localDistribution, kubeAidTag, current, fallback s
 	fmt.Println(lipgloss.NewStyle().MarginLeft(2).Render(renderK8sProfileTable(profiles)))
 	if notOffered := renderUnavailableK8sMinors(versions); notOffered != "" {
 		fmt.Println(notOffered)
+	}
+	if note := providerK8sVersionNote(provider); note != "" {
+		fmt.Println(lipgloss.NewStyle().Faint(true).Render("  " + note))
 	}
 	if versions.Offline {
 		fmt.Println()
@@ -256,4 +260,16 @@ func pickK8sProfileTitle(kubeAidTag string) string {
 		Foreground(lipgloss.Color("241")).
 		Render("  ★  ")
 	return plain + sep + brand + " " + tag
+}
+
+// providerK8sVersionNote says where a provider's Kubernetes comes from, when it isn't upstream's
+// packages : on AKS and EKS the cloud runs its own versions, and on AWS the AMIs carry them.
+func providerK8sVersionNote(provider string) string {
+	switch provider {
+	case constants.CloudProviderAzure:
+		return "On AKS, the Azure step narrows this to the versions AKS has in your region."
+	case constants.CloudProviderAWS:
+		return "On EKS, AWS runs its newest patch of the minor version. Self-managed, your AMIs must have this version."
+	}
+	return ""
 }
