@@ -189,8 +189,13 @@ func TestOpenAndMergePR(t *testing.T) {
 		},
 		{name: "no merge commits allowed", squashed: true, mergeStatus: http.StatusOK, mergeBody: `{"merged":true}`, wantCalls: 2},
 		{
-			// Right after the force push, GitHub still shows the commit before it for a moment.
+			// Right after the push, GitHub still shows the commit before it for a moment.
 			name: "GitHub catches up with the push", heads: []string{"0ldc0ffee000"},
+			mergeStatus: http.StatusOK, mergeBody: `{"merged":true}`, wantCalls: 1,
+		},
+		{
+			// The state GitHub shows with the old head is the old head's, so it doesn't end the wait.
+			name: "the old head had conflicts", heads: []string{"0ldc0ffee000"}, states: []string{"dirty"},
 			mergeStatus: http.StatusOK, mergeBody: `{"merged":true}`, wantCalls: 1,
 		},
 		{

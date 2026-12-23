@@ -318,9 +318,7 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, headSHA, title str
 		if err != nil {
 			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, reason(err))
 		}
-		if why, ok := waitsForPeople[pull.GetMergeableState()]; ok {
-			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, why)
-		}
+		// A state GitHub worked out for the head before the push says nothing about the one just pushed.
 		stale := staleHead(pull, headSHA)
 		if (stale != nil || pull.GetMergeableState() == "unknown") && attempt < mergeAttempts {
 			if err := pause(ctx); err != nil {
@@ -330,6 +328,9 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, headSHA, title str
 		}
 		if stale != nil {
 			return prURL, stale
+		}
+		if why, ok := waitsForPeople[pull.GetMergeableState()]; ok {
+			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, why)
 		}
 
 		_, _, err = client.PullRequests.Merge(ctx, repo.owner, repo.name, pr.GetNumber(), "", options)
