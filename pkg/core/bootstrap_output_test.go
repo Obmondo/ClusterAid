@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/hetzner"
 	"github.com/Obmondo/clusteraid/pkg/config"
@@ -120,12 +121,12 @@ func TestBootstrapStepCount(t *testing.T) {
 			want:          8,
 		},
 		{
-			// Stops after setting up disaster recovery, to restore a backup.
+			// A recovery syncs the apps as a bootstrap does.
 			name:                   "Hetzner, recovering from a disaster",
 			provider:               constants.CloudProviderHetzner,
 			generalConfig:          withDisasterRecovery,
 			partOfDisasterRecovery: true,
-			want:                   6,
+			want:                   7,
 		},
 	}
 
@@ -388,4 +389,16 @@ func TestGitHubAppStep(t *testing.T) {
 		return "https://github.com/settings/installations/11", ""
 	}
 	assert.NotContains(t, ui.RenderSteps(githubAppStep(t.Context())), "Only an owner")
+}
+
+// A recovery's own steps each get a header.
+func TestBootstrapStepCountWithRecoverySteps(t *testing.T) {
+	useBootstrapGlobals(t, constants.CloudProviderHetzner, &config.GeneralConfig{})
+
+	args := BootstrapClusterArgs{
+		CreateDevEnvArgs: &CreateDevEnvArgs{IsPartOfDisasterRecovery: true},
+		BeforeAppSync:    func(context.Context, client.Client) {},
+		AfterAppsUp:      func(context.Context) {},
+	}
+	assert.Equal(t, 8, bootstrapStepCount(args))
 }

@@ -36,17 +36,22 @@ import (
 type BootstrapClusterArgs struct {
 	*CreateDevEnvArgs
 	SkipClusterctlMove bool
+
+	// A recovery's own steps. BeforeAppSync restores what must be back before any app starts,
+	// such as the volumes. AfterAppsUp runs once the apps serve again, while the cluster's API
+	// is still reachable from this machine.
+	BeforeAppSync func(ctx context.Context, clusterClient client.Client)
+	AfterAppsUp   func(ctx context.Context)
 }
 
 func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	bootstrapStarted := time.Now()
 	printBootstrapIntro()
 
-	// A disaster recovery returns before the closing panel, so only a full
-	// bootstrap can leave the ArgoCD access steps to it. Copied, so the
-	// caller's args stay as they were.
+	// Bootstrap and recovery both end with the closing panel, which takes the ArgoCD access
+	// steps. Copied, so the caller's args stay as they were.
 	devEnvArgs := *args.CreateDevEnvArgs
-	devEnvArgs.ClosingPanelFollows = !devEnvArgs.IsPartOfDisasterRecovery
+	devEnvArgs.ClosingPanelFollows = true
 	args.CreateDevEnvArgs = &devEnvArgs
 
 	bar := progress.New("Bootstrapping cluster")
@@ -119,10 +124,9 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 		assert.AssertErrNil(ctx, err, "Failed setting up disaster recovery")
 	}
 
-	// When this is part of a disaster recovery, we don't want to progress any further here,
-	// but instead, restore the latest backup.
-	if args.IsPartOfDisasterRecovery {
-		return
+	if args.BeforeAppSync != nil {
+		bar.Describe("Restoring the volumes")
+		args.BeforeAppSync(ctx, mainClusterClient)
 	}
 
 	// Sync all ArgoCD Apps.
@@ -230,6 +234,11 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 		verifyVPNClusterEndpoints(ctx),
 		"VPN cluster endpoint verification failed",
 	)
+
+	if args.AfterAppsUp != nil {
+		bar.Describe("Putting kubeaid-config back to normal")
+		args.AfterAppsUp(ctx)
+	}
 
 	// Interactive prompts below need clean stdout.
 	bar.Finish()
@@ -348,13 +357,16 @@ func bootstrapStepCount(args BootstrapClusterArgs) int {
 	if disasterRecoveryEnabled() {
 		steps++ // Setting up disaster recovery.
 	}
-	if args.IsPartOfDisasterRecovery {
-		return steps
+	if args.BeforeAppSync != nil {
+		steps++ // Restoring the volumes.
 	}
 
 	steps++ // Syncing ArgoCD applications.
 	if len(initialBackups()) > 0 {
 		steps++ // Creating initial backups.
+	}
+	if args.AfterAppsUp != nil {
+		steps++ // Putting kubeaid-config back to normal.
 	}
 	return steps
 }

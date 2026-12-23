@@ -69,7 +69,7 @@ func TestRecoverClusterStopsWithoutDisasterRecoveryBackups(t *testing.T) {
 		allowLocal string
 		wantReport string
 	}{
-		{provider: constants.CloudProviderHetzner, wantReport: "hetzner"},
+		{provider: constants.CloudProviderHetzner, wantReport: "disasterRecovery"},
 		{provider: constants.CloudProviderBareMetal, wantReport: "bare-metal"},
 		{provider: constants.CloudProviderLocal, wantReport: "local"},
 		{provider: constants.CloudProviderLocal, allowLocal: "1", wantReport: "local"},
@@ -275,5 +275,94 @@ func TestRecoverLeftovers(t *testing.T) {
 		})
 
 		assert.Equal(t, []string{folder}, removed)
+	})
+}
+
+// setUpDatabaseRecoverTest is setUpRecoverTest on a Hetzner VPN cluster whose databases back up,
+// with the bucket's inventory and the kubeaid-config commits stubbed. Returns the stop messages,
+// the bootstrap's args and each commit's message.
+func setUpDatabaseRecoverTest(t *testing.T, kubeAidVersion string) (*[]string, *[]BootstrapClusterArgs, *[]string) {
+	t.Helper()
+	messages, bootstraps := setUpRecoverTest(t, constants.CloudProviderHetzner)
+	useRecoveryConfig(t, kubeAidVersion)
+
+	savedInventory, savedCommit, savedTerminal := takeDatabaseInventoryFn, commitToKubeAidConfigFn, stdinIsTerminal
+	savedDir, savedContents := globals.ConfigsDirectory, config.GeneralConfigFileContents
+	t.Cleanup(func() {
+		takeDatabaseInventoryFn, commitToKubeAidConfigFn, stdinIsTerminal = savedInventory, savedCommit, savedTerminal
+		globals.ConfigsDirectory, config.GeneralConfigFileContents = savedDir, savedContents
+	})
+
+	globals.ConfigsDirectory = t.TempDir()
+	require.NoError(t, os.WriteFile(globals.GeneralConfigFilePath(), []byte("cloud: {}\n"), 0o600))
+
+	takeDatabaseInventoryFn = func(context.Context) ([]databaseInventory, error) {
+		return []databaseInventory{restorableInventory(t)}, nil
+	}
+	stdinIsTerminal = func() bool { return true }
+	commits := &[]string{}
+	commitToKubeAidConfigFn = func(_ context.Context, _ bool, message string, _ clusterFolderChange) error {
+		*commits = append(*commits, message)
+		return nil
+	}
+	return messages, bootstraps, commits
+}
+
+// Commit 1 lands before the rebuild, and commit 2 once the apps are up.
+func TestRecoverClusterCommitsAroundTheRebuild(t *testing.T) {
+	messages, bootstraps, commits := setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+
+	report := runStopping(t, messages, func() {
+		RecoverCluster(context.Background(), RecoverClusterArgs{Yes: true})
+	})
+
+	assert.Empty(t, report)
+	require.Len(t, *bootstraps, 1)
+	assert.Equal(t, []string{"recovery settings"}, *commits, "commit 1 comes before the rebuild")
+	assert.Nil(t, (*bootstraps)[0].BeforeAppSync, "Hetzner has no Velero volumes to restore")
+	assert.Equal(t, 3, config.ParsedGeneralConfig.Cloud.DisasterRecovery.DatabaseBackups.Revisions[constants.PostgresInstanceKeycloak])
+
+	require.NotNil(t, (*bootstraps)[0].AfterAppsUp)
+	(*bootstraps)[0].AfterAppsUp(context.Background())
+	assert.Equal(t, []string{"recovery settings", "back to normal after the recovery"}, *commits)
+}
+
+func TestRecoverClusterStopsBeforeAnyChange(t *testing.T) {
+	t.Run("no terminal to ask on", func(t *testing.T) {
+		messages, bootstraps, commits := setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+		stdinIsTerminal = func() bool { return false }
+
+		report := runStopping(t, messages, func() {
+			RecoverCluster(context.Background(), RecoverClusterArgs{})
+		})
+
+		assert.Contains(t, report, "--yes")
+		assert.Empty(t, *commits)
+		assert.Empty(t, *bootstraps)
+	})
+
+	t.Run("KubeAid can't restore a database", func(t *testing.T) {
+		messages, bootstraps, commits := setUpDatabaseRecoverTest(t, "42.0.0")
+
+		report := runStopping(t, messages, func() {
+			RecoverCluster(context.Background(), RecoverClusterArgs{Yes: true})
+		})
+
+		assert.Contains(t, report, "KubeAid "+constants.OldestDatabaseRecoveryKubeAidVersion+" or newer")
+		assert.Empty(t, *commits)
+		assert.Empty(t, *bootstraps)
+	})
+
+	t.Run("Hetzner bare metal", func(t *testing.T) {
+		messages, bootstraps, commits := setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+		config.ParsedGeneralConfig.Cloud.Hetzner = &config.HetznerConfig{Mode: constants.HetznerModeBareMetal}
+
+		report := runStopping(t, messages, func() {
+			RecoverCluster(context.Background(), RecoverClusterArgs{Yes: true})
+		})
+
+		assert.Contains(t, report, "Hetzner bare-metal clusters")
+		assert.Empty(t, *commits)
+		assert.Empty(t, *bootstraps)
 	})
 }
