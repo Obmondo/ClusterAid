@@ -25,6 +25,9 @@ var ClusterCmd = &cobra.Command{
 		if preparedByCommand(cmd) {
 			return nil
 		}
+		if cmd == RecoverCmd {
+			return prepareRecoverCommand(cmd.Context())
+		}
 		return prepareClusterCommand(cmd.Context())
 	},
 }

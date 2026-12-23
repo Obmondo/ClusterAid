@@ -4,13 +4,12 @@
 package kubernetes
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -148,38 +147,32 @@ func CopySealedSecretsKeysFromManagement(ctx context.Context, mgmt, main client.
 	return nil
 }
 
-// RestoreSealedSecretsKeysFromDir creates every object from the files in dirPath, replacing any that exist.
-// Files are read by content, not name: S3 leaves the key backups as <date>.gz, Azure as <date>.yaml.
-func RestoreSealedSecretsKeysFromDir(ctx context.Context, clusterClient client.Client, dirPath string) error {
-	entries, err := os.ReadDir(dirPath)
-	if err != nil {
-		return fmt.Errorf("reading directory %q: %w", dirPath, err)
-	}
+// SealedSecretsKeyBackup is one backup of the sealed-secrets keys, held in memory: the stream of
+// Secrets the backup CronJob wrote, already gunzipped. Never written to a file, so no copy of the
+// keys stays on the operator's disk when a run ends early.
+type SealedSecretsKeyBackup struct {
+	// Name is the object the backup was read from, for logs and errors.
+	Name string
 
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
+	Content []byte
+}
 
-		filePath := filepath.Join(dirPath, entry.Name())
-		if err := restoreSealedSecretsKeysFromFile(ctx, clusterClient, filePath); err != nil {
-			return fmt.Errorf("restoring sealed-secrets keys from file %q: %w", filePath, err)
+// RestoreSealedSecretsKeys creates every object in the backups, in order, replacing any that
+// exist: when two backups hold the same key, the later one wins.
+func RestoreSealedSecretsKeys(ctx context.Context, clusterClient client.Client, backups []SealedSecretsKeyBackup) error {
+	for _, backup := range backups {
+		if err := restoreSealedSecretsKeysFrom(ctx, clusterClient, bytes.NewReader(backup.Content)); err != nil {
+			return fmt.Errorf("restoring sealed-secrets keys from %q: %w", backup.Name, err)
 		}
 	}
 
 	return nil
 }
 
-// restoreSealedSecretsKeysFromFile replaces each object in a JSON stream, one Secret per line as the
+// restoreSealedSecretsKeysFrom replaces each object in a JSON stream, one Secret per line as the
 // backup CronJob writes it, or in a YAML stream, without the metadata the API server set.
-func restoreSealedSecretsKeysFromFile(ctx context.Context, clusterClient client.Client, filePath string) error {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return fmt.Errorf("opening file: %w", err)
-	}
-	defer file.Close()
-
-	decoder := k8sYAML.NewYAMLOrJSONDecoder(file, 4096)
+func restoreSealedSecretsKeysFrom(ctx context.Context, clusterClient client.Client, content io.Reader) error {
+	decoder := k8sYAML.NewYAMLOrJSONDecoder(content, 4096)
 	for {
 		obj := &unstructured.Unstructured{}
 		if err := decoder.Decode(obj); err != nil {

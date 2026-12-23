@@ -5,8 +5,10 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -19,78 +21,191 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 )
 
-func RecoverCluster(ctx context.Context, managementClusterName string, skipPRWorkflow bool) {
-	if globals.CloudProviderName != constants.CloudProviderAWS &&
-		globals.CloudProviderName != constants.CloudProviderAzure {
-		stop(ctx, fmt.Sprintf("`cluster recover` doesn't support %s clusters: it restores from "+
-			"the disaster-recovery backups that clusteraid sets up only on AWS and Azure.",
-			globals.CloudProviderName,
-		))
+// RecoverClusterArgs are recover's flags.
+type RecoverClusterArgs struct {
+	// The k3d cluster's name, from --management-cluster-name.
+	ManagementClusterName string
+
+	SkipPRWorkflow bool
+
+	// Delete what the run leaves on this machine without asking, from --yes.
+	Yes bool
+}
+
+var (
+	readSealedSecretsKeyBackupsFn = readSealedSecretsKeyBackups
+	bootstrapClusterFn            = BootstrapCluster
+)
+
+// RecoverCluster rebuilds the cluster from its backups: it reads the sealed-secrets keys into
+// memory, bootstraps the cluster with them, and restores the newest Velero backup. However the run
+// ends, it lists what it left on this machine and offers to delete it.
+func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
+	leftovers := newRecoverLeftovers(args.ManagementClusterName, newConsent(args.Yes))
+	offerToDeleteLeftovers := func() { leftovers.offerToDelete(ctx) }
+	failure.BeforeExit(offerToDeleteLeftovers)
+	stopListening := onInterruptFn(offerToDeleteLeftovers)
+	defer stopListening()
+	defer offerToDeleteLeftovers()
+
+	if refusal := recoverRefusal(); refusal != "" {
+		stop(ctx, refusal)
 		return
 	}
-	if config.ParsedGeneralConfig.Cloud.DisasterRecovery == nil {
-		stop(ctx, "disasterRecovery section in the config file, can't be empty")
+	if err := checkKubeAidVersion(ctx, config.ParsedGeneralConfig.Forks.KubeaidFork.Version); err != nil {
+		stop(ctx, err.Error())
 		return
 	}
 
-	/*
-		Pull and gzip decode backed up (by Sealed Secrets backuper CRONJob) Kubernetes Secrets from S3
-		bucket. Each Kubernetes Secret contains a Sealed Secrets encryption key.
-
-		The script responsible for this backup process can be found here :
-		https://github.com/Obmondo/kubeaid/blob/master/argocd-helm-charts/sealed-secrets/templates/configmap.yaml
-
-		And you can read about Sealed Secrets key rotation from these references :
-			(1) https://playbook.stakater.com/content/workshop/sealed-secrets/management.html.
-			(2) https://github.com/bitnami-labs/sealed-secrets?tab=readme-ov-file#secret-rotation
-	*/
-
-	sealedSecretsKeysBackupsBucketName := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackupsBucketName
-
-	switch globals.CloudProviderName {
-	case constants.CloudProviderAWS:
-		awsSDKConfig, err := awsCloudProvider.LoadSDKConfig(ctx)
-		assert.AssertErrNil(ctx, err, "Failed initiating AWS SDK config")
-
-		s3Client := s3.NewFromConfig(awsSDKConfig)
-
-		err = awsServices.DownloadS3BucketContents(ctx,
-			s3Client,
-			sealedSecretsKeysBackupsBucketName,
-			true,
-		)
-		assert.AssertErrNil(ctx, err, "Failed downloading S3 bucket contents")
-
-	case constants.CloudProviderAzure:
-		credentials, credErr := azure.GetClientSecretCredentials()
-		assert.AssertErrNil(ctx, credErr, "Failed getting Azure client secret credentials")
-
-		blobClient, err := azblob.NewClient(azure.GetStorageAccountURL(), credentials, nil)
-		assert.AssertErrNil(ctx, err, "Failed creating Azure Blob client")
-
-		dlErr := azure.DownloadBlobContainerContents(ctx,
-			blobClient,
-			sealedSecretsKeysBackupsBucketName,
-		)
-		assert.AssertErrNil(ctx, dlErr, "Failed downloading Azure Blob Container contents")
-
-	default:
-		panic("unreachable")
+	backups, err := readSealedSecretsKeyBackupsFn(ctx)
+	if err != nil {
+		stop(ctx, "Couldn't read the sealed-secrets key backups: "+err.Error()+". Nothing was changed.")
+		return
+	}
+	if len(backups) == 0 {
+		stop(ctx, fmt.Sprintf("The sealed-secrets bucket %s holds no key backups (*.gz at its top level), "+
+			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.",
+			config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackupsBucketName))
+		return
 	}
 
-	// Bootstrap the new cluster.
-	BootstrapCluster(ctx, BootstrapClusterArgs{
+	// Bootstrap the new cluster, putting the keys in before the sealed-secrets controller starts.
+	bootstrapClusterFn(ctx, BootstrapClusterArgs{
 		CreateDevEnvArgs: &CreateDevEnvArgs{
-			ManagementClusterName:    managementClusterName,
+			ManagementClusterName:    args.ManagementClusterName,
 			SkipMonitoringSetup:      false,
-			SkipPRWorkflow:           skipPRWorkflow,
+			SkipPRWorkflow:           args.SkipPRWorkflow,
 			IsPartOfDisasterRecovery: true,
+			SealedSecretsKeyBackups:  backups,
 		},
 		SkipClusterctlMove: false,
 	})
+
+	restoreNewestVeleroBackup(ctx)
+
+	slog.InfoContext(ctx, "Cluster recovered successfully 🎊")
+}
+
+// recoverRefusal says why recover can't run on this cluster's provider, or "" when it can.
+func recoverRefusal() string {
+	switch globals.CloudProviderName {
+	case constants.CloudProviderAWS, constants.CloudProviderAzure:
+		return disasterRecoveryConfigRefusal()
+
+	case constants.CloudProviderLocal:
+		if os.Getenv(constants.EnvNameTestAllowLocalRecover) == "true" {
+			return disasterRecoveryConfigRefusal()
+		}
+	}
+
+	return fmt.Sprintf("`cluster recover` doesn't support %s clusters: it restores from "+
+		"the disaster-recovery backups that clusteraid sets up only on AWS and Azure.",
+		globals.CloudProviderName,
+	)
+}
+
+func disasterRecoveryConfigRefusal() string {
+	if config.ParsedGeneralConfig.Cloud.DisasterRecovery == nil {
+		return "disasterRecovery section in the config file, can't be empty"
+	}
+	return ""
+}
+
+// readSealedSecretsKeyBackups reads the key backups the sealed-secrets backup CronJob wrote, the
+// top-level *.gz objects of the sealed-secrets bucket, into memory. Each holds Secrets, one per
+// sealed-secrets key. They're never written to a file.
+func readSealedSecretsKeyBackups(ctx context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
+	bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackupsBucketName
+
+	if globals.CloudProviderName == constants.CloudProviderAzure {
+		return readSealedSecretsKeyBackupsFromAzure(ctx, bucket)
+	}
+
+	client, err := sealedSecretsBucketClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	objects, err := awsServices.ReadTopLevelGzippedObjects(ctx, client, bucket)
+	if err != nil {
+		return nil, err
+	}
+
+	backups := make([]kubernetes.SealedSecretsKeyBackup, 0, len(objects))
+	for _, object := range objects {
+		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: object.Key, Content: object.Content})
+	}
+	return backups, nil
+}
+
+func readSealedSecretsKeyBackupsFromAzure(ctx context.Context, container string) ([]kubernetes.SealedSecretsKeyBackup, error) {
+	credentials, err := azure.GetClientSecretCredentials()
+	if err != nil {
+		return nil, fmt.Errorf("getting Azure client secret credentials: %w", err)
+	}
+	blobClient, err := azblob.NewClient(azure.GetStorageAccountURL(), credentials, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating Azure Blob client: %w", err)
+	}
+
+	blobs, err := azure.ReadTopLevelGzippedBlobs(ctx, blobClient, container)
+	if err != nil {
+		return nil, err
+	}
+
+	backups := make([]kubernetes.SealedSecretsKeyBackup, 0, len(blobs))
+	for _, blob := range blobs {
+		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: blob.Name, Content: blob.Content})
+	}
+	return backups, nil
+}
+
+// sealedSecretsBucketClient reaches the sealed-secrets bucket on any S3 store with the keys in
+// secrets.yaml. On AWS without such keys, it falls back to the AWS SDK's own credentials.
+func sealedSecretsBucketClient(ctx context.Context) (awsServices.S3API, error) {
+	disasterRecovery := config.ParsedGeneralConfig.Cloud.DisasterRecovery
+
+	if keys := sealedSecretsBucketKeys(); keys != nil {
+		return awsServices.NewS3Client(awsServices.S3Location{
+			Endpoint:        disasterRecovery.SealedSecretsBackupsEndpoint,
+			Region:          disasterRecovery.SealedSecretsBackupsRegion,
+			AccessKeyID:     keys.AccessKeyID,
+			SecretAccessKey: keys.SecretAccessKey,
+		}), nil
+	}
+
+	if globals.CloudProviderName != constants.CloudProviderAWS {
+		return nil, errors.New("secrets.yaml has no disasterRecovery.sealedSecretsBackups keys for the sealed-secrets bucket")
+	}
+
+	awsSDKConfig, err := awsCloudProvider.LoadSDKConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("loading the AWS SDK config: %w", err)
+	}
+	return s3.NewFromConfig(awsSDKConfig), nil
+}
+
+func sealedSecretsBucketKeys() *config.S3Credentials {
+	credentials := config.ParsedSecretsConfig.DisasterRecovery
+	if credentials == nil || credentials.SealedSecretsBackups == nil {
+		return nil
+	}
+	if credentials.SealedSecretsBackups.AccessKeyID == "" {
+		return nil
+	}
+	return credentials.SealedSecretsBackups
+}
+
+// restoreNewestVeleroBackup restores the newest Velero backup into the rebuilt cluster. A cluster
+// with no Velero bucket has no volumes to restore.
+func restoreNewestVeleroBackup(ctx context.Context) {
+	if config.ParsedGeneralConfig.Cloud.DisasterRecovery.VeleroBackupsBucketName == "" {
+		slog.InfoContext(ctx, "No Velero bucket in disasterRecovery: no volumes to restore")
+		return
+	}
 
 	kubeconfig := utils.MustGetEnv(constants.EnvNameKubeconfig)
 	clusterClient, err := kubernetes.CreateKubernetesClient(ctx, kubeconfig)
@@ -99,13 +214,9 @@ func RecoverCluster(ctx context.Context, managementClusterName string, skipPRWor
 		slog.String("kubeconfig", kubeconfig),
 	)
 
-	// Identify the latest Velero Backup.
 	latestVeleroBackup, err := kubernetes.GetLatestVeleroBackup(ctx, clusterClient)
 	assert.AssertErrNil(ctx, err, "Failed identifying latest Velero backup")
 
-	// Restore the latest Velero Backup.
 	err = kubernetes.RestoreVeleroBackup(ctx, clusterClient, latestVeleroBackup)
 	assert.AssertErrNil(ctx, err, "Failed restoring Velero backup")
-
-	slog.InfoContext(ctx, "Cluster recovered successfully 🎊")
 }

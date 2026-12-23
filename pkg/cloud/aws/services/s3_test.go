@@ -9,8 +9,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -98,208 +98,125 @@ func TestCreateS3Bucket(t *testing.T) {
 	}
 }
 
-func TestDownloadS3BucketContents(t *testing.T) {
+func gzipped(t *testing.T, content string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	_, err := writer.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes()
+}
+
+func body(content []byte) io.ReadCloser {
+	return io.NopCloser(bytes.NewReader(content))
+}
+
+func TestReadTopLevelGzippedObjects(t *testing.T) {
 	t.Parallel()
 
-	downloadRoot := t.TempDir()
-	origGetDownloadedStorageBucketContentsDir := getDownloadedStorageBucketContentsDir
-	getDownloadedStorageBucketContentsDir = func(bucketName string) string {
-		return filepath.Join(downloadRoot, bucketName)
-	}
-	t.Cleanup(func() {
-		getDownloadedStorageBucketContentsDir = origGetDownloadedStorageBucketContentsDir
+	t.Run("reads top-level .gz objects only, sorted, across pages", func(t *testing.T) {
+		t.Parallel()
+		client := &fake.S3API{
+			ListObjectsOutputs: []*s3.ListObjectsV2Output{
+				{
+					Contents: []s3Types.Object{
+						{Key: aws.String("20261202.gz")},
+						{Key: aws.String("notes.txt")},
+					},
+					IsTruncated:           aws.Bool(true),
+					NextContinuationToken: aws.String("page-2"),
+				},
+				{
+					Contents: []s3Types.Object{
+						{Key: aws.String("20261201.gz")},
+						{Key: aws.String("old/20251201.gz")},
+					},
+					IsTruncated: aws.Bool(false),
+				},
+			},
+			GetObjectOutputs: map[string]*s3.GetObjectOutput{
+				"20261201.gz": {Body: body(gzipped(t, "first"))},
+				"20261202.gz": {Body: body(gzipped(t, "second"))},
+			},
+		}
+
+		objects, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
+		require.NoError(t, err)
+		assert.Equal(t, []GzippedObject{
+			{Key: "20261201.gz", Content: []byte("first")},
+			{Key: "20261202.gz", Content: []byte("second")},
+		}, objects)
 	})
 
-	tests := []struct {
-		name       string
-		bucketName string
-		gzipDecode bool
-		setupFake  func(t *testing.T) *fake.S3API
-		wantErr    bool
-		errMsg     string
-		validate   func(t *testing.T, downloadDir string)
-	}{
-		{
-			name:       "downloads single object without gzip",
-			bucketName: "bucket-plain",
-			gzipDecode: false,
-			setupFake: func(t *testing.T) *fake.S3API {
-				t.Helper()
-				return &fake.S3API{
-					ListObjectsOutputs: []*s3.ListObjectsV2Output{
-						{
-							Contents: []s3Types.Object{
-								{Key: aws.String("file1.txt")},
-							},
-							IsTruncated: aws.Bool(false),
-						},
-					},
-					GetObjectOutputs: map[string]*s3.GetObjectOutput{
-						"file1.txt": {
-							Body: io.NopCloser(bytes.NewReader([]byte("hello world"))),
-						},
-					},
-				}
-			},
-			validate: func(t *testing.T, downloadDir string) {
-				t.Helper()
-				content, err := os.ReadFile(filepath.Join(downloadDir, "file1.txt"))
-				require.NoError(t, err)
-				assert.Equal(t, "hello world", string(content))
-			},
-		},
-		{
-			name:       "downloads gzipped object",
-			bucketName: "bucket-gzip",
-			gzipDecode: true,
-			setupFake: func(t *testing.T) *fake.S3API {
-				t.Helper()
-				var buf bytes.Buffer
-				gw := gzip.NewWriter(&buf)
-				_, err := gw.Write([]byte("decompressed content"))
-				require.NoError(t, err)
-				require.NoError(t, gw.Close())
+	t.Run("an empty bucket reads as no objects", func(t *testing.T) {
+		t.Parallel()
+		client := &fake.S3API{
+			ListObjectsOutputs: []*s3.ListObjectsV2Output{{IsTruncated: aws.Bool(false)}},
+		}
 
-				return &fake.S3API{
-					ListObjectsOutputs: []*s3.ListObjectsV2Output{
-						{
-							Contents: []s3Types.Object{
-								{Key: aws.String("file1.gz")},
-							},
-							IsTruncated: aws.Bool(false),
-						},
-					},
-					GetObjectOutputs: map[string]*s3.GetObjectOutput{
-						"file1.gz": {
-							Body: io.NopCloser(bytes.NewReader(buf.Bytes())),
-						},
-					},
-				}
-			},
-			validate: func(t *testing.T, downloadDir string) {
-				t.Helper()
-				content, err := os.ReadFile(filepath.Join(downloadDir, "file1.gz"))
-				require.NoError(t, err)
-				assert.Equal(t, "decompressed content", string(content))
-			},
-		},
-		{
-			name:       "handles paginated results",
-			bucketName: "bucket-paginated",
-			gzipDecode: false,
-			setupFake: func(t *testing.T) *fake.S3API {
-				t.Helper()
-				token := "page2token"
-				return &fake.S3API{
-					ListObjectsOutputs: []*s3.ListObjectsV2Output{
-						{
-							Contents: []s3Types.Object{
-								{Key: aws.String("page1.txt")},
-							},
-							IsTruncated:       aws.Bool(true),
-							ContinuationToken: &token,
-						},
-						{
-							Contents: []s3Types.Object{
-								{Key: aws.String("page2.txt")},
-							},
-							IsTruncated: aws.Bool(false),
-						},
-					},
-					GetObjectOutputs: map[string]*s3.GetObjectOutput{
-						"page1.txt": {
-							Body: io.NopCloser(bytes.NewReader([]byte("page1"))),
-						},
-						"page2.txt": {
-							Body: io.NopCloser(bytes.NewReader([]byte("page2"))),
-						},
-					},
-				}
-			},
-			validate: func(t *testing.T, downloadDir string) {
-				t.Helper()
-				content1, err := os.ReadFile(filepath.Join(downloadDir, "page1.txt"))
-				require.NoError(t, err)
-				assert.Equal(t, "page1", string(content1))
+		objects, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
+		require.NoError(t, err)
+		assert.Empty(t, objects)
+	})
 
-				content2, err := os.ReadFile(filepath.Join(downloadDir, "page2.txt"))
-				require.NoError(t, err)
-				assert.Equal(t, "page2", string(content2))
+	t.Run("an object that isn't gzipped fails, naming it", func(t *testing.T) {
+		t.Parallel()
+		client := &fake.S3API{
+			ListObjectsOutputs: []*s3.ListObjectsV2Output{{
+				Contents:    []s3Types.Object{{Key: aws.String("20261201.gz")}},
+				IsTruncated: aws.Bool(false),
+			}},
+			GetObjectOutputs: map[string]*s3.GetObjectOutput{
+				"20261201.gz": {Body: body([]byte("plain text"))},
 			},
-		},
-		{
-			name:       "ListObjectsV2 returns error",
-			bucketName: "bucket-listerr",
-			gzipDecode: false,
-			setupFake: func(_ *testing.T) *fake.S3API {
-				return &fake.S3API{
-					ListObjectsErr: fmt.Errorf("access denied"),
-				}
-			},
-			wantErr: true,
-			errMsg:  "listing objects in S3 bucket",
-		},
-		{
-			name:       "path traversal in object key is rejected",
-			bucketName: "bucket-traversal",
-			gzipDecode: false,
-			setupFake: func(_ *testing.T) *fake.S3API {
-				return &fake.S3API{
-					ListObjectsOutputs: []*s3.ListObjectsV2Output{
-						{
-							Contents: []s3Types.Object{
-								{Key: aws.String("../../etc/passwd")},
-							},
-							IsTruncated: aws.Bool(false),
-						},
-					},
-				}
-			},
-			wantErr: true,
-			errMsg:  "escapes download directory",
-		},
-		{
-			name:       "GetObject returns error",
-			bucketName: "bucket-geterr",
-			gzipDecode: false,
-			setupFake: func(_ *testing.T) *fake.S3API {
-				return &fake.S3API{
-					ListObjectsOutputs: []*s3.ListObjectsV2Output{
-						{
-							Contents: []s3Types.Object{
-								{Key: aws.String("file1.txt")},
-							},
-							IsTruncated: aws.Bool(false),
-						},
-					},
-					GetObjectErr: fmt.Errorf("no such key"),
-				}
-			},
-			wantErr: true,
-			errMsg:  "downloading S3 object",
-		},
-	}
+		}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		_, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "20261201.gz")
+	})
 
-			downloadDir := getDownloadedStorageBucketContentsDir(tc.bucketName)
-			t.Cleanup(func() { _ = os.RemoveAll(downloadDir) })
+	t.Run("a listing error is returned", func(t *testing.T) {
+		t.Parallel()
+		client := &fake.S3API{ListObjectsErr: fmt.Errorf("access denied")}
 
-			fake := tc.setupFake(t)
+		_, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
+		require.ErrorContains(t, err, "access denied")
+	})
+}
 
-			err := DownloadS3BucketContents(context.Background(), fake, tc.bucketName, tc.gzipDecode)
-			if tc.wantErr {
-				require.Error(t, err)
-				assert.Contains(t, err.Error(), tc.errMsg)
-				return
-			}
-			require.NoError(t, err)
+// TestNewS3Client_CustomEndpoint checks a store other than AWS is reached at its endpoint, with
+// the bucket in the path and the given keys.
+func TestNewS3Client_CustomEndpoint(t *testing.T) {
+	t.Parallel()
 
-			if tc.validate != nil {
-				tc.validate(t, downloadDir)
-			}
-		})
+	var paths []string
+	var authorizations []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		if r.URL.Query().Get("list-type") == "2" {
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><Name>keys</Name><IsTruncated>false</IsTruncated>
+<Contents><Key>20261201.gz</Key></Contents></ListBucketResult>`)
+			return
+		}
+		_, _ = w.Write(gzipped(t, "key backup"))
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewS3Client(S3Location{
+		Endpoint:        server.URL,
+		AccessKeyID:     "test-access-key",
+		SecretAccessKey: "test-secret-key",
+	})
+
+	objects, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys")
+	require.NoError(t, err)
+	assert.Equal(t, []GzippedObject{{Key: "20261201.gz", Content: []byte("key backup")}}, objects)
+	assert.Equal(t, []string{"/keys", "/keys/20261201.gz"}, paths, "path-style addressing")
+	for _, authorization := range authorizations {
+		assert.Contains(t, authorization, "Credential=test-access-key/")
 	}
 }

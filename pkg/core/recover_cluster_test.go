@@ -5,40 +5,275 @@ package core
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
+	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 )
 
+// setUpRecoverTest is setUpPivotTest for recover: nothing on this machine is looked at, listened
+// to or deleted, and the keys and the bootstrap are stubbed. Returns the stop messages and what
+// the bootstrap was called with. Mutates package state — sequential only.
+func setUpRecoverTest(t *testing.T, provider string) (*[]string, *[]BootstrapClusterArgs) {
+	t.Helper()
+	messages := setUpPivotTest(t)
+
+	origProvider, origSecrets, origTemp := globals.CloudProviderName, config.ParsedSecretsConfig, constants.TempDirectory
+	origRead, origBootstrap, origInterrupt := readSealedSecretsKeyBackupsFn, bootstrapClusterFn, onInterruptFn
+	origExists, origDelete, origRemove := k3dClusterExistsFn, deleteK3DClusterFn, removeAllFn
+	t.Cleanup(func() {
+		globals.CloudProviderName, config.ParsedSecretsConfig, constants.TempDirectory = origProvider, origSecrets, origTemp
+		readSealedSecretsKeyBackupsFn, bootstrapClusterFn, onInterruptFn = origRead, origBootstrap, origInterrupt
+		k3dClusterExistsFn, deleteK3DClusterFn, removeAllFn = origExists, origDelete, origRemove
+	})
+
+	globals.CloudProviderName = provider
+	config.ParsedSecretsConfig = &config.SecretsConfig{}
+	constants.TempDirectory = filepath.Join(t.TempDir(), "absent")
+	onInterruptFn = func(func()) func() { return func() {} }
+	k3dClusterExistsFn = func(context.Context, string) (bool, error) { return false, nil }
+	deleteK3DClusterFn = func(context.Context, string) error { t.Fatal("deleted k3d"); return nil }
+	removeAllFn = func(string) error { t.Fatal("deleted the folder"); return nil }
+
+	readSealedSecretsKeyBackupsFn = func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
+		return []kubernetes.SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte("{}")}}, nil
+	}
+	bootstraps := &[]BootstrapClusterArgs{}
+	bootstrapClusterFn = func(_ context.Context, args BootstrapClusterArgs) {
+		*bootstraps = append(*bootstraps, args)
+	}
+	return messages, bootstraps
+}
+
+func withDisasterRecovery(kubeAidVersion string) {
+	config.ParsedGeneralConfig.Forks.KubeaidFork.Version = kubeAidVersion
+	config.ParsedGeneralConfig.Cloud.DisasterRecovery = &config.DisasterRecoveryConfig{
+		SealedSecretsBackupsBucketName: "acme-sealed-secrets",
+	}
+}
+
 // Recover restores from the disaster-recovery backups clusteraid sets up only on AWS and
-// Azure. Every other provider stops with a report naming it, before anything is downloaded or
+// Azure. Every other provider stops with a report naming it, before anything is read or
 // bootstrapped; AWS and Azure get past that, to the check for the backups' config.
 func TestRecoverClusterStopsWithoutDisasterRecoveryBackups(t *testing.T) {
 	testCases := []struct {
 		provider   string
+		allowLocal string
 		wantReport string
 	}{
 		{provider: constants.CloudProviderHetzner, wantReport: "hetzner"},
 		{provider: constants.CloudProviderBareMetal, wantReport: "bare-metal"},
 		{provider: constants.CloudProviderLocal, wantReport: "local"},
+		{provider: constants.CloudProviderLocal, allowLocal: "1", wantReport: "local"},
+		{provider: constants.CloudProviderLocal, allowLocal: "true", wantReport: "disasterRecovery"},
 		{provider: constants.CloudProviderAWS, wantReport: "disasterRecovery"},
 		{provider: constants.CloudProviderAzure, wantReport: "disasterRecovery"},
 	}
 	for _, tc := range testCases {
-		t.Run(tc.provider, func(t *testing.T) {
-			messages := setUpPivotTest(t)
-			origProvider := globals.CloudProviderName
-			t.Cleanup(func() { globals.CloudProviderName = origProvider })
-			globals.CloudProviderName = tc.provider
+		t.Run(tc.provider+" "+tc.allowLocal, func(t *testing.T) {
+			messages, bootstraps := setUpRecoverTest(t, tc.provider)
+			t.Setenv(constants.EnvNameTestAllowLocalRecover, tc.allowLocal)
 
 			report := runStopping(t, messages, func() {
-				RecoverCluster(context.Background(), "mgmt-acme", false)
+				RecoverCluster(context.Background(), RecoverClusterArgs{ManagementClusterName: "mgmt-acme"})
 			})
 
 			assert.Contains(t, report, tc.wantReport)
+			assert.Empty(t, *bootstraps)
 		})
 	}
+}
+
+func TestRecoverClusterStopsOnAnOldKubeAid(t *testing.T) {
+	messages, bootstraps := setUpRecoverTest(t, constants.CloudProviderAWS)
+	withDisasterRecovery("40.0.0")
+	readSealedSecretsKeyBackupsFn = func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
+		t.Fatal("read the keys before checking the KubeAid version")
+		return nil, nil
+	}
+
+	report := runStopping(t, messages, func() {
+		RecoverCluster(context.Background(), RecoverClusterArgs{})
+	})
+
+	assert.Contains(t, report, "KubeAid 40.0.0")
+	assert.Contains(t, report, "Move the cluster to KubeAid "+constants.OldestSupportedKubeAidVersion+" or newer")
+	assert.Empty(t, *bootstraps)
+}
+
+func TestRecoverClusterStopsWithoutKeyBackups(t *testing.T) {
+	for name, read := range map[string]func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error){
+		"the bucket can't be read": func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
+			return nil, errors.New("access denied")
+		},
+		"the bucket is empty": func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
+			return nil, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			messages, bootstraps := setUpRecoverTest(t, constants.CloudProviderAWS)
+			withDisasterRecovery("42.0.0")
+			readSealedSecretsKeyBackupsFn = read
+
+			report := runStopping(t, messages, func() {
+				RecoverCluster(context.Background(), RecoverClusterArgs{})
+			})
+
+			assert.Contains(t, report, "Nothing was changed")
+			assert.Empty(t, *bootstraps)
+		})
+	}
+}
+
+// The keys go to the bootstrap in memory; with no Velero bucket there's nothing more to restore.
+func TestRecoverClusterHandsTheKeysToTheBootstrap(t *testing.T) {
+	messages, bootstraps := setUpRecoverTest(t, constants.CloudProviderAWS)
+	withDisasterRecovery("42.0.0")
+
+	report := runStopping(t, messages, func() {
+		RecoverCluster(context.Background(), RecoverClusterArgs{ManagementClusterName: "mgmt-acme"})
+	})
+
+	assert.Empty(t, report)
+	require.Len(t, *bootstraps, 1)
+	args := (*bootstraps)[0].CreateDevEnvArgs
+	assert.True(t, args.IsPartOfDisasterRecovery)
+	assert.Equal(t, "mgmt-acme", args.ManagementClusterName)
+	assert.Equal(t, []kubernetes.SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte("{}")}},
+		args.SealedSecretsKeyBackups)
+}
+
+func TestKubeAidVersionTooOld(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		version   string
+		wantOld   bool
+		wantKnown bool
+	}{
+		{version: "41.0.0", wantOld: true, wantKnown: true},
+		{version: "v0.21.5", wantOld: true, wantKnown: true},
+		{version: constants.OldestSupportedKubeAidVersion, wantKnown: true},
+		{version: "41.2.0", wantKnown: true},
+		{version: "v42.0.0", wantKnown: true},
+		{version: "main"},
+		{version: "kd-32.9.1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.version, func(t *testing.T) {
+			t.Parallel()
+			tooOld, known := kubeAidVersionTooOld(tc.version)
+			assert.Equal(t, tc.wantOld, tooOld)
+			assert.Equal(t, tc.wantKnown, known)
+		})
+	}
+}
+
+func TestCheckKubeAidVersion_LetsThroughWhatItCantCompare(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"", "main", "41.1.0"} {
+		assert.NoError(t, checkKubeAidVersion(context.Background(), version), version)
+	}
+}
+
+// Mutates package state — sequential only.
+func TestRecoverLeftovers(t *testing.T) {
+	setUp := func(t *testing.T, provider string, k3dExists bool) (folder string, deleted *[]string) {
+		t.Helper()
+		setUpRecoverTest(t, provider)
+		folder = filepath.Join(t.TempDir(), "workspace")
+		require.NoError(t, os.MkdirAll(folder, 0o750))
+		constants.TempDirectory = folder
+
+		deleted = &[]string{}
+		k3dClusterExistsFn = func(_ context.Context, name string) (bool, error) { return k3dExists && name == "mgmt-acme", nil }
+		deleteK3DClusterFn = func(_ context.Context, name string) error {
+			*deleted = append(*deleted, "k3d "+name)
+			return nil
+		}
+		removeAllFn = func(path string) error {
+			*deleted = append(*deleted, "folder "+path)
+			return nil
+		}
+		return folder, deleted
+	}
+
+	t.Run("--yes deletes the k3d cluster and the folder, once", func(t *testing.T) {
+		folder, deleted := setUp(t, constants.CloudProviderAWS, true)
+		c, recorded := testConsent(true, false, false)
+		leftovers := newRecoverLeftovers("", c)
+
+		leftovers.offerToDelete(context.Background())
+		leftovers.offerToDelete(context.Background())
+
+		assert.Equal(t, []string{"k3d mgmt-acme", "folder " + folder}, *deleted)
+		assert.Empty(t, recorded.asked)
+	})
+
+	t.Run("asks on a terminal, and Keep deletes nothing", func(t *testing.T) {
+		_, deleted := setUp(t, constants.CloudProviderAWS, true)
+		c, recorded := testConsent(false, true, false)
+
+		newRecoverLeftovers("", c).offerToDelete(context.Background())
+
+		require.Len(t, recorded.asked, 1)
+		assert.Equal(t, "Delete them now?", recorded.asked[0].question)
+		assert.Equal(t, "Delete", recorded.asked[0].affirmative)
+		assert.Empty(t, *deleted)
+	})
+
+	t.Run("without a terminal, deletes nothing", func(t *testing.T) {
+		_, deleted := setUp(t, constants.CloudProviderAWS, true)
+		c, recorded := testConsent(false, false, false)
+
+		newRecoverLeftovers("", c).offerToDelete(context.Background())
+
+		assert.Empty(t, recorded.asked)
+		assert.Empty(t, *deleted)
+	})
+
+	t.Run("on Local, the k3d cluster is the cluster, not a leftover", func(t *testing.T) {
+		folder, deleted := setUp(t, constants.CloudProviderLocal, true)
+		c, _ := testConsent(true, false, false)
+
+		newRecoverLeftovers("", c).offerToDelete(context.Background())
+
+		assert.Equal(t, []string{"folder " + folder}, *deleted)
+	})
+
+	t.Run("lists the k3d cluster with why it matters", func(t *testing.T) {
+		folder, _ := setUp(t, constants.CloudProviderAWS, true)
+
+		found := newRecoverLeftovers("", consent{}).find(context.Background())
+
+		lines := leftoverLines(found)
+		require.Len(t, lines, 2)
+		assert.Contains(t, lines[0], "mgmt-acme")
+		assert.Contains(t, lines[0], "holds the sealed-secrets keys")
+		assert.Contains(t, lines[1], folder)
+		assert.Contains(t, keptLeftoversNote(found, ""), "k3d cluster delete mgmt-acme")
+	})
+
+	t.Run("a stop runs the offer on its way out", func(t *testing.T) {
+		messages, _ := setUpRecoverTest(t, constants.CloudProviderHetzner)
+		folder := filepath.Join(t.TempDir(), "workspace")
+		require.NoError(t, os.MkdirAll(folder, 0o750))
+		constants.TempDirectory = folder
+		removed := []string{}
+		removeAllFn = func(path string) error { removed = append(removed, path); return nil }
+
+		runStopping(t, messages, func() {
+			RecoverCluster(context.Background(), RecoverClusterArgs{Yes: true})
+		})
+
+		assert.Equal(t, []string{folder}, removed)
+	})
 }
