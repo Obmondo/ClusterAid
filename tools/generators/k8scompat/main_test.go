@@ -4,6 +4,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -91,4 +92,19 @@ func TestRenderRoundTrips(t *testing.T) {
 	parsed, err := compatibility.Parse(render(file))
 	require.NoError(t, err)
 	assert.Equal(t, file, parsed)
+}
+
+func TestWriteNotes(t *testing.T) {
+	path := t.TempDir() + "/output"
+	require.NoError(t, writeNotes(path, []string{"BYOH moved to v2", "kube-prometheus v0.20.0 : check"}))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "notes<<K8SCOMPAT_NOTES\n- BYOH moved to v2\n- kube-prometheus v0.20.0 : check\nK8SCOMPAT_NOTES\n",
+		string(content))
+
+	require.NoError(t, writeNotes("", []string{"only logged"}), "outside GitHub Actions")
+}
+
+func TestParseClusterAPITableOfAnotherPage(t *testing.T) {
+	assert.Empty(t, parseClusterAPITable([]byte("# a page without the table\n")), "refresh fails on it")
 }

@@ -80,5 +80,6 @@ one minor at a time. Before `v0.34.0`, every command refused an end-of-life vers
 > component changes. The `Refresh K8s version data` workflow runs `make fetch-k8s-eol` every day and opens a
 > pull request when the end-of-life data, the K3s images or `k8s-compatibility.yaml` change. Review the
 > kube-prometheus lists against [its README](https://github.com/prometheus-operator/kube-prometheus#compatibility),
-> as they're read from its table, and a new BYOH agent bundle digest. Set the `K8S_REFRESH_TOKEN` secret so CI
-> runs on that pull request, and the `K8S_REFRESH_REVIEWERS` variable to get a review request.
+> as they're read from its table, and a new BYOH agent bundle digest : the pull request lists what to check.
+> Approve its CI runs, as it's opened with `GITHUB_TOKEN`. Set the `K8S_REFRESH_REVIEWERS` variable to get a
+> review request. When a source can't be reached or its table has changed, the workflow fails instead.

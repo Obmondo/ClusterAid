@@ -11,35 +11,93 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+# A manual run and the daily one would push the same branch.
+concurrency:
+  group: refresh-k8s-eol
+  cancel-in-progress: false
 
 jobs:
+  # Fetches from third-party sites, so it gets a read-only token : the write scopes are only on
+  # the job that opens the pull request.
   refresh:
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.changed.outputs.changed }}
+      notes: ${{ steps.refresh.outputs.notes }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Refresh the built-in K8s version data
+        id: refresh
         env:
-          # Only for the GitHub API's rate limit, when reading KubeAid's latest release.
+          # Only for the GitHub API's rate limit, when reading KubeAid's releases.
           GITHUB_TOKEN: ${{ github.token }}
+          # Fail instead of keeping stale data when a source can't be reached.
+          STRICT: "1"
         run: make fetch-k8s-eol
 
-      # A pull request opened with the default GITHUB_TOKEN doesn't run the CI workflow, so
-      # K8S_REFRESH_TOKEN, a GitHub App or fine-grained token with contents and pull requests
-      # write, is used when set. K8S_REFRESH_REVIEWERS, comma-separated GitHub users, get a
-      # review request.
-      - name: Open a pull request
-        uses: peter-evans/create-pull-request@v7
+      - name: Collect the changed files
+        id: changed
+        run: |
+          mkdir -p "$RUNNER_TEMP/refreshed"
+          cp pkg/config/parser/k8s-eol.json pkg/config/parser/k3s-images.json \
+            pkg/compatibility/k8s-compatibility.yaml "$RUNNER_TEMP/refreshed/"
+          if git diff --quiet -- pkg/config/parser/k8s-eol.json pkg/config/parser/k3s-images.json \
+            pkg/compatibility/k8s-compatibility.yaml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the refreshed files
+        if: steps.changed.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          token: ${{ secrets.K8S_REFRESH_TOKEN || github.token }}
+          name: refreshed-k8s-data
+          path: ${{ runner.temp }}/refreshed
+          retention-days: 1
+
+  pull-request:
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    # Pushes the refresh branch and opens its pull request.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the refreshed files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: refreshed-k8s-data
+          path: ${{ runner.temp }}/refreshed
+
+      - name: Put the refreshed files in place
+        run: |
+          cp "$RUNNER_TEMP/refreshed/k8s-eol.json" "$RUNNER_TEMP/refreshed/k3s-images.json" pkg/config/parser/
+          cp "$RUNNER_TEMP/refreshed/k8s-compatibility.yaml" pkg/compatibility/
+
+      # CI runs on a pull request opened with GITHUB_TOKEN once a maintainer approves its runs.
+      # K8S_REFRESH_REVIEWERS, comma-separated GitHub users, get a review request.
+      - name: Open a pull request
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ github.token }}
           branch: chore/refresh-k8s-eol
           delete-branch: true
           sign-commits: true
@@ -52,6 +110,8 @@ jobs:
             - `k3s-images.json`: the K3s images `local-k3d` runs
             - `k8s-compatibility.yaml`: KubeAid's latest release, the Cluster API, BYOH and
               kube-prometheus versions it pins, and the Kubernetes versions they support
+
+            ${{ needs.refresh.outputs.notes }}
 
             For `k8s-compatibility.yaml`, check:
             - a kube-prometheus release's Kubernetes versions against

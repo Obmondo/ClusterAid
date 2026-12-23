@@ -15,11 +15,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,11 +59,14 @@ func main() {
 	refreshed, notes, err := refresh(ctx, existing)
 	cancel()
 	if err != nil {
-		log.Printf("k8scompat: %v, keeping %s", err, filePath)
-		return
+		// Fails, so make check-k8s-eol and the version bump's hook don't pass on stale data.
+		log.Fatalf("k8scompat: %v, keeping %s", err, filePath)
 	}
 	for _, note := range notes {
 		log.Printf("k8scompat: %s", note)
+	}
+	if err := writeNotes(os.Getenv("GITHUB_OUTPUT"), notes); err != nil {
+		log.Fatalf("k8scompat: %v", err)
 	}
 
 	out := render(refreshed)
@@ -108,7 +113,12 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 		if err != nil {
 			return compatibility.File{}, nil, err
 		}
-		rows = mergeClusterAPIRows(rows, parseClusterAPITable(page))
+		parsed := parseClusterAPITable(page)
+		if len(parsed) == 0 {
+			return compatibility.File{}, nil, fmt.Errorf("found no Kubernetes versions in Cluster API's versions page on %s : "+
+				"has its table changed?", branch)
+		}
+		rows = mergeClusterAPIRows(rows, parsed)
 	}
 
 	vendored, err := kubeAidKubePrometheusReleases(ctx, release)
@@ -120,6 +130,10 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 		return compatibility.File{}, nil, err
 	}
 	supported := parseKubePrometheusTable(readme)
+	if len(supported) == 0 {
+		return compatibility.File{}, nil, errors.New("found no releases in kube-prometheus's README compatibility " +
+			"table : has it changed?")
+	}
 	kubePrometheus := map[string][]string{}
 	for _, release := range vendored {
 		parsed, err := version.ParseSemantic(release)
@@ -133,7 +147,7 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 			if !slices.Equal(minors, existing.KubePrometheus[release]) {
 				notes = append(notes, "kube-prometheus "+release+" : check its Kubernetes versions against kube-prometheus's README")
 			}
-		case existing.KubePrometheus[release] != nil:
+		case len(existing.KubePrometheus[release]) > 0:
 			kubePrometheus[release] = existing.KubePrometheus[release]
 		default:
 			kubePrometheus[release] = []string{}
@@ -348,6 +362,29 @@ func parseKubePrometheusTable(readme []byte) map[string][]string {
 		supported[release[1]] = minors
 	}
 	return supported
+}
+
+// writeNotes adds the notes for the reviewer to githubOutput, the GITHUB_OUTPUT file of a GitHub
+// Actions step, as "notes" : the refresh workflow puts them in the pull request. Without it, they're
+// only logged.
+func writeNotes(githubOutput string, notes []string) error {
+	if githubOutput == "" {
+		return nil
+	}
+	// GITHUB_OUTPUT is the file GitHub Actions gives the step.
+	file, err := os.OpenFile(filepath.Clean(githubOutput), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) //nolint:gosec
+	if err != nil {
+		return fmt.Errorf("writing the notes to GITHUB_OUTPUT: %w", err)
+	}
+	defer file.Close()
+	var b strings.Builder
+	b.WriteString("notes<<K8SCOMPAT_NOTES\n")
+	for _, note := range notes {
+		b.WriteString("- " + note + "\n")
+	}
+	b.WriteString("K8SCOMPAT_NOTES\n")
+	_, err = file.WriteString(b.String())
+	return err
 }
 
 // render writes the file in a fixed layout, so refreshing it only changes what changed.
