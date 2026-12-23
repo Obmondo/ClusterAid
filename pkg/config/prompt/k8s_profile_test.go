@@ -140,13 +140,13 @@ func TestDefaultPickedProfileSkipsANearEOLBalanced(t *testing.T) {
 	later := time.Now().AddDate(1, 0, 0).Format(time.DateOnly)
 	profiles := []K8sProfile{
 		{Name: "latest", Label: "Latest", Version: "v1.36.8", EOL: later},
-		{Name: "balanced", Label: "Balanced", Version: "v1.35.12", EOL: soon},
+		{Name: "balanced", Label: "Balanced", Version: "v1.35.12", EOL: soon, NearEOL: true},
 	}
 	assert.Equal(t, "latest", defaultPickedProfile(profiles))
 	assert.Equal(t, "latest", huhOptionsForProfiles(profiles)[0].Value, "the cursor starts on it")
 	assert.Contains(t, renderK8sProfileTable(profiles), "Latest ★")
 
-	profiles[1].EOL = later
+	profiles[1].EOL, profiles[1].NearEOL = later, false
 	assert.Equal(t, "balanced", defaultPickedProfile(profiles))
 }
 
@@ -163,11 +163,20 @@ func TestAKSK8sVersionsInThePrompt(t *testing.T) {
 	listAKSVersions = func(*PromptedConfig) ([]string, error) { return []string{"v1.37.2", "v1.36.6"}, nil }
 	got, note := aksK8sVersions(versions, cfg)
 	assert.Equal(t, "v1.37.2", got.Newest["1.37"], "AKS's patch, not upstream's")
-	assert.Equal(t, "These are the versions AKS has in uaenorth.", note)
+	assert.Contains(t, note, "These are the versions AKS has in uaenorth.")
 
 	versions.Newest = map[string]string{"1.37": "v1.37.4"}
 	listAKSVersions = func(*PromptedConfig) ([]string, error) { return nil, errors.New("401") }
 	got, note = aksK8sVersions(versions, cfg)
 	assert.Equal(t, "v1.37.4", got.Newest["1.37"], "upstream's when AKS can't be asked")
 	assert.Contains(t, note, "Couldn't list AKS's versions in uaenorth (401)")
+}
+
+// On "Looks good? No" or a resumed config, the config's patch stays when its row is kept.
+func TestKeepCurrentPatch(t *testing.T) {
+	versions := parser.K8sVersions{Stale: map[string]bool{"1.35": true}}
+	assert.True(t, keepCurrentPatch(versions, "v1.36.2", "v1.36.8"), "an older patch the AMI may carry")
+	assert.False(t, keepCurrentPatch(versions, "v1.36.11", "v1.36.8"), "newer than the provider has")
+	assert.True(t, keepCurrentPatch(versions, "v1.35.14", "v1.35.12"), "newer, but the row is the stale copy")
+	assert.False(t, keepCurrentPatch(versions, "not-a-version", "v1.36.8"))
 }

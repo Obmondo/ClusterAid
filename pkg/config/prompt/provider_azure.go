@@ -312,8 +312,13 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 	})
 
 	if cfg.AzureAKS {
-		// The version step asked the credentials, to list AKS's versions. Azure owns the control
-		// plane, and there is no storage account to derive : nothing more to collect.
+		// The version step asked the credentials, to list AKS's versions : a resumed config that
+		// skipped it may still miss some. Azure owns the control plane, and there is no storage
+		// account to derive : nothing more to collect.
+		if cfg.AzureTenantID == "" || cfg.AzureSubscriptionID == "" || cfg.AzureClientID == "" ||
+			cfg.AzureClientSecret == "" || cfg.AzureLocation == "" {
+			return promptAKSAccess(cfg)
+		}
 		return nil
 	}
 

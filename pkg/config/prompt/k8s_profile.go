@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"time"
 
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
+	"k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/constants"
@@ -32,6 +32,8 @@ type K8sProfile struct {
 	EOL string
 	// Note says what the row means for upgrades, or that its end of life is near.
 	Note string
+	// NearEOL is set when its end of life is under 90 days away.
+	NearEOL bool
 }
 
 // k8sProfileDefaultName is the row preselected : the minor version before the newest, like the
@@ -71,11 +73,12 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 	}
 	profiles := buildK8sProfiles(versions)
 	if len(profiles) == 0 {
-		slog.Warn("No K8s version the provider can install; skipping the version picker",
-			slog.String("provider", provider))
-		fmt.Printf("  Found no Kubernetes version %s can install : using %s. Config check says what's wrong.\n",
-			parser.ProviderLabel(provider, localDistribution), fallback)
-		return fallback, nil
+		// A fallback version would be one the provider is known not to install : say why instead.
+		if notOffered := renderUnavailableK8sMinors(versions); notOffered != "" {
+			fmt.Println(notOffered)
+		}
+		return "", fmt.Errorf("%s can't install any Kubernetes version that's still supported",
+			parser.ProviderLabel(provider, localDistribution))
 	}
 
 	// The docs link sits under the step header, as on every other step.
@@ -94,15 +97,24 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 		}
 		fmt.Println(lipgloss.NewStyle().Faint(true).Render("  " + note))
 	}
-	if versions.Offline {
+	for _, note := range versions.Notes {
+		fmt.Println(lipgloss.NewStyle().Faint(true).Render("  " + note))
+	}
+	// Only when a row shows the built-in data : a provider's own live versions, like AKS's or
+	// k0s's, aren't stale though upstream couldn't be reached.
+	if versions.AnyStale(profileMinors(profiles)) {
 		fmt.Println()
 		fmt.Println("  (offline : these are the versions built into clusteraid, and may be stale)")
 	}
 	fmt.Println()
 
 	picked := defaultPickedProfile(profiles)
-	if name := profileForVersion(profiles, current); name != "" {
-		picked = name
+	currentRow := profileForVersion(profiles, current)
+	switch {
+	case currentRow != "":
+		picked = currentRow
+	case current != "":
+		fmt.Printf("  %s, the version in the config, isn't offered any more : pick another.\n", current)
 	}
 
 	if err := ui.NewForm(huh.NewGroup(huh.NewSelect[string]().
@@ -115,10 +127,18 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 	}
 
 	for _, p := range profiles {
-		if p.Name == picked {
-			fmt.Printf("  Picked: %s — Kubernetes %s\n", p.Label, p.Version)
-			return p.Version, nil
+		if p.Name != picked {
+			continue
 		}
+		// The config's own patch stays when its row is kept : a self-managed AWS AMI, say, carries
+		// that exact patch. Unless the provider has nothing that new, and knows it.
+		if p.Name == currentRow && current != p.Version && keepCurrentPatch(versions, current, p.Version) {
+			fmt.Printf("  Picked: %s — Kubernetes %s, from the config (the newest patch is %s)\n",
+				p.Label, current, p.Version)
+			return current, nil
+		}
+		fmt.Printf("  Picked: %s — Kubernetes %s\n", p.Label, p.Version)
+		return p.Version, nil
 	}
 	return fallback, nil
 }
@@ -143,7 +163,7 @@ func buildK8sProfiles(versions parser.K8sVersions) []K8sProfile {
 			profile.Name, profile.Label = "proven", "Proven"
 			profile.Note = "fixes only, until end of life"
 		}
-		if nearEOL(profile.EOL) {
+		if profile.NearEOL = versions.NearEOL(minor); profile.NearEOL {
 			profile.Note = "end of life in under 90 days"
 		}
 		profiles = append(profiles, profile)
@@ -154,18 +174,12 @@ func buildK8sProfiles(versions parser.K8sVersions) []K8sProfile {
 	return profiles
 }
 
-// nearEOL reports whether eol, like "2027-02-28", is less than 90 days away.
-func nearEOL(eol string) bool {
-	date, err := time.Parse(time.DateOnly, eol)
-	return err == nil && time.Until(date) < 90*24*time.Hour
-}
-
 // defaultPickedProfile is the row preselected : the minor version before the newest, or the
 // newest when it's the only one, or when the one before reaches its end of life in under 90 days,
 // as on bare metal and BYOH when they lag a minor version behind.
 func defaultPickedProfile(profiles []K8sProfile) string {
 	for _, p := range profiles {
-		if p.Name == k8sProfileDefaultName && !nearEOL(p.EOL) {
+		if p.Name == k8sProfileDefaultName && !p.NearEOL {
 			return p.Name
 		}
 	}
@@ -301,5 +315,31 @@ func aksK8sVersions(versions parser.K8sVersions, cfg *PromptedConfig) (parser.K8
 			"bootstrap checks the one picked.", cfg.AzureLocation, err)
 	}
 	return parser.AKSK8sVersions(versions, listed, cfg.AzureLocation),
-		"These are the versions AKS has in " + cfg.AzureLocation + "."
+		"These are the versions AKS has in " + cfg.AzureLocation + ". The end-of-life dates are upstream's : " +
+			"AKS ends support on its own dates."
+}
+
+// profileMinors is the minor version of each row, like "1.37".
+func profileMinors(profiles []K8sProfile) []string {
+	minors := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		if minor, err := parseMinorVersion(p.Version); err == nil {
+			minors = append(minors, fmt.Sprintf("1.%d", minor))
+		}
+	}
+	return minors
+}
+
+// keepCurrentPatch reports whether current, a patch of newest's minor version, can stay : it's
+// older than newest, or newer while newest is the stale built-in copy.
+func keepCurrentPatch(versions parser.K8sVersions, current, newest string) bool {
+	cur, errCur := version.ParseSemantic(current)
+	row, errRow := version.ParseSemantic(newest)
+	if errCur != nil || errRow != nil {
+		return false
+	}
+	if cur.LessThan(row) {
+		return true
+	}
+	return versions.Stale[fmt.Sprintf("%d.%d", row.Major(), row.Minor())]
 }

@@ -233,7 +233,7 @@ func TestAvailableK8sVersions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"1.37", "1.36", "1.35"}, got.Minors())
 		assert.Equal(t, "v1.37.4", got.Newest["1.37"])
-		assert.Equal(t, "K3s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38 yet", got.Unavailable["1.38"])
+		assert.Equal(t, "this clusteraid has no K3s 1.38 image yet, as K3s had none when it was built, and no kube-prometheus release supports 1.38 yet", got.Unavailable["1.38"])
 	})
 
 	t.Run("a minor version without kube-prometheus isn't offered", func(t *testing.T) {
@@ -455,4 +455,54 @@ func TestAKSK8sVersions(t *testing.T) {
 	assert.Equal(t, "v1.36.6", got.Newest["1.36"])
 	assert.Equal(t, "AKS has no 1.35 in uaenorth yet", got.Unavailable["1.35"])
 	assert.Contains(t, got.Unavailable["1.38"], "Cluster API supports Kubernetes up to v1.37", "other reasons stay")
+}
+
+// config check, bootstrap and upgrade check the version before validation checks the Azure block.
+func TestListAKSVersionsWithoutAzureSecrets(t *testing.T) {
+	prev := config.ParsedSecretsConfig
+	t.Cleanup(func() { config.ParsedSecretsConfig = prev })
+	config.ParsedSecretsConfig = &config.SecretsConfig{}
+
+	_, err := listAKSVersionsFn(context.Background(), "westeurope")
+	require.EqualError(t, err, "secrets.yaml has no Azure credentials", "an error, not a panic")
+}
+
+// Upstream couldn't say 1.37's newest patch, and the built-in copy is behind k0s : k0s's releases
+// are searched past it.
+func TestK0sSearchesPastAStalePatch(t *testing.T) {
+	ctx := context.Background()
+	stubUpstream(t, false)
+	stableMinorK8sReleaseFn = func(minor int) (string, error) {
+		if minor == 37 {
+			return "", errors.New("timeout")
+		}
+		return map[int]string{38: "v1.38.0", 36: "v1.36.9", 35: "v1.35.13"}[minor], nil
+	}
+	// The built-in copy says v1.37.4; k0s has released v1.37.6.
+	stubK0sReleases(t, map[string]bool{"v1.37.6": true, "v1.36.9": true, "v1.35.13": true}, nil)
+
+	got, err := AvailableK8sVersions(ctx, constants.CloudProviderLocal, constants.LocalDistributionK0s, "")
+	require.NoError(t, err)
+	assert.Equal(t, "v1.37.6", got.Newest["1.37"])
+	assert.False(t, got.Stale["1.37"], "k0s's releases were checked live")
+}
+
+// quay down : BYOH's rows are upstream's, and the table says so.
+func TestBYOHRegistryDownIsNoted(t *testing.T) {
+	stubUpstream(t, false)
+	stubBYOHBundles(t, nil, errors.New("timeout"))
+	got, err := AvailableK8sVersions(context.Background(), constants.CloudProviderBYOH, "", "24.04")
+	require.NoError(t, err)
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], "Couldn't list Platform9's BYOH bundles (timeout)")
+}
+
+func TestK8sVersionsNearEOL(t *testing.T) {
+	resetNowFn(t)
+	nowFn = func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) }
+	v := K8sVersions{EOL: map[string]string{"1.35": "2027-02-28", "1.36": "2027-06-28", "1.34": "2026-10-27", "1.38": ""}}
+	assert.True(t, v.NearEOL("1.35"), "exactly 90 days away, like the end-of-life warning")
+	assert.False(t, v.NearEOL("1.36"))
+	assert.False(t, v.NearEOL("1.34"), "already past it")
+	assert.False(t, v.NearEOL("1.38"), "unknown")
 }

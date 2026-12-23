@@ -5,6 +5,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -40,7 +41,14 @@ type K8sVersions struct {
 	// Stale has the minor versions whose Newest is the copy built into clusteraid, as their
 	// source couldn't be reached. A newer patch than Newest is only a warning for them.
 	Stale map[string]bool
+	// Notes say what the table must tell the operator about where its versions come from, like
+	// a provider's registry that couldn't be reached.
+	Notes []string
 }
+
+// k0sStaleLookahead is how many patches past a stale built-in one k0s's releases are searched
+// from : upstream couldn't say its newest patch, and k0s may have released newer ones.
+const k0sStaleLookahead = 20
 
 // Minors lists the minor versions the provider can install, newest first.
 func (v K8sVersions) Minors() []string {
@@ -273,7 +281,7 @@ func k3sK8sVersions(versions *K8sVersions) error {
 		}
 		if !ok {
 			delete(versions.Newest, cycle)
-			versions.Unavailable[cycle] = "K3s hasn't released " + cycle + " yet"
+			versions.Unavailable[cycle] = "this clusteraid has no K3s " + cycle + " image yet, as K3s had none when it was built"
 			continue
 		}
 		// The images are what K3D runs, whether or not upstream could be reached.
@@ -295,14 +303,20 @@ func k0sK8sVersions(ctx context.Context, versions *K8sVersions) {
 		}
 
 		if k0sReachable {
-			newest, found, err := k0sNewestReleaseFn(ctx, upstream)
+			ceiling := upstream
+			if versions.Stale[cycle] {
+				ceiling = patchAhead(upstream, k0sStaleLookahead)
+			}
+			newest, found, err := k0sNewestReleaseFn(ctx, ceiling)
 			switch {
 			case err == nil && !found:
 				delete(versions.Newest, cycle)
 				versions.Unavailable[cycle] = "k0s hasn't released " + cycle + " yet"
 				continue
 			case err == nil:
+				// k0s's own releases, checked live.
 				versions.Newest[cycle] = newest
+				delete(versions.Stale, cycle)
 				continue
 			}
 			slog.WarnContext(ctx, "Couldn't check which K8s versions k0s has released",
@@ -421,6 +435,10 @@ func providerK8sVersionCheck(ctx context.Context, k8sVersion string) error {
 
 // listAKSVersionsFn is replaced in tests.
 var listAKSVersionsFn = func(ctx context.Context, location string) ([]string, error) {
+	// Validation says what's missing later : the Azure block is checked after the version.
+	if config.ParsedSecretsConfig == nil || config.ParsedSecretsConfig.Azure == nil {
+		return nil, errors.New("secrets.yaml has no Azure credentials")
+	}
 	credential, err := azure.GetClientSecretCredentials()
 	if err != nil {
 		return nil, err
@@ -475,6 +493,8 @@ func byohK8sVersions(ctx context.Context, versions *K8sVersions, osVersion strin
 	bundles, err := byohBundleVersionsFn(ctx, osVersion)
 	if err != nil {
 		slog.WarnContext(ctx, "Couldn't list Platform9's BYOH bundles", slog.Any("error", err))
+		versions.Notes = append(versions.Notes, fmt.Sprintf("Couldn't list Platform9's BYOH bundles (%v) : "+
+			"these are upstream's patches, which may have no bundle. Config check and bootstrap check it.", err))
 		return
 	}
 	newest := map[string]*version.Version{}
@@ -538,4 +558,34 @@ func AKSK8sVersions(versions K8sVersions, aksVersions []string, location string)
 		delete(versions.Stale, cycle)
 	}
 	return versions
+}
+
+// patchAhead is k8sVersion n patches later : v1.37.0, 20 is v1.37.20.
+func patchAhead(k8sVersion string, n uint) string {
+	parsed, err := version.ParseSemantic(k8sVersion)
+	if err != nil {
+		return k8sVersion
+	}
+	return fmt.Sprintf("v%d.%d.%d", parsed.Major(), parsed.Minor(), parsed.Patch()+n)
+}
+
+// AnyStale reports whether one of the minor versions has its Newest from the built-in copy.
+func (v K8sVersions) AnyStale(minors []string) bool {
+	for _, minor := range minors {
+		if v.Stale[minor] {
+			return true
+		}
+	}
+	return false
+}
+
+// NearEOL reports whether minor reaches its end of life within 90 days, by the same clock and
+// boundary as the end-of-life warning.
+func (v K8sVersions) NearEOL(minor string) bool {
+	eol, err := time.Parse(k8sEOLDateLayout, v.EOL[minor])
+	if err != nil {
+		return false
+	}
+	now := nowFn()
+	return now.Before(eol) && eol.Sub(now) <= nearEOLWindow
 }

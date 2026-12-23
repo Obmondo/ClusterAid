@@ -20,13 +20,15 @@ import (
 const aksVersionsAnswer = `{"values": [
   {"version": "1.38", "isPreview": true, "patchVersions": {"1.38.0": {"upgrades": []}}},
   {"version": "1.37", "patchVersions": {"1.37.1": {"upgrades": []}, "1.37.0": {"upgrades": ["1.37.1"]}}},
-  {"version": "1.36", "patchVersions": {"1.36.5": {"upgrades": ["1.37.0", "1.37.1"]}}}
+  {"version": "1.36", "capabilities": {"supportPlan": ["KubernetesOfficial", "AKSLongTermSupport"]},
+   "patchVersions": {"1.36.5": {"upgrades": ["1.37.0", "1.37.1"]}}},
+  {"version": "1.33", "capabilities": {"supportPlan": ["AKSLongTermSupport"]}, "patchVersions": {"1.33.9": {}}}
 ]}`
 
 func TestParseAKSKubernetesVersions(t *testing.T) {
 	got, err := parseAKSKubernetesVersions([]byte(aksVersionsAnswer))
 	require.NoError(t, err)
-	assert.Equal(t, []string{"v1.37.1", "v1.37.0", "v1.36.5"}, got, "newest first, without previews")
+	assert.Equal(t, []string{"v1.37.1", "v1.37.0", "v1.36.5"}, got, "newest first, without previews or LTS-only minors")
 
 	_, err = parseAKSKubernetesVersions([]byte("nope"))
 	require.Error(t, err)

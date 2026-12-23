@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k0s"
 )
@@ -298,19 +299,36 @@ func k8sVersions(t *testing.T, forK0s bool) (older, newer string) {
 	t.Helper()
 	images, err := parser.BuiltInK3sImages()
 	require.NoError(t, err)
+	compat, err := compatibility.Load()
+	require.NoError(t, err)
 	minors := make([]string, 0, len(images))
 	for minor := range images {
-		minors = append(minors, minor)
+		// Bootstrap refuses a minor version no kube-prometheus release supports.
+		if len(compat.KubePrometheusFor("v"+minor)) > 0 {
+			minors = append(minors, minor)
+		}
 	}
 	sort.Slice(minors, func(i, j int) bool { return minorNumber(minors[i]) < minorNumber(minors[j]) })
 	require.GreaterOrEqual(t, len(minors), 2, "built-in K3s images")
 	older, newer = images[minors[len(minors)-2]].K8sVersion, images[minors[len(minors)-1]].K8sVersion
 	if forK0s {
 		ctx := context.Background()
-		older, newer = k0s.NewestReleasedPatch(ctx, older), k0s.NewestReleasedPatch(ctx, newer)
+		older, newer = newestK0sPatch(ctx, t, older), newestK0sPatch(ctx, t, newer)
 	}
 	t.Logf("Kubernetes versions: %s, then %s", older, newer)
 	return older, newer
+}
+
+// newestK0sPatch is the newest patch of k8sVersion's minor version k0s has released, or
+// k8sVersion when GitHub can't say.
+func newestK0sPatch(ctx context.Context, t *testing.T, k8sVersion string) string {
+	t.Helper()
+	newest, found, err := k0s.NewestRelease(ctx, k8sVersion)
+	if err != nil || !found {
+		t.Logf("Couldn't find k0s's newest %s patch, using it as is: %v", k8sVersion, err)
+		return k8sVersion
+	}
+	return newest
 }
 
 // minorNumber is the minor version of a "1.36" key.

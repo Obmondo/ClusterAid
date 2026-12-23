@@ -591,3 +591,12 @@ func TestOnboardHostsRejectsDuplicateHostNames(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unique host names")
 }
+
+func TestNextTagsPage(t *testing.T) {
+	assert.Equal(t, "https://quay.io/v2/p/r/tags/list?n=5&last=x",
+		nextTagsPage("quay.io", `</v2/p/r/tags/list?n=5&last=x>; rel="next"`), "relative, as quay sends it")
+	assert.Equal(t, "https://other.example/v2/r/tags/list?last=y",
+		nextTagsPage("quay.io", `<https://other.example/v2/r/tags/list?last=y>; rel="next"`))
+	assert.Empty(t, nextTagsPage("quay.io", ""), "the last page")
+	assert.Empty(t, nextTagsPage("quay.io", `</v2/p/r/tags/list>; rel="prev"`))
+}

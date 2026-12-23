@@ -24,8 +24,8 @@ var aksVersionsURL = "https://management.azure.com/subscriptions/%s/providers/Mi
 	"locations/%s/kubernetesVersions?api-version=2024-10-01"
 
 // AKSKubernetesVersions lists the Kubernetes patch versions AKS offers in location, newest first,
-// without previews : AKS rolls each patch out region by region, and has its own versions, not
-// upstream's.
+// without previews or minor versions only on AKS's long-term support plan : AKS rolls each patch
+// out region by region, and has its own versions, not upstream's.
 func AKSKubernetesVersions(ctx context.Context, credential azcore.TokenCredential,
 	subscriptionID, location string,
 ) ([]string, error) {
@@ -64,7 +64,10 @@ func AKSKubernetesVersions(ctx context.Context, credential azcore.TokenCredentia
 func parseAKSKubernetesVersions(body []byte) ([]string, error) {
 	var answer struct {
 		Values []struct {
-			IsPreview     bool                       `json:"isPreview"`
+			IsPreview    bool `json:"isPreview"`
+			Capabilities struct {
+				SupportPlan []string `json:"supportPlan"`
+			} `json:"capabilities"`
 			PatchVersions map[string]json.RawMessage `json:"patchVersions"`
 		} `json:"values"`
 	}
@@ -73,7 +76,10 @@ func parseAKSKubernetesVersions(body []byte) ([]string, error) {
 	}
 	var versions []string
 	for _, minor := range answer.Values {
-		if minor.IsPreview {
+		// A minor version only on the long-term support plan needs an AKS Premium cluster. An
+		// answer without capabilities is an older API's, where every minor version is standard.
+		if minor.IsPreview || (len(minor.Capabilities.SupportPlan) > 0 &&
+			!slices.Contains(minor.Capabilities.SupportPlan, "KubernetesOfficial")) {
 			continue
 		}
 		for patch := range minor.PatchVersions {
