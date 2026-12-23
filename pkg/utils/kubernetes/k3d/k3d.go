@@ -177,13 +177,24 @@ func hasStoppedNode(nodes []*k3dTypes.Node) bool {
 	return slices.ContainsFunc(nodes, func(node *k3dTypes.Node) bool { return !node.State.Running })
 }
 
-// registryNodes are the nodes that are registries.
-func registryNodes(nodes []*k3dTypes.Node) []*k3dTypes.Node {
+// ownRegistries are the registries among nodes that are clusterName's alone : named after it, as
+// the K3D config names its registry, and on no network but Docker's bridge and the cluster's own.
+// One another k3d cluster pulls through is left alone.
+func ownRegistries(nodes []*k3dTypes.Node, clusterName string) []*k3dTypes.Node {
 	var registries []*k3dTypes.Node
 	for _, node := range nodes {
-		if node.Role == k3dTypes.RegistryRole {
-			registries = append(registries, node)
+		if node.Role != k3dTypes.RegistryRole || node.Name != clusterName {
+			continue
 		}
+		shared := slices.ContainsFunc(node.Networks, func(network string) bool {
+			return network != "bridge" && network != "k3d-"+clusterName
+		})
+		if shared {
+			slog.Info("Keeping the k3d registry : another network uses it",
+				slog.String("registry", node.Name), slog.Any("networks", node.Networks))
+			continue
+		}
+		registries = append(registries, node)
 	}
 	return registries
 }
@@ -216,10 +227,10 @@ func (dockerK3DRuntime) ClusterStart(ctx context.Context, name string) (bool, er
 	})
 }
 
-// deleteRegistryLeftBehind deletes the cluster's registry when k3d's delete kept it. The registry,
-// named after the cluster, is this cluster's alone, but k3d keeps one that's on another network too,
-// Docker's bridge, and the next create of the cluster then refuses: one with that name exists. The
-// images it pulled stay in Docker.
+// deleteRegistryLeftBehind deletes the cluster's registry when k3d's delete kept it : k3d keeps a
+// registry that's on another network too, and Docker's bridge is one, so the next create of the
+// cluster refuses, one with that name exists. Only a registry this cluster has alone goes (see
+// ownRegistries). The images it pulled stay in Docker.
 func deleteRegistryLeftBehind(ctx context.Context, name string) error {
 	remaining, err := k3dClient.ClusterGet(ctx, runtimes.Docker, &k3dTypes.Cluster{Name: name})
 	if errors.Is(err, k3dClient.ClusterGetNoNodesFoundError) {
@@ -228,7 +239,7 @@ func deleteRegistryLeftBehind(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	registries := registryNodes(remaining.Nodes)
+	registries := ownRegistries(remaining.Nodes, name)
 	if len(registries) == 0 {
 		return nil
 	}
@@ -564,7 +575,8 @@ func createK3DCluster(ctx context.Context, name, configPath string, rt K3DRuntim
 		started, err := rt.ClusterStart(ctx, name)
 		if err != nil {
 			return fmt.Errorf("starting the existing k3d cluster %s: %w. If an earlier run stopped while "+
-				"creating it, delete it with 'k3d cluster delete %s', then run this again", name, err, name)
+				"creating it, 'k3d cluster delete %s' deletes it with everything on it (on Local, that's your "+
+				"cluster and its data), then run this again", name, err, name)
 		}
 		if started {
 			bar.Substep("Started the stopped nodes of k3d cluster " + name)

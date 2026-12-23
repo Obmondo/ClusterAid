@@ -756,7 +756,7 @@ func TestCreateUnfinished(t *testing.T) {
 	}
 }
 
-func TestHasStoppedNodeAndRegistryNodes(t *testing.T) {
+func TestHasStoppedNodeAndOwnRegistries(t *testing.T) {
 	running := &k3dTypes.Node{Role: k3dTypes.ServerRole, State: k3dTypes.NodeState{Running: true}}
 	stopped := &k3dTypes.Node{Role: k3dTypes.AgentRole}
 	registry := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme"}
@@ -764,6 +764,13 @@ func TestHasStoppedNodeAndRegistryNodes(t *testing.T) {
 	assert.False(t, hasStoppedNode([]*k3dTypes.Node{running}))
 	assert.True(t, hasStoppedNode([]*k3dTypes.Node{running, stopped}))
 
-	assert.Empty(t, registryNodes([]*k3dTypes.Node{running, stopped}))
-	assert.Equal(t, []*k3dTypes.Node{registry}, registryNodes([]*k3dTypes.Node{running, registry, stopped}))
+	assert.Empty(t, ownRegistries([]*k3dTypes.Node{running, stopped}, "mgmt-acme"))
+	assert.Equal(t, []*k3dTypes.Node{registry}, ownRegistries([]*k3dTypes.Node{running, registry, stopped}, "mgmt-acme"))
+
+	// Only the registry named after this cluster, and only while no other network uses it.
+	ours := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme", Networks: []string{"bridge", "k3d-mgmt-acme"}}
+	shared := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme", Networks: []string{"bridge", "k3d-other"}}
+	someoneElses := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "registry.local", Networks: []string{"bridge"}}
+	assert.Equal(t, []*k3dTypes.Node{ours}, ownRegistries([]*k3dTypes.Node{ours, someoneElses}, "mgmt-acme"))
+	assert.Empty(t, ownRegistries([]*k3dTypes.Node{shared}, "mgmt-acme"))
 }
