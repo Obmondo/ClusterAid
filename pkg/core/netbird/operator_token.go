@@ -22,6 +22,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -91,6 +92,7 @@ func AwaitOperatorToken(
 		if err != nil {
 			return false, fmt.Errorf("reading NetBird API token: %w", err)
 		}
+		failure.AddSecret(token)
 		if err := createNetBirdOperatorSecret(ctx, clusterClient, token); err != nil {
 			return false, err
 		}

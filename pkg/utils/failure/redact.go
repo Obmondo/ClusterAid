@@ -28,21 +28,36 @@ const redacted = "[redacted]"
 const minSecretLength = 6
 
 // base64Run matches a run of standard or URL-safe base64 long enough to hide a secret, like a
-// Kubernetes Secret's data, a Docker config's "auth" or a whole values file.
-var base64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]{16,}={0,2}`)
+// Kubernetes Secret's data, a Docker config's "auth" or a whole values file. A line of 60 or more
+// is taken as wrapped, like a key at 64 or 76 columns, and goes with the lines after it.
+var base64Run = regexp.MustCompile(`(?:[A-Za-z0-9+/_-]{60,}={0,2}\r?\n[ \t]*)*[A-Za-z0-9+/_-]{16,}={0,2}`)
+
+// maxUncheckedBase64 is how long a base64 run may be that never decodes to readable text, like a
+// compressed Helm release. A longer one can't be checked for a secret, so it's left out.
+const maxUncheckedBase64 = 256
 
 var addedSecrets struct {
 	sync.Mutex
-	values []string
+	values  []string
+	configs []any
 }
 
 // AddSecret makes failure reports leave out value. Secrets from secrets.yaml, the SSH private key
 // and the environment are left out already; use this for one that comes from elsewhere, like a
-// flag.
+// flag, or a key read from the cluster.
 func AddSecret(value string) {
 	addedSecrets.Lock()
 	defer addedSecrets.Unlock()
 	addedSecrets.values = append(addedSecrets.values, value)
+}
+
+// AddSecretsIn makes failure reports leave out the secrets in config, a pointer to a struct whose
+// secret fields are named like one, like the answers 'config generate' collects. They're read when
+// the report is built, so answers given after this call are left out too.
+func AddSecretsIn(config any) {
+	addedSecrets.Lock()
+	defer addedSecrets.Unlock()
+	addedSecrets.configs = append(addedSecrets.configs, config)
 }
 
 // secretNamePattern matches the names of config fields that hold secrets.
@@ -91,8 +106,11 @@ var secretPatterns = []struct {
 		"${1}" + redacted,
 	},
 	{ // A secret-named key and its value, like password=..., "password": "...", clientSecret: ...,
-		// access_token=... in a URL, or a Docker config's "auth": "...".
-		regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|accountkey|auth)"?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&"']+)`),
+		// access_token=... in a URL, or a Docker config's "auth": "...". Also in escaped JSON, and
+		// quoted with escaped quotes inside. An unquoted value runs to the next space, so a ',' or
+		// ';' in a password doesn't end it early.
+		regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|accountkey|auth)\\*"?\s*[=:]\s*)` +
+			`(?:\\+"(?:[^"\\]|\\+[^"\\])*\\+"|"(?:\\.|[^"\\])*"|'[^']*'|\\*"?[^\s&"']+)`),
 		"${1}" + redacted,
 	},
 	{ // Credentials in a URL: a user and password, or a token, before the @ of the host.
@@ -107,7 +125,7 @@ func redact(text string, secrets []string) string {
 	// A secret inside a bigger base64 value isn't found by exact match, so a run that decodes to
 	// text holding one is left out whole.
 	text = base64Run.ReplaceAllStringFunc(text, func(run string) string {
-		if decoded, ok := decodeBase64Text(run); ok && redactSecrets(decoded, secrets) != decoded {
+		if hidesSecret(run, secrets) {
 			return redacted
 		}
 		return run
@@ -130,24 +148,51 @@ func redactSecrets(text string, secrets []string) string {
 	return text
 }
 
-// decodeBase64Text decodes run as standard or URL-safe base64, padded or not. ok is false unless it
-// decodes to readable text: a long word or ID that happens to be valid base64 decodes to bytes that
-// aren't.
-func decodeBase64Text(run string) (string, bool) {
-	for _, encoding := range []*base64.Encoding{
-		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+// hidesSecret reports whether run, base64 maybe wrapped, cut at either end, joined to another
+// value or after a prefix like "path/", decodes to text holding a secret. Each piece between
+// characters the alphabet doesn't have is tried at each of the 4 offsets, cut to whole groups, so
+// a value that doesn't start or end where the run does still decodes. A long run that never
+// decodes to readable text can't be checked, and counts as hiding one.
+func hidesSecret(run string, secrets []string) bool {
+	run = strings.Join(strings.Fields(run), "")
+	checked := false
+	for _, alphabet := range []struct {
+		encoding *base64.Encoding
+		others   string
+	}{
+		{base64.RawStdEncoding, "-_="},
+		{base64.RawURLEncoding, "+/="},
 	} {
-		decoded, err := encoding.DecodeString(run)
-		if err != nil {
-			continue
+		pieces := strings.FieldsFunc(run, func(r rune) bool { return strings.ContainsRune(alphabet.others, r) })
+		for _, piece := range pieces {
+			for offset := 0; len(piece)-offset >= 4 && offset < 4; offset++ {
+				groups := piece[offset:]
+				decoded, err := alphabet.encoding.DecodeString(groups[:len(groups)/4*4])
+				if err != nil {
+					continue
+				}
+				text := string(decoded)
+				if redactSecrets(text, secrets) != text {
+					return true
+				}
+				// Checked once a readable piece covers most of the run.
+				checked = checked || len(groups)*2 >= len(run) && readable(text)
+			}
 		}
-		text := string(decoded)
-		readable := utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
-			return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
-		})
-		return text, readable
 	}
-	return "", false
+	return !checked && len(run) >= maxUncheckedBase64
+}
+
+// readable says whether decoded is text: a long word or ID that happens to be valid base64 decodes
+// to bytes that aren't. A few bad characters are allowed, for a group cut at either end.
+func readable(decoded string) bool {
+	bad := 0
+	for _, r := range decoded {
+		if r == utf8.RuneError || unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			bad++
+		}
+	}
+	return bad <= 6
 }
 
 // homeDirectories are the home directories whose paths name the user: this user's, and under
@@ -197,6 +242,9 @@ func knownSecrets() []string {
 	addedSecrets.Lock()
 	for _, value := range addedSecrets.values {
 		add(value)
+	}
+	for _, config := range addedSecrets.configs {
+		collectStrings(reflect.ValueOf(config), isSecretField, false, add)
 	}
 	addedSecrets.Unlock()
 

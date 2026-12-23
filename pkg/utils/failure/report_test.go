@@ -190,6 +190,21 @@ func TestReportTextIsValidUTF8(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// Terminal escape codes can't hide part of the report when it's shown, or split a secret.
+func TestReportDropsControlCharacters(t *testing.T) {
+	logger.CreateLogger(false, []io.Writer{io.Discard, io.Discard})
+	AddSecret("controlsplitsecret")
+	t.Cleanup(func() { addedSecrets.values = nil })
+	slog.Error("Argo CD says \x1b[2K\x1b[1Ahidden, controlsplit\x07secret\nnext\tline")
+
+	report := buildReport()
+	require.NotNil(t, report)
+	assert.NotContains(t, report.GetError(), "\x1b")
+	assert.NotContains(t, report.GetError(), "controlsplit")
+	assert.Contains(t, report.GetError(), "[redacted]")
+	assert.Contains(t, report.GetError(), "\nnext\tline", "new lines and tabs stay")
+}
+
 // failIfSent makes any attempt to send a report fail the test.
 func failIfSent(t *testing.T) {
 	t.Helper()

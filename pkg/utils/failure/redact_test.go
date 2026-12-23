@@ -6,6 +6,7 @@ package failure
 import (
 	"encoding/base64"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,6 +52,21 @@ func TestRedactPatterns(t *testing.T) {
 			name:  "underscore-prefixed secret names",
 			input: "client_secret=abc123456 aws_secret_access_key = wJalrXUtnFEMI",
 			want:  "client_secret=[redacted] aws_secret_access_key = [redacted]",
+		},
+		{
+			name:  "escaped JSON",
+			input: `{\"password\":\"hunter2hunter2\",\"user\":\"admin\"}`, // betterleaks:allow // ggignore
+			want:  `{\"password\":[redacted],\"user\":\"admin\"}`,
+		},
+		{
+			name:  "password with a comma and a semicolon",
+			input: "password=abc,def;ghi user=admin",
+			want:  "password=[redacted] user=admin",
+		},
+		{
+			name:  "quoted password with an escaped quote",
+			input: `password: "ab\"cdefg" user=admin`,
+			want:  "password: [redacted] user=admin",
 		},
 		{
 			name:  "token in a URL query",
@@ -232,4 +248,51 @@ func TestRedactBase64InsideBiggerValues(t *testing.T) {
 		redact("apps kubeaid-config-enableit-cluster synced", secrets), "a long name isn't base64 text")
 	harmless := base64.StdEncoding.EncodeToString([]byte("nothing secret in this one"))
 	assert.Equal(t, "data: "+harmless, redact("data: "+harmless, secrets), "base64 without a secret stays")
+}
+
+// A secret in base64 is found when the value is cut, after a prefix the run takes in, joined to
+// another value or wrapped. A long run that decodes to no text at all is left out.
+func TestRedactBase64CutWrappedOrShifted(t *testing.T) {
+	secrets := []string{"hunter2hunter2"}
+	encoded := base64.StdEncoding.EncodeToString([]byte("the admin login is hunter2hunter2 for now, until it's rotated"))
+
+	assert.Equal(t, "value: [redacted] end", redact("value: "+encoded[5:len(encoded)-7]+" end", secrets), "cut at both ends")
+	assert.Equal(t, "at [redacted]", redact("at path/"+encoded, secrets), "after a prefix")
+	assert.Equal(t, "at [redacted]", redact("at my-path/"+encoded, secrets), "after a prefix with both alphabets")
+	other := base64.RawStdEncoding.EncodeToString([]byte("an unrelated value"))
+	assert.Equal(t, "[redacted]", redact(other+strings.TrimRight(encoded, "="), secrets), "joined to another value")
+
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("filler text, nothing to see. ", 8) + "hunter2hunter2"))
+	var wrapped []string
+	for len(key) > 76 {
+		wrapped, key = append(wrapped, key[:76]), key[76:]
+	}
+	wrapped = append(wrapped, key)
+	assert.Equal(t, "key:\n  [redacted]\ndone", redact("key:\n  "+strings.Join(wrapped, "\n  ")+"\ndone", secrets), "wrapped at 76 columns")
+
+	binary := make([]byte, 300)
+	for i := range binary {
+		binary[i] = byte(i*151 + 7)
+	}
+	assert.Equal(t, "release: [redacted]", redact("release: "+base64.StdEncoding.EncodeToString(binary), secrets),
+		"a long run that can't be checked")
+	short := base64.StdEncoding.EncodeToString(binary[:24])
+	assert.Equal(t, "id: "+short, redact("id: "+short, secrets), "a short one stays")
+	text := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a long values file without secrets\n", 12)))
+	assert.Equal(t, "values: "+text, redact("values: "+text, secrets), "a long one that's text without a secret stays")
+}
+
+// Answers registered before they're typed in are left out once they are.
+func TestAddSecretsIn(t *testing.T) {
+	t.Cleanup(func() { addedSecrets.configs = nil })
+	answers := &struct {
+		HetznerAPIToken  string
+		HetznerRobotUser string
+	}{}
+	AddSecretsIn(answers)
+	answers.HetznerAPIToken, answers.HetznerRobotUser = "typed-in-later-token", "robot-user"
+
+	secrets := knownSecrets()
+	assert.Contains(t, secrets, "typed-in-later-token")
+	assert.NotContains(t, secrets, "robot-user", "only secret-named fields")
 }

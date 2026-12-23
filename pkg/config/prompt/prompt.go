@@ -197,6 +197,8 @@ func ConfigFromPrompt(configsDirectory, clusterName string, dockerErr error) (re
 	detected := autoDetect()
 	cfg := defaultPromptedConfig(detected)
 	cfg.ConfigsDirectory = configsDirectory
+	// The credentials typed in below stay out of a failure report.
+	failure.AddSecretsIn(cfg)
 
 	// Pre-fill the name the operator gave when choosing where this config
 	// lives, so the directory and cluster.name agree by default rather than

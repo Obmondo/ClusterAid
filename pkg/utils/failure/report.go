@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure/webtee"
@@ -33,9 +34,17 @@ func buildReport() *webtee.FailureReport {
 	}
 
 	secrets := knownSecrets()
-	// Protobuf strings must be valid UTF-8, and pod logs quoted in an error may not be.
+	// Protobuf strings must be valid UTF-8, and pod logs quoted in an error may not be. Terminal
+	// escape codes, from Argo CD messages or Kubernetes events, could hide part of the report when
+	// it's shown, and a control character could split a secret, so they go before matching.
 	clean := func(text string, limit int) string {
-		return truncate(strings.ToValidUTF8(redact(text, secrets), "\uFFFD"), limit)
+		text = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) && r != '\n' && r != '\t' {
+				return -1
+			}
+			return r
+		}, strings.ToValidUTF8(text, "\uFFFD"))
+		return truncate(redact(text, secrets), limit)
 	}
 
 	report := &webtee.FailureReport{
