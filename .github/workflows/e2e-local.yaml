@@ -1,8 +1,8 @@
 name: E2E local
 
 # Installs local k0s and local K3D clusters on the runner with the clusteraid binary, against the
-# Gitea from e2e/compose: daily, on every release tag, and on pull requests touching the code they
-# cover. The runner is a throwaway VM with systemd and passwordless sudo, which k0s needs; the
+# Gitea and RustFS from e2e/compose: daily, on every release tag, and on pull requests touching the
+# code they cover. The runner is a throwaway VM with systemd and passwordless sudo, which k0s needs; the
 # tests break it on purpose, like hiding the kernel's modules.
 
 on:
@@ -65,7 +65,7 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/clusteraid" ./cmd/clusteraid
           echo "E2E_CLUSTERAID=$RUNNER_TEMP/clusteraid" >> "$GITHUB_ENV"
 
-      - name: Start Gitea
+      - name: Start Gitea and RustFS
         working-directory: e2e/compose
         run: docker compose up -d --wait --wait-timeout 300
 
@@ -82,10 +82,10 @@ jobs:
         run: |
           # The tee must not hide the tests' exit status.
           set -o pipefail
-          go test -tags e2e_local -run '^${{ matrix.test }}$' -count=1 -timeout 140m -v ./e2e/local/ \
+          go test -tags e2e_local -run '^(TestLocalS3Store|${{ matrix.test }})$' -count=1 -timeout 140m -v ./e2e/local/ \
             2>&1 | tee "$RUNNER_TEMP/e2e.log"
 
-      - name: Show k0s and Gitea logs
+      - name: Show k0s, Gitea and RustFS logs
         if: failure()
         run: |
           sudo journalctl -u k0scontroller --no-pager -n 300 || true

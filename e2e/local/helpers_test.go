@@ -5,8 +5,8 @@
 
 // Package local runs the clusteraid binary against a real machine : the k0s tests install k0s on it,
 // the K3D tests run K3D in its Docker. They need root through sudo without a password, Docker, and
-// the Gitea from e2e/compose, as on a GitHub Actions runner. Run them on a machine you can throw
-// away, never on your own.
+// the Gitea and RustFS from e2e/compose, as on a GitHub Actions runner. Run them on a machine you
+// can throw away, never on your own.
 package local
 
 import (
@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
@@ -44,6 +46,48 @@ const (
 	giteaPassword = "password" // betterleaks:allow : the throwaway Gitea in e2e/compose
 	giteaSSHPort  = "2222"
 )
+
+// The RustFS S3 store from e2e/compose, with the buckets it creates. It runs outside the clusters
+// and survives deleting them, so recovery tests keep their backups in it.
+const (
+	s3AccessKey          = "e2e-access-key"
+	s3SecretKey          = "e2e-secret-key" // betterleaks:allow : the throwaway RustFS in e2e/compose
+	s3Region             = "us-east-1"
+	s3BackupsBucket      = "e2e-backups"
+	s3SealedSecretBucket = "e2e-sealed-secrets"
+)
+
+// s3Port is the host port RustFS listens on : E2E_S3_PORT, as in e2e/compose, or 9000.
+func s3Port() string {
+	if port := os.Getenv("E2E_S3_PORT"); port != "" {
+		return port
+	}
+	return "9000"
+}
+
+// s3Endpoint is RustFS's address from this machine.
+func s3Endpoint() string {
+	return "http://localhost:" + s3Port()
+}
+
+// s3EndpointForClusters is RustFS's address from a cluster's pods : the host's address, like
+// Gitea's. S3 clients must use path-style addressing with it.
+func s3EndpointForClusters(t *testing.T) string {
+	t.Helper()
+	return "http://" + env(t, "E2E_GIT_HOST") + ":" + s3Port()
+}
+
+// newS3Client returns an S3 client for RustFS at endpoint, with path-style addressing.
+func newS3Client(endpoint string) *s3.Client {
+	return s3.New(s3.Options{
+		Region:       s3Region,
+		BaseEndpoint: aws.String(endpoint),
+		UsePathStyle: true,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: s3AccessKey, SecretAccessKey: s3SecretKey}, nil
+		}),
+	})
+}
 
 // env returns the environment variable name, or fails the test when it isn't set.
 func env(t *testing.T, name string) string {
