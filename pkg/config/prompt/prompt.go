@@ -137,6 +137,9 @@ type PromptResult struct {
 	NetBirdStep *ui.Step
 	// GitHubApp is set when clusteraid adds the deploy keys and merges its pull requests on GitHub.
 	GitHubApp bool
+	// LocalK3d is set for a Local cluster in Docker : bootstrapping it costs nothing and installs
+	// nothing on this machine, so config generate preselects doing it now.
+	LocalK3d bool
 	// KeysOnRepo lists the deploy keys config generate put on the repo, or found there already.
 	KeysOnRepo []string
 	// RepoName is the kubeaid-config repo as owner/repo.
@@ -252,6 +255,7 @@ func ConfigFromPrompt(configsDirectory, clusterName string, dockerErr error) (re
 		return PromptResult{}, fmt.Errorf("removing prompt state: %w", err)
 	}
 
+	target.LocalK3d = isLocalK3d(cfg)
 	// With the GitHub App, the keys go on the repo now, so bootstrap finds them there.
 	target.GitHubApp = githubapp.Enabled(cfg.KubeaidConfigForkURL) && !cfg.KeysByHand
 	if target.GitHubApp {

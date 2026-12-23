@@ -168,8 +168,8 @@ func newConsole(t *testing.T, binary, outputDir string, extraEnv ...string) (*co
 
 	// Strip SSH_AUTH_SOCK so the prompt doesn't auto-pick the YubiKey flow,
 	// and point HOME at a scratch dir so ~/.aws and ~/.ssh lookups come up
-	// empty. XDG_CONFIG_HOME goes too, or the fake GitHub token would
-	// replace the real one there.
+	// empty. XDG_CONFIG_HOME goes too, so the run stays out of the real
+	// ~/.config/clusteraid.
 	env := filterEnv(os.Environ(), "SSH_AUTH_SOCK", "HOME", "XDG_CONFIG_HOME")
 	cmd.Env = append(append(env, "HOME="+t.TempDir()), extraEnv...)
 
@@ -301,6 +301,16 @@ func (c *console) acceptDefault() {
 	c.t.Helper()
 	c.send("\r")
 	time.Sleep(100 * time.Millisecond) // let grouped forms advance before the next scripted input
+}
+
+// bootstrapLater answers config generate's last question, "Bootstrap the cluster now?", with Later:
+// the next steps follow.
+func (c *console) bootstrapLater() {
+	c.t.Helper()
+	c.expectString("Bootstrap the cluster now?")
+	time.Sleep(300 * time.Millisecond)
+	c.send("n")
+	c.expectString("Next steps")
 }
 
 // abort presses Ctrl+C once the form reads keys; before that, the terminal sends SIGINT instead.

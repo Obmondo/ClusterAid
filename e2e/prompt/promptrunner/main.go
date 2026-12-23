@@ -43,6 +43,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// The same closing screen config generate prints, so the tests see what operators see.
-	fmt.Fprint(os.Stderr, prompt.NextSteps(written))
+	// The same closing screen config generate shows, so the tests see what operators see. The runner
+	// stops where config generate would bootstrap.
+	if prompt.Finish(written) {
+		fmt.Fprintln(os.Stderr, "Bootstrapping now")
+	}
 }

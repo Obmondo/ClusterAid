@@ -313,20 +313,20 @@ func TestVPNClusterNextSteps(t *testing.T) {
 	}}
 	useBootstrapGlobals(t, constants.CloudProviderHetzner, general)
 
-	out := vpnClusterNextSteps("s3cret", 0)
+	out := vpnClusterNextSteps(t.Context(), "s3cret", 0)
 	lines := strings.Split(out, "\n")
 	assert.Contains(t, out, "https://keycloak.acme.com/auth/admin/")
 	assert.Contains(t, lines, "       s3cret", "the password on its own line, to copy")
 	assert.Contains(t, out, `in the "acme" realm`)
 	assert.Contains(t, lines, "       netbird up --management-url https://netbird.acme.com")
 
-	withoutPassword := vpnClusterNextSteps("", 0)
+	withoutPassword := vpnClusterNextSteps(t.Context(), "", 0)
 	assert.Contains(t, withoutPassword, "Read the password with:")
 	assert.Contains(t, withoutPassword, "keycloak-admin")
 
 	// Not a managed-Keycloak VPN cluster: the general screen takes over.
 	general.Cluster.Keycloak.Mode = constants.KeycloakModeExternal
-	assert.Empty(t, vpnClusterNextSteps("s3cret", 0))
+	assert.Empty(t, vpnClusterNextSteps(t.Context(), "s3cret", 0))
 }
 
 // Off GitHub there's no web page to link, so the repo is its URL.
@@ -342,4 +342,33 @@ func TestRepoLinks(t *testing.T) {
 	repo, folder = repoLinks("ssh://git@gitea.acme.com:2222/ops/kubeaid-config.git", "prod")
 	assert.Equal(t, "ssh://git@gitea.acme.com:2222/ops/kubeaid-config.git", repo)
 	assert.Equal(t, repo, folder)
+}
+
+// A run that used the GitHub App ends with where to remove it.
+func TestGitHubAppStep(t *testing.T) {
+	general := &config.GeneralConfig{}
+	const repoURL = "git@github.com:acme/platform-config.git"
+	general.Forks.KubeaidConfigFork.URL = repoURL
+	useBootstrapGlobals(t, constants.CloudProviderLocal, general)
+	orig := appSettingsURLFn
+	t.Cleanup(func() { appSettingsURLFn = orig })
+
+	appSettingsURLFn = func(context.Context, string) (string, string) { return "", "" }
+	assert.Empty(t, githubAppStep(t.Context()))
+
+	appSettingsURLFn = func(_ context.Context, repoURL string) (string, string) {
+		assert.Equal(t, "git@github.com:acme/platform-config.git", repoURL)
+		return "https://github.com/organizations/acme/settings/installations/22", "acme"
+	}
+	out := ui.RenderSteps(githubAppStep(t.Context()))
+	assert.Contains(t, out, "Remove it, or its access to the config repo, here:")
+	assert.Contains(t, out, "     https://github.com/organizations/acme/settings/installations/22")
+	assert.Contains(t, out, "Only an owner of acme can open it")
+	assert.Contains(t, out, "didn't keep your GitHub login")
+
+	// A personal account opens its own page.
+	appSettingsURLFn = func(context.Context, string) (string, string) {
+		return "https://github.com/settings/installations/11", ""
+	}
+	assert.NotContains(t, ui.RenderSteps(githubAppStep(t.Context())), "Only an owner")
 }

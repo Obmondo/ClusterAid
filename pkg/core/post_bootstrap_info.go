@@ -20,6 +20,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	repourl "github.com/Obmondo/clusteraid/pkg/repository/url"
+	"github.com/Obmondo/clusteraid/pkg/utils/githubapp"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k3d"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
@@ -43,7 +44,7 @@ const clusterReachableTimeout = 15 * time.Second
 // elapsed goes in the box title; zero leaves the duration out. Writes to stdout, not slog, so
 // no timestamp prefixes break the box. Called after bar.Finish(), so no spinner clashes with it.
 func printPostBootstrapNextSteps(ctx context.Context, keycloakAdminPassword string, elapsed time.Duration) {
-	if steps := vpnClusterNextSteps(keycloakAdminPassword, elapsed); steps != "" {
+	if steps := vpnClusterNextSteps(ctx, keycloakAdminPassword, elapsed); steps != "" {
 		fmt.Print(steps)
 		return
 	}
@@ -73,7 +74,7 @@ func checkClusterReachableOnScreen(w io.Writer, check func() error) error {
 // vpnClusterNextSteps is the closing screen for a managed-Keycloak VPN cluster: create the first
 // Keycloak user, then join the NetBird mesh with it. "" when the cluster isn't one (the credential it
 // surfaces, the keycloak-admin Secret, only exists when clusteraid rendered keycloakx itself).
-func vpnClusterNextSteps(keycloakAdminPassword string, elapsed time.Duration) string {
+func vpnClusterNextSteps(ctx context.Context, keycloakAdminPassword string, elapsed time.Duration) string {
 	if !config.VPNClusterEnabled() || !config.ManagedKeycloakEnabled() {
 		return ""
 	}
@@ -125,6 +126,7 @@ func vpnClusterNextSteps(keycloakAdminPassword string, elapsed time.Duration) st
 			Notes:    []string{"The first run opens a browser to sign in with Keycloak."},
 		},
 	}
+	steps = append(steps, githubAppStep(ctx)...)
 	return "\n" + box + "\n\n" + ui.RenderSteps(steps)
 }
 
@@ -341,5 +343,30 @@ func generalNextSteps(ctx context.Context, kubeconfigPath string, clusterReachab
 		})
 	}
 
+	steps = append(steps, githubAppStep(ctx)...)
 	return "\n" + ui.RenderDoneBox(title, boxLines...) + "\n\n" + ui.RenderSteps(steps)
+}
+
+// appSettingsURLFn is swapped by the tests.
+var appSettingsURLFn = githubapp.AppSettingsURL
+
+// githubAppStep says where to remove the clusteraid GitHub App from the config repo, when this run
+// used it.
+func githubAppStep(ctx context.Context) []ui.Step {
+	settingsURL, org := appSettingsURLFn(ctx, config.ParsedGeneralConfig.Forks.KubeaidConfigFork.URL)
+	if settingsURL == "" {
+		return nil
+	}
+	notes := []string{
+		"clusteraid didn't keep your GitHub login. The deploy keys stay, so ArgoCD keeps syncing.",
+		"Without the app, later commands give you a link to open each pull request yourself.",
+	}
+	if org != "" {
+		notes = append([]string{"Only an owner of " + org + " can open it: ask one if it doesn't open for you."}, notes...)
+	}
+	return []ui.Step{{
+		Text:  "Done with the " + githubapp.AppSlug + " GitHub App? Remove it, or its access to the config repo, here:",
+		Body:  []string{"     " + settingsURL},
+		Notes: notes,
+	}}
 }

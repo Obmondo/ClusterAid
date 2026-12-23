@@ -60,7 +60,8 @@ var (
 	LogFile     io.Writer
 	LogFilePath string
 
-	// CommandPath is the running command, e.g. "clusteraid cluster bootstrap".
+	// CommandPath is how to run the running command again, e.g. "clusteraid cluster bootstrap". After
+	// config generate's "Bootstrap now" it's cluster bootstrap, with that config's directory.
 	CommandPath string
 )
 
