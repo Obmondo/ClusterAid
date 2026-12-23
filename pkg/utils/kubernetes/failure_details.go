@@ -32,6 +32,18 @@ const (
 	failureDetailTimeout = 15 * time.Second
 )
 
+// syncArgoCDAppOrLogWhy is syncArgoCDApp, and when the App doesn't get synced, it logs why, so the
+// details are in the log and the failure report.
+func (m *ArgoCDAppManager) syncArgoCDAppOrLogWhy(ctx context.Context,
+	name string, resources []*argoCDV1Aplha1.SyncOperationResource,
+) error {
+	err := m.syncArgoCDApp(ctx, name, resources)
+	if err != nil {
+		m.logArgoCDAppFailure(ctx, name, resources)
+	}
+	return err
+}
+
 // logArgoCDAppFailure logs why the named App didn't get synced: its sync and health status, its
 // last sync and the resources in it that failed, its conditions, and its resources that aren't
 // synced or healthy. For a sync scoped to some resources, only those are listed.

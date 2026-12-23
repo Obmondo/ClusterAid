@@ -150,7 +150,7 @@ func TestSyncArgoCDAppLogsWhyItFailed(t *testing.T) {
 		syncErr: errors.New("permission denied"),
 	}
 
-	err := NewArgoCDAppManager(argoCDClient, nil).syncArgoCDApp(context.Background(), "my-app", nil)
+	err := NewArgoCDAppManager(argoCDClient, nil).syncArgoCDAppOrLogWhy(context.Background(), "my-app", nil)
 	require.Error(t, err)
 	assert.Equal(t, "my-app", argoCDClient.getAppNames[len(argoCDClient.getAppNames)-1], "the failed App is looked up")
 	assert.Contains(t, logged.String(), "level=ERROR")
@@ -164,7 +164,7 @@ func TestSyncArgoCDAppLogsWhyItFailed(t *testing.T) {
 		},
 		syncErr: errors.New("permission denied"),
 	}
-	err = NewArgoCDAppManager(argoCDClient, nil).syncArgoCDApp(context.Background(), "my-app", nil)
+	err = NewArgoCDAppManager(argoCDClient, nil).syncArgoCDAppOrLogWhy(context.Background(), "my-app", nil)
 	require.Error(t, err, "the sync's own error is still returned")
 	assert.Contains(t, logged.String(), "level=WARN")
 	assert.NotContains(t, logged.String(), "level=ERROR msg=\"ArgoCD App")
