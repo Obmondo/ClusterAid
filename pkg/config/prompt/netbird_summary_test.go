@@ -50,6 +50,6 @@ func TestWorkloadNetBirdSummaryLines(t *testing.T) {
 		})
 		joined := strings.Join(lines, "\n")
 		assert.Contains(t, joined, "NetBird mesh:  yes")
-		assert.Contains(t, joined, "Lockdown:      yes")
+		assert.NotContains(t, joined, "Lockdown", "Lockdown is the Security step's: lockdownRows has it")
 	})
 }

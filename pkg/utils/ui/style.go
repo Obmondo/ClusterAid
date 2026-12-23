@@ -55,12 +55,13 @@ func Field(label string, width int, value string) string {
 	return labelStyle.Render(label+strings.Repeat(" ", max(width-len(label), 1))) + value
 }
 
-// Link is text that opens url on Ctrl/Cmd+click, as an OSC 8 terminal hyperlink, coloured like a link.
-// A terminal without hyperlink support shows just the text. Without colour, stdout isn't a terminal
-// (a pipe, a CI log), so it's the text alone: the link codes would land in the output as they are.
-func Link(url, text string) string {
+// Link shows url itself, coloured like a link, so a terminal without hyperlinks, a log or a copy
+// still has the address. It's also an OSC 8 hyperlink, which keeps it clickable when it wraps.
+// Without colour, stdout isn't a terminal (a pipe, a CI log), so it's the bare url: the link codes
+// would land in the output as they are.
+func Link(url string) string {
 	if lipgloss.ColorProfile() == termenv.Ascii {
-		return text
+		return url
 	}
-	return "\x1b]8;;" + url + "\x1b\\" + linkStyle.Render(text) + "\x1b]8;;\x1b\\"
+	return "\x1b]8;;" + url + "\x1b\\" + linkStyle.Render(url) + "\x1b]8;;\x1b\\"
 }

@@ -41,17 +41,17 @@ func TestHang(t *testing.T) {
 	assert.Equal(t, "Repo: aaaaaaaaaa bbbbbbbbbb", Hang("Repo: ", "aaaaaaaaaa bbbbbbbbbb", 0), "unknown width: as it is")
 }
 
-// Piped output gets the text alone; a terminal gets the hyperlink.
+// Piped output gets the bare URL; a terminal gets it as a hyperlink too.
 func TestLink(t *testing.T) {
 	orig := lipgloss.ColorProfile()
 	t.Cleanup(func() { lipgloss.SetColorProfile(orig) })
 
 	lipgloss.SetColorProfile(termenv.Ascii)
-	assert.Equal(t, "Setup guide", Link("https://example.com/setup", "Setup guide"))
+	assert.Equal(t, "https://example.com/setup", Link("https://example.com/setup"))
 
 	lipgloss.SetColorProfile(termenv.TrueColor)
-	link := Link("https://example.com/setup", "Setup guide")
+	link := Link("https://example.com/setup")
 	assert.True(t, strings.HasPrefix(link, "\x1b]8;;https://example.com/setup\x1b\\"))
 	assert.True(t, strings.HasSuffix(link, "\x1b]8;;\x1b\\"))
-	assert.Contains(t, link, "Setup guide")
+	assert.Equal(t, 2, strings.Count(link, "https://example.com/setup"), "the URL is the link target and the text on screen")
 }
