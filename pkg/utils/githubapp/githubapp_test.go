@@ -9,9 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,13 +23,12 @@ import (
 // login, and undoes it after the test.
 func useTestApp(t *testing.T) {
 	t.Helper()
-	oldID, oldWebURL, oldOpen, oldFile, oldTerminal := ClientID, webURL, openBrowser, oldTokenFile, hasTerminal
+	oldID, oldWebURL, oldOpen, oldTerminal := ClientID, webURL, openBrowser, hasTerminal
 	oldBase, oldPoll, oldWait := apiBaseURL, pollInterval, waitTimeout
 	t.Cleanup(func() {
-		ClientID, webURL, openBrowser, oldTokenFile, hasTerminal = oldID, oldWebURL, oldOpen, oldFile, oldTerminal
+		ClientID, webURL, openBrowser, hasTerminal = oldID, oldWebURL, oldOpen, oldTerminal
 		apiBaseURL, pollInterval, waitTimeout = oldBase, oldPoll, oldWait
 		current, noLogin, notInstalled = nil, false, map[repoRef]bool{}
-		oldTokenRemoved = sync.Once{}
 		disabled.Store(false)
 	})
 
@@ -40,9 +36,6 @@ func useTestApp(t *testing.T) {
 	openBrowser = func(string) error { return nil }
 	hasTerminal = func() bool { return true }
 	notInstalled = map[repoRef]bool{}
-	path := filepath.Join(t.TempDir(), "github-token.json")
-	oldTokenFile = func() (string, error) { return path, nil }
-	oldTokenRemoved = sync.Once{}
 	pollInterval = time.Millisecond
 	current, noLogin = nil, false
 	// A desktop session, not SSH: links open in the browser.
@@ -96,10 +89,7 @@ func TestDeviceLogin(t *testing.T) {
 	assert.Equal(t, "user-token", token)
 	assert.Equal(t, int32(1), codes.Load(), "one login per run")
 
-	// Nothing is saved, so the next run logs in again.
-	path, err := oldTokenFile()
-	require.NoError(t, err)
-	assert.NoFileExists(t, path)
+	// Nothing is saved, so the next run, with no login in memory, logs in again.
 	current = nil
 	_, err = Token(context.Background())
 	require.NoError(t, err)
@@ -602,19 +592,6 @@ func TestOpenPRFindsTheOpenOne(t *testing.T) {
 	prURL, err := OpenPR(context.Background(), repoURL, "main", "enable-host-firewall-demo", "lockdown")
 	require.NoError(t, err)
 	assert.Equal(t, "https://github.com/acme/kubeaid-config/pull/3", prURL)
-}
-
-// The login an older clusteraid saved is deleted, even by a build without the app.
-func TestOldTokenFileIsDeleted(t *testing.T) {
-	useTestApp(t)
-	ClientID = ""
-	path, err := oldTokenFile()
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte(`{"access_token":"old"}`), 0o600))
-
-	_, err = Token(context.Background())
-	require.ErrorIs(t, err, ErrNotConfigured)
-	assert.NoFileExists(t, path)
 }
 
 // The settings page of the repo owner's installation, and nothing when the run didn't log in.

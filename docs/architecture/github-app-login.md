@@ -140,10 +140,7 @@ page too; over SSH (`SSH_CONNECTION` or `SSH_TTY` set) or on Linux without a
 desktop (`DISPLAY` and `WAYLAND_DISPLAY` unset) it only shows the link.
 
 The token stays in memory and ends with the run: nothing is written to disk,
-so there's no file to leak or to delete. clusteraid v0.34 and older saved it in
-`~/.config/clusteraid/github-token.json` (on macOS under
-`~/Library/Application Support`); a newer clusteraid deletes that file the
-first time it uses GitHub.
+so there's no file to leak or to delete.
 
 The device code is the only login. It needs no client secret and no listener
 on this machine, so it works the same on a laptop, over SSH and in a container.

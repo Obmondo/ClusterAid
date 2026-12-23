@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -71,10 +70,9 @@ func terminalHere() bool {
 // webURL is GitHub's web address. The e2e tests point it, and apiBaseURL, at a fake GitHub with
 // -ldflags -X; the unit tests swap the rest.
 var (
-	webURL       = "https://github.com"
-	openBrowser  = openURL
-	oldTokenFile = defaultOldTokenFile
-	hasTerminal  = terminalHere
+	webURL      = "https://github.com"
+	openBrowser = openURL
+	hasTerminal = terminalHere
 )
 
 var (
@@ -83,8 +81,6 @@ var (
 	current *oauth2.Token
 	// noLogin is set when a login fails or Ctrl+C skips it, so one run asks once.
 	noLogin bool
-	// oldTokenRemoved makes a run look for an older clusteraid's saved login once.
-	oldTokenRemoved sync.Once
 )
 
 // oauthConfig reads webURL when it's called: an endpoint built at init time could be folded into the
@@ -104,7 +100,6 @@ func oauthConfig() *oauth2.Config {
 // takes the token. A run logs in at most once. When the app expires user tokens, the token source
 // refreshes this one, which needs no client secret for a device code login.
 func Token(ctx context.Context) (string, error) {
-	oldTokenRemoved.Do(func() { removeOldToken(ctx) })
 	if ClientID == "" || disabled.Load() {
 		return "", ErrNotConfigured
 	}
@@ -150,19 +145,6 @@ func forgetToken() {
 	tokenMu.Lock()
 	defer tokenMu.Unlock()
 	current = nil
-}
-
-// removeOldToken deletes the login clusteraid v0.34 and older kept in a file, as logins now last
-// one run.
-func removeOldToken(ctx context.Context) {
-	path, err := oldTokenFile()
-	if err != nil {
-		return
-	}
-	if err := os.Remove(path); err == nil {
-		slog.InfoContext(ctx, "Deleted the GitHub login an older clusteraid saved: a login now lasts one run",
-			slog.String("path", path))
-	}
 }
 
 // browserHere is true when a browser opened here is one the user can see: not over SSH, and on Linux,
@@ -247,12 +229,4 @@ func ActionBoxLinks(title string, links []string, lines ...string) string {
 		box += "\n" + prefix + linkStyle.Render(link)
 	}
 	return box
-}
-
-func defaultOldTokenFile() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "clusteraid", "github-token.json"), nil
 }
