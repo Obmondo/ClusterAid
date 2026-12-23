@@ -20,6 +20,9 @@ type (
 		// SealedSecretsBackups reads the sealed-secrets key backups. With no encryption on
 		// those backups, these keys are the only lock on them.
 		SealedSecretsBackups *S3Credentials `yaml:"sealedSecretsBackups"`
+
+		// DatabaseBackups writes the database backups, and reads them back in a recovery.
+		DatabaseBackups *S3Credentials `yaml:"databaseBackups"`
 	}
 
 	// S3Credentials is an access key for a bucket on any S3 store.

@@ -360,6 +360,21 @@ const (
 	CRONJobNameBackupSealedSecrets = "backup-sealed-secrets"
 )
 
+// DefaultS3Region is AWS's first region: a bucket there takes no location constraint, and most
+// S3 stores other than AWS accept it as their region.
+const DefaultS3Region = "us-east-1"
+
+// The Postgres databases ClusterAid sets up, by their kubeaid-addons instance name. CNPG
+// names each database's Cluster <instance>-pgsql.
+const (
+	PostgresInstanceKeycloak = "keycloak"
+	PostgresInstanceNetBird  = "netbird"
+
+	// DefaultDatabaseBackupRevision is the point-in-time folder, revision-N, a database
+	// archives into when general.yaml names none.
+	DefaultDatabaseBackupRevision = 1
+)
+
 // Azure
 const (
 	BlobContainerNameOIDCProvider = "oidc-provider"

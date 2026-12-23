@@ -550,6 +550,19 @@ cloud:
     # SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means
     # us-east-1, which most S3 stores other than AWS accept.
     sealedSecretsBackupsRegion:
+    # DatabaseBackups is where the Postgres databases ClusterAid sets up, Keycloak's and
+    # NetBird's, keep their backups. Its keys are in secrets.yaml, under
+    # disasterRecovery.databaseBackups.
+    databaseBackups:
+      # Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.
+      endpoint:
+      bucketName:
+      # Region is the bucket's region. Empty means us-east-1.
+      region:
+      # Revisions is the point-in-time folder, revision-N, each database archives into,
+      # by instance name (keycloak, netbird). A database missing here uses 1. Recovery
+      # raises it, because a new database refuses to archive into a folder that holds backups.
+      revisions:
 # Kube Prometheus installation specific details.
 kubePrometheus:
   version:
