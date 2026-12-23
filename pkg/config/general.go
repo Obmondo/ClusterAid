@@ -418,6 +418,15 @@ type (
 	DisasterRecoveryConfig struct {
 		VeleroBackupsBucketName        string `yaml:"veleroBackupsBucketName"`
 		SealedSecretsBackupsBucketName string `yaml:"sealedSecretsBackupsBucketName"`
+
+		// SealedSecretsBackupsEndpoint is the URL of the S3 store holding the sealed-secrets
+		// bucket, such as https://s3.example.com. Empty means AWS. Its keys are in secrets.yaml,
+		// under disasterRecovery.sealedSecretsBackups.
+		SealedSecretsBackupsEndpoint string `yaml:"sealedSecretsBackupsEndpoint" validate:"omitempty,url"`
+
+		// SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means
+		// us-east-1, which most S3 stores other than AWS accept.
+		SealedSecretsBackupsRegion string `yaml:"sealedSecretsBackupsRegion"`
 	}
 
 	SSHKeyPairConfig struct {

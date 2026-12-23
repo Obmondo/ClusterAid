@@ -11,6 +11,22 @@ type (
 		Keycloak *KeycloakCredentials `yaml:"keycloak"`
 		NetBird  *NetBirdCredentials  `yaml:"netbird"`
 		ACME     *ACMECredentials     `yaml:"acme"`
+
+		DisasterRecovery *DisasterRecoveryCredentials `yaml:"disasterRecovery"`
+	}
+
+	// DisasterRecoveryCredentials holds the keys for the backup buckets.
+	DisasterRecoveryCredentials struct {
+		// SealedSecretsBackups reads the sealed-secrets key backups. With no encryption on
+		// those backups, these keys are the only lock on them.
+		SealedSecretsBackups *S3Credentials `yaml:"sealedSecretsBackups"`
+	}
+
+	// S3Credentials is an access key for a bucket on any S3 store.
+	S3Credentials struct {
+		AccessKeyID string `yaml:"accessKeyID"`
+		//nolint:gosec // This struct intentionally models a user-provided secret key.
+		SecretAccessKey string `yaml:"secretAccessKey"`
 	}
 
 	// ACMECredentials carries the DNS-provider secrets the cert-manager

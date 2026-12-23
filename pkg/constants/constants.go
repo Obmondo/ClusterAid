@@ -40,7 +40,17 @@ const (
 	EnvNameRobotPassword = "ROBOT_PASSWORD"
 
 	EnvNameKubeconfig = "KUBECONFIG"
+
+	// EnvNameTestAllowLocalRecover, set to "true", lets `cluster recover` run on the Local
+	// provider, which it refuses for users. Only for testing recover end to end on K3D:
+	// operators never set it, and the docs don't mention it.
+	EnvNameTestAllowLocalRecover = "CLUSTERAID_TEST_ALLOW_LOCAL_RECOVER"
 )
+
+// OldestSupportedKubeAidVersion is the oldest KubeAid release ClusterAid works with: the first
+// whose velero chart loads the Velero plugins its storage locations name, since ClusterAid no
+// longer writes plugin images. Raise it whenever ClusterAid starts relying on a newer chart.
+const OldestSupportedKubeAidVersion = "41.1.0"
 
 // CLI flags.
 const (
@@ -78,6 +88,8 @@ const (
 	FlagNameSkipPRWorkflow      = "skip-pr-workflow"
 	FlagNameSkipClusterctlMove  = "skip-clusterctl-move"
 	FlagNameYes                 = "yes"
+	FlagNameKubeAidConfigURL    = "kubeaid-config-url"
+	FlagNameKubeAidConfigFolder = "kubeaid-config-folder"
 
 	// FlagNameToken takes the short-lived bootstrap token the Obmondo
 	// portal's add-cluster flow issues, and fetches that cluster's rendered
