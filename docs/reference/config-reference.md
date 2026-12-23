@@ -32,6 +32,7 @@
 - [ClusterConfig](#clusterconfig)
 - [DeployKeysConfig](#deploykeysconfig)
 - [DisasterRecoveryConfig](#disasterrecoveryconfig)
+- [DisasterRecoveryCredentials](#disasterrecoverycredentials)
 - [FileConfig](#fileconfig)
 - [FirewallConfig](#firewallconfig)
 - [FirewallPort](#firewallport)
@@ -70,6 +71,7 @@
 - [NetBirdCredentials](#netbirdcredentials)
 - [NodeGroup](#nodegroup)
 - [OpenIDProviderSSHKeyPairConfig](#openidprovidersshkeypairconfig)
+- [S3Credentials](#s3credentials)
 - [SSHKeyPairConfig](#sshkeypairconfig)
 - [SecretsConfig](#secretsconfig)
 - [SecurityConfig](#securityconfig)
@@ -457,6 +459,16 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 |-------|------|---------|-------------|
 | veleroBackupsBucketName | `string` |  |  |
 | sealedSecretsBackupsBucketName | `string` |  |  |
+| sealedSecretsBackupsEndpoint | `string` |  | SealedSecretsBackupsEndpoint is the URL of the S3 store holding the sealed-secrets<br>bucket, such as https://s3.example.com. Empty means AWS. Its keys are in secrets.yaml,<br>under disasterRecovery.sealedSecretsBackups.<br> |
+| sealedSecretsBackupsRegion | `string` |  | SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means<br>us-east-1, which most S3 stores other than AWS accept.<br> |
+
+## DisasterRecoveryCredentials
+
+<p>DisasterRecoveryCredentials holds the keys for the backup buckets.</p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| sealedSecretsBackups | [`S3Credentials`](#s3credentials) |  | SealedSecretsBackups reads the sealed-secrets key backups. With no encryption on<br>those backups, these keys are the only lock on them.<br> |
 
 ## FileConfig
 
@@ -875,6 +887,15 @@ KeycloakCredentials.</p>
 | privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for cloud-side SSH connections like the Hetzner NAT<br>gateway setup) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
 | useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
 
+## S3Credentials
+
+<p>S3Credentials is an access key for a bucket on any S3 store.</p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| accessKeyID | `string` |  |  |
+| secretAccessKey | `string` |  |  |
+
 ## SSHKeyPairConfig
 
 <p></p>
@@ -896,6 +917,7 @@ KeycloakCredentials.</p>
 | keycloak | [`KeycloakCredentials`](#keycloakcredentials) |  |  |
 | netbird | [`NetBirdCredentials`](#netbirdcredentials) |  |  |
 | acme | [`ACMECredentials`](#acmecredentials) |  |  |
+| disasterRecovery | [`DisasterRecoveryCredentials`](#disasterrecoverycredentials) |  |  |
 
 ## SecurityConfig
 

@@ -39,6 +39,10 @@ type CreateDevEnvArgs struct {
 
 	IsPartOfDisasterRecovery bool
 
+	// SealedSecretsKeyBackups are the sealed-secrets keys a disaster recovery puts in before the
+	// controller starts, read from the backup bucket into memory.
+	SealedSecretsKeyBackups []kubernetes.SealedSecretsKeyBackup
+
 	// GitAccessChecked is set by BootstrapCluster, which checks the keys before it creates anything.
 	GitAccessChecked bool
 

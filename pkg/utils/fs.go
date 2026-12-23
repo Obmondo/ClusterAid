@@ -73,12 +73,6 @@ func GetClusterDir() string {
 	)
 }
 
-// Returns the path to the local temp directory, where contents of the given blob storage bucket
-// will be / is downloaded.
-func GetDownloadedStorageBucketContentsDir(bucketName string) string {
-	return path.Join(constants.TempDirectory, "buckets", bucketName)
-}
-
 // ToAbsolutePath returns the canonical version of the given path. A bare "~"
 // or a "~/" prefix is expanded to the user's home directory.
 // REFER : https://www.gnu.org/software/bash/manual/html_node/Tilde-Expansion.html.

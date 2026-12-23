@@ -4,14 +4,9 @@
 package services
 
 import (
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -20,8 +15,8 @@ import (
 	"github.com/sagikazarmark/slog-shim"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
-	"github.com/Obmondo/clusteraid/pkg/utils"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 type S3API interface {
@@ -30,8 +25,6 @@ type S3API interface {
 	ListObjectsV2(ctx context.Context, params *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
 	GetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
 }
-
-var getDownloadedStorageBucketContentsDir = utils.GetDownloadedStorageBucketContentsDir
 
 // Creates S3 Bucket.
 func CreateS3Bucket(ctx context.Context, s3Client S3API, name string) error {
@@ -42,7 +35,7 @@ func CreateS3Bucket(ctx context.Context, s3Client S3API, name string) error {
 	createBucketInput := &s3.CreateBucketInput{
 		Bucket: aws.String(name),
 	}
-	if config.ParsedGeneralConfig.Cloud.AWS.Region != "us-east-1" {
+	if config.ParsedGeneralConfig.Cloud.AWS.Region != defaultS3Region {
 		createBucketInput.CreateBucketConfiguration = &s3Types.CreateBucketConfiguration{
 			LocationConstraint: s3Types.BucketLocationConstraint(
 				config.ParsedGeneralConfig.Cloud.AWS.Region,
@@ -70,101 +63,108 @@ func CreateS3Bucket(ctx context.Context, s3Client S3API, name string) error {
 	return nil
 }
 
-// Downloads the contents of the given S3 bucket locally.
-// If the contents are gZip encoded, then you can choose to gZip decode them after download.
-// NOTE : The download path is decided by utils.GetDownloadedStorageBucketContentsDir( ).
-func DownloadS3BucketContents(ctx context.Context,
-	s3Client S3API,
-	bucketName string,
-	gzipDecode bool,
-) error {
+// ReadTopLevelGzippedObjects reads every *.gz object at the top level of the bucket into memory,
+// gunzipped, sorted by key. Objects inside folders are left alone. Nothing is written to disk.
+func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName string) ([]objectstore.GzippedObject, error) {
 	ctx = logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
 		slog.String("s3-bucket", bucketName),
 	})
 
-	slog.InfoContext(ctx, "Downloading contents of S3 bucket")
-
-	downloadDir := getDownloadedStorageBucketContentsDir(bucketName)
-	if err := os.MkdirAll(downloadDir, 0o750); err != nil {
-		return fmt.Errorf("creating directory %s: %w", downloadDir, err)
+	keys, err := listTopLevelGzippedKeys(ctx, s3Client, bucketName)
+	if err != nil {
+		return nil, err
 	}
 
-	listObjectsInput := s3.ListObjectsV2Input{
-		Bucket: aws.String(bucketName),
-	}
-	for {
-		listObjectsOutput, err := s3Client.ListObjectsV2(ctx, &listObjectsInput)
+	objects := make([]objectstore.GzippedObject, 0, len(keys))
+	for _, key := range keys {
+		content, err := readGzippedObject(ctx, s3Client, bucketName, key)
 		if err != nil {
-			return fmt.Errorf("listing objects in S3 bucket %s: %w", bucketName, err)
+			return nil, fmt.Errorf("reading S3 object %s: %w", key, err)
 		}
-
-		for _, object := range listObjectsOutput.Contents {
-			if err := downloadS3Object(ctx, s3Client, &bucketName, &downloadDir, object.Key, gzipDecode); err != nil {
-				return fmt.Errorf("downloading S3 object %s: %w", *object.Key, err)
-			}
-		}
-
-		if !*listObjectsOutput.IsTruncated {
-			break
-		}
-		listObjectsInput.ContinuationToken = listObjectsOutput.ContinuationToken
+		objects = append(objects, objectstore.GzippedObject{Name: key, Content: content})
 	}
 
-	return nil
+	slog.InfoContext(ctx, "Read gzipped objects from S3 bucket", slog.Int("objects", len(objects)))
+	return objects, nil
 }
 
-func downloadS3Object(ctx context.Context,
-	s3Client S3API,
-	bucketName, downloadDir, objectKey *string,
-	gzipDecode bool,
-) error {
-	ctx = logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
-		slog.String("object", *objectKey),
-	})
-
-	filePath := filepath.Join(*downloadDir, *objectKey)
-
-	// Guard against path traversal: ensure the resolved path stays under the download directory.
-	if !strings.HasPrefix(filepath.Clean(filePath), filepath.Clean(*downloadDir)+string(os.PathSeparator)) {
-		return fmt.Errorf("object key %q escapes download directory", *objectKey)
+func listTopLevelGzippedKeys(ctx context.Context, s3Client S3API, bucketName string) ([]string, error) {
+	input := s3.ListObjectsV2Input{
+		Bucket: aws.String(bucketName),
+		// With a delimiter, objects inside folders come back as common prefixes, not as contents.
+		Delimiter: aws.String("/"),
 	}
 
-	if strings.Contains(*objectKey, "/") {
-		if err := utils.CreateIntermediateDirsForFile(filePath); err != nil {
-			return fmt.Errorf("creating intermediate dirs for %s: %w", filePath, err)
-		}
-	}
-
-	destinationFile, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("opening file %s: %w", filePath, err)
-	}
-	defer destinationFile.Close()
-
-	getObjectOutput, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: bucketName,
-		Key:    objectKey,
-	})
-	if err != nil {
-		return fmt.Errorf("getting S3 object: %w", err)
-	}
-	defer getObjectOutput.Body.Close()
-
-	s3ObjectContentReader := getObjectOutput.Body
-
-	if gzipDecode {
-		gzipReader, err := gzip.NewReader(getObjectOutput.Body)
+	keys := []string{}
+	for {
+		output, err := s3Client.ListObjectsV2(ctx, &input)
 		if err != nil {
-			return fmt.Errorf("creating gZip reader: %w", err)
+			return nil, fmt.Errorf("listing objects in S3 bucket %s: %w", bucketName, err)
 		}
-		defer gzipReader.Close()
 
-		s3ObjectContentReader = gzipReader
+		for _, object := range output.Contents {
+			keys = append(keys, aws.ToString(object.Key))
+		}
+
+		if !aws.ToBool(output.IsTruncated) {
+			break
+		}
+		input.ContinuationToken = output.NextContinuationToken
 	}
 
-	if _, err = io.Copy(destinationFile, s3ObjectContentReader); err != nil {
-		return fmt.Errorf("writing S3 object contents to file: %w", err)
+	return objectstore.TopLevelGzipped(keys), nil
+}
+
+func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key string) ([]byte, error) {
+	output, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(bucketName),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("getting S3 object: %w", err)
+	}
+	defer output.Body.Close()
+
+	return objectstore.Gunzip(output.Body)
+}
+
+// defaultS3Region is AWS's first region: a bucket there takes no location constraint, and most S3
+// stores other than AWS accept it as their region.
+const defaultS3Region = "us-east-1"
+
+// S3Location is a bucket on any S3 store, with keys that read it.
+type S3Location struct {
+	// Endpoint is the store's URL, such as https://s3.example.com. Empty means AWS.
+	Endpoint string
+
+	// Region defaults to us-east-1, which most S3 stores other than AWS accept.
+	Region string
+
+	AccessKeyID     string
+	SecretAccessKey string
+}
+
+// NewS3Client returns a client for the location's store. Stores other than AWS get path-style
+// addressing, since most don't serve buckets as subdomains.
+func NewS3Client(location S3Location) *s3.Client {
+	region := location.Region
+	if region == "" {
+		region = defaultS3Region
 	}
 
-	return nil
+	options := s3.Options{
+		Region: region,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{
+				AccessKeyID:     location.AccessKeyID,
+				SecretAccessKey: location.SecretAccessKey,
+				Source:          "clusteraid",
+			}, nil
+		}),
+	}
+	if location.Endpoint != "" {
+		options.BaseEndpoint = aws.String(location.Endpoint)
+		options.UsePathStyle = true
+	}
+	return s3.New(options)
 }

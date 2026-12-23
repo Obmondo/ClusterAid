@@ -157,26 +157,12 @@ func SetupCluster(ctx context.Context, args SetupClusterArgs) {
 	// flow; the only addition is the management→main path.
 	switch {
 	case args.IsPartOfDisasterRecovery:
-		sealedSecretsKeysBackupBucketName := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackupsBucketName
-		sealedSecretsKeysDirPath := utils.GetDownloadedStorageBucketContentsDir(
-			sealedSecretsKeysBackupBucketName,
-		)
-
-		/*
-		 Restore the Sealed Secrets controller private keys.
-
-		 NOTE : The first time we do kubectl apply, resourceVersion of the SealedSecrets change.
-		 Because of which, doing kubectl apply for the second time errors out, thus hindering
-		 the script's idempotency.
-		*/
-		err := kubernetes.RestoreSealedSecretsKeysFromDir(ctx, args.ClusterClient, sealedSecretsKeysDirPath)
+		// The keys were read from the backup bucket into memory before the rebuild started.
+		err := kubernetes.RestoreSealedSecretsKeys(ctx, args.ClusterClient, args.SealedSecretsKeyBackups)
 		assert.AssertErrNil(ctx, err, "Failed restoring sealed secrets private keys")
 
-		slog.InfoContext(
-			ctx,
-			"Restored Sealed Secrets controller private keys",
-			slog.String("dir-path", sealedSecretsKeysDirPath),
-		)
+		slog.InfoContext(ctx, "Restored Sealed Secrets controller private keys",
+			slog.Int("backups", len(args.SealedSecretsKeyBackups)))
 
 	// The Bare Metal (KubeOne) provider never has a management cluster - sealed secrets get
 	// sealed against the main cluster's own controller, after it comes up.
