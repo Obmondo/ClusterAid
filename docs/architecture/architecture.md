@@ -481,24 +481,50 @@ KubeAid uses the **app-of-apps** pattern. A single "root" ArgoCD Application man
 
 ```mermaid
 %%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart TD
-  root["root (app-of-apps)"] --> argocd["argocd"]
-  root --> caphc["capi-cluster"]
-  root --> sealed["sealed-secrets"]
-  root --> cert["cert-manager"]
-  root --> cil["cilium"]
-  root --> kp["kube-prometheus"]
-  root --> rook["rook-ceph"]
-  root --> vel["velero"]
-  root --> hr["hetzner-robot (Hetzner only)"]
-  root --> ca["cluster-autoscaler"]
-  root --> snap["snapshot-controller"]
-  root --> csi["CSI driver (provider-specific)"]
+flowchart TB
+    root["root (app-of-apps)"]
 
-  classDef root fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef app fill:#ecfeff,stroke:#0891b2,color:#083344;
-  class root root;
-  class argocd,caphc,sealed,cert,cil,kp,rook,vel,hr,ca,snap,csi app;
+    root --> platform_group
+    root --> cluster_group
+    root --> storage_group
+    root --> observability_group
+
+    subgraph platform_group["Platform"]
+        direction TB
+        argocd["argocd"]
+        sealed["sealed-secrets"]
+        cert["cert-manager"]
+    end
+
+    subgraph cluster_group["Cluster"]
+        direction TB
+        capi["capi-cluster"]
+        cilium["cilium"]
+        autoscaler["cluster-autoscaler"]
+        robot["hetzner-robot<br/>(Hetzner only)"]
+    end
+
+    subgraph storage_group["Storage & Backup"]
+        direction TB
+        rook["rook-ceph"]
+        velero["velero"]
+        snapshot["snapshot-controller"]
+        csi["CSI driver<br/>(provider-specific)"]
+    end
+
+    subgraph observability_group["Observability"]
+        direction TB
+        prometheus["kube-prometheus"]
+    end
+
+    %% Styling
+    classDef rootStyle fill:#e8eaff,stroke:#7777cc,color:#222;
+    classDef appStyle fill:#e6ffff,stroke:#52b9c5,color:#222;
+
+    class root rootStyle;
+    class argocd,sealed,cert,capi,cilium,autoscaler,robot,rook,velero,snapshot,csi,prometheus appStyle;
+
+    linkStyle default stroke:#7777cc,stroke-width:1.5px;
 ```
 
 **Why app-of-apps?** Operators only hand ArgoCD one manifest (`root`); every other addon is reconciled transitively. Enabling or disabling an addon is a one-line flip in `general.yaml`.
