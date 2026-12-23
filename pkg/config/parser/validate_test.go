@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -430,6 +431,48 @@ func TestValidateHCloudSingleNodePublicEndpointRequired(t *testing.T) {
 		config.ParsedGeneralConfig = cfg
 		assert.NoError(t, validateHCloudSingleNodePublic(context.Background()))
 	})
+}
+
+// vmSpecsProvider answers GetVMSpecs with err; nothing else is called.
+type vmSpecsProvider struct {
+	cloud.CloudProvider
+	err error
+}
+
+func (p vmSpecsProvider) GetVMSpecs(context.Context, string) (*cloud.VMSpec, error) {
+	return nil, p.err
+}
+
+// A control-plane machineType Hetzner doesn't have is a mistake in general.yaml. Only a lookup
+// that couldn't run is a checkError, so the failure report is offered for it.
+func TestValidateHCloudSingleNodePublicMachineType(t *testing.T) {
+	origConfig, origProvider := config.ParsedGeneralConfig, globals.CloudProvider
+	t.Cleanup(func() { config.ParsedGeneralConfig, globals.CloudProvider = origConfig, origProvider })
+	config.ParsedGeneralConfig = &config.GeneralConfig{
+		Cluster: config.ClusterConfig{Type: constants.ClusterTypeVPN},
+		Cloud: config.CloudConfig{
+			Hetzner: &config.HetznerConfig{
+				Mode: constants.HetznerModeHCloud,
+				ControlPlane: config.HetznerControlPlane{
+					HCloud: &config.HCloudControlPlane{
+						Replicas:     1,
+						MachineType:  "cpx4l",
+						LoadBalancer: config.HCloudControlPlaneLoadBalancer{Endpoint: "api.example.com"},
+					},
+				},
+			},
+		},
+	}
+	var couldNotCheck checkError
+
+	globals.CloudProvider = vmSpecsProvider{err: fmt.Errorf("machine type %q not found: %w", "cpx4l", cloud.ErrUnknownVMType)}
+	err := validateHCloudSingleNodePublic(context.Background())
+	require.ErrorIs(t, err, cloud.ErrUnknownVMType)
+	assert.False(t, errors.As(err, &couldNotCheck), "a typo is a config mistake")
+
+	globals.CloudProvider = vmSpecsProvider{err: errors.New("connection refused")}
+	err = validateHCloudSingleNodePublic(context.Background())
+	assert.True(t, errors.As(err, &couldNotCheck), "a lookup that couldn't run isn't")
 }
 
 func TestValidateLabelsAndTaints(t *testing.T) {

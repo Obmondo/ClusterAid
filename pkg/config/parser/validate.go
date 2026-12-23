@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/Obmondo/clusteraid/pkg/cert"
+	"github.com/Obmondo/clusteraid/pkg/cloud"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/config/validate"
 	"github.com/Obmondo/clusteraid/pkg/constants"
@@ -846,6 +847,9 @@ func validateHCloudSingleNodePublic(ctx context.Context) error {
 
 	machineType := config.ParsedGeneralConfig.Cloud.Hetzner.ControlPlane.HCloud.MachineType
 	specs, err := globals.CloudProvider.GetVMSpecs(ctx, machineType)
+	if errors.Is(err, cloud.ErrUnknownVMType) {
+		return fmt.Errorf("cloud.hetzner.controlPlane.hcloud.machineType: %w", err)
+	}
 	if err != nil {
 		return checkError{fmt.Errorf("checking control-plane machineType %q memory: %w", machineType, err)}
 	}
