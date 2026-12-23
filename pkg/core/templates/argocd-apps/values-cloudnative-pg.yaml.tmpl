@@ -1,1 +1,5 @@
-cloudnative-pg: {}
+cloudnative-pg:
+  monitoring:
+    # Backup alerts: no recent backup, WAL archiving stale or failing, short recovery window.
+    prometheusRule:
+      enabled: true

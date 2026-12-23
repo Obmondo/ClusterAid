@@ -204,6 +204,12 @@ type TemplateValues struct {
 	// dnsZoneRef. The chart hard-requires the zone, so the router is only
 	// emitted when we have one.
 	NetBirdRouterEnabled bool
+
+	// PrometheusScrapeNamespaces are the namespaces, on top of KubeAid's own list, whose
+	// PodMonitors and PrometheusRules Prometheus reads: the CloudNativePG operator's and
+	// those of the apps with a CNPG database.
+	PrometheusScrapeNamespaces []string
+
 	// NetBirdAPIKey is secrets.yaml's netbird.apiKey (a Mgmt
 	// service-user access token), sealed into the
 	// netbird/netbird-mgmt-api-key Secret the operator reads.
@@ -323,6 +329,10 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 		NetBirdClusterProxyEnabled: netbirdProxyEnabled,
 		NetBirdOperatorEnabled:     corenetbird.OperatorEnabled(),
 		NetBirdRouterEnabled:       netbirdRouterEnabled,
+
+		PrometheusScrapeNamespaces: prometheusScrapeNamespaces(
+			config.VPNClusterEnabled(), config.ManagedKeycloakEnabled(),
+		),
 
 		CloudflareAPIToken: cloudflareAPIToken(),
 
