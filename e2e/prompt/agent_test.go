@@ -102,6 +102,9 @@ func TestHetznerHCloud_PromptFlow_AgentAndPushKey(t *testing.T) {
 	c.expectString("Enable runtime detection (Tetragon)?")
 	c.acceptDefault()
 
+	c.expectString("Set up backups now?")
+	c.acceptDefault()
+
 	c.expectString("Your kubeaid-config repo")
 	c.sendLine("git@github.com:e2e/kubeaid-config.git")
 	c.expectString("ArgoCD deploy key:")
