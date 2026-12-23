@@ -72,10 +72,12 @@ var BootstrapCmd = &cobra.Command{
 	},
 }
 
-// Bootstrap is 'cluster bootstrap' with its default flags, for config generate to go straight on to.
-func Bootstrap(ctx context.Context) error {
-	// Failure messages say which command to run again : this one, not config generate.
-	globals.CommandPath = BootstrapCmd.CommandPath()
+// Bootstrap is 'cluster bootstrap' with its default flags, on the config that config generate just wrote,
+// for config generate to go straight on to.
+func Bootstrap(ctx context.Context, configsDirectory, clusterName string) error {
+	globals.ConfigsDirectory = configsDirectory
+	// Failure messages say what to run again : cluster bootstrap on this config, not config generate.
+	globals.CommandPath = clusterdir.Command("cluster bootstrap", configsDirectory, clusterName)
 	if err := prepareBootstrap(ctx); err != nil {
 		return err
 	}

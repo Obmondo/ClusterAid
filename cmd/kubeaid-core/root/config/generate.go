@@ -80,12 +80,9 @@ pick Later to review the files, run config check, then bootstrap.`,
 		// the cluster and a replaced name moves the files.
 		setup.RelocateLogFile(ctx, clusterdir.LogsDirForConfigs(written.ConfigsDirectory))
 
-		fmt.Fprint(os.Stderr, prompt.ConfigWritten(written)+"\n\n") //nolint:forbidigo
-		if prompt.BootstrapNow(written) {
-			globals.ConfigsDirectory = written.ConfigsDirectory
-			return cluster.Bootstrap(ctx)
+		if prompt.Finish(written) {
+			return cluster.Bootstrap(ctx, written.ConfigsDirectory, written.ClusterName)
 		}
-		fmt.Fprint(os.Stderr, prompt.NextSteps(written)) //nolint:forbidigo
 		return nil
 	},
 }
