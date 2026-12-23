@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	releaseversion "github.com/Masterminds/semver/v3"
 	gogit "github.com/go-git/go-git/v5"
 	gogitConfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -356,12 +357,40 @@ func validateKubeAidForkVersion(ctx context.Context, kubeAidFork config.KubeAidF
 			version,
 		)
 	}
+	if err := checkKubeAidNotNewer(version); err != nil {
+		return err
+	}
 	if repourl.UsingHTTPBasedProtocol(kubeAidFork.URL) {
 		if err := probeKubeAidForkVersionExists(ctx, kubeAidFork.URL, version); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkKubeAidNotNewer fails on a KubeAid release newer than the one clusteraid is built and
+// tested against : the version limits it knows, like the Cluster API cap, are that release's, so a
+// newer KubeAid comes with a newer clusteraid. Like the provider check, only cluster bootstrap,
+// upgrade and config check run it. A branch, or a tag that isn't a release, isn't compared.
+func checkKubeAidNotNewer(version string) error {
+	if !CheckProviderK8sVersion {
+		return nil
+	}
+	requested, err := releaseversion.StrictNewVersion(strings.TrimPrefix(version, "v"))
+	if err != nil || requested.Prerelease() != "" {
+		return nil
+	}
+	file, err := compatibilityFn()
+	if err != nil {
+		return err
+	}
+	builtAgainst, err := releaseversion.StrictNewVersion(file.KubeAid.Release)
+	if err != nil || !requested.GreaterThan(builtAgainst) {
+		return nil
+	}
+	return fmt.Errorf("this clusteraid is built and tested against KubeAid %s, and doesn't know the versions "+
+		"KubeAid %s supports : use a newer clusteraid, or set forks.kubeaid.version to %s or older",
+		file.KubeAid.Release, version, file.KubeAid.Release)
 }
 
 // probeKubeAidForkVersionExists ls-remotes the given HTTPS URL and

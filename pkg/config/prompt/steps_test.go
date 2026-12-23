@@ -166,11 +166,6 @@ func TestFreeKeyPath(t *testing.T) {
 	assert.Equal(t, "~/.ssh/kubeaid-demo-argocd-3", freeKeyPath("~/.ssh/kubeaid-demo-argocd"))
 }
 
-func TestNewestStableTag(t *testing.T) {
-	assert.Equal(t, "40.0.0", newestStableTag([]string{"v1.0.2", "39.0.1", "40.0.0", "kd-32.9.1", "41.0.0-rc1"}))
-	assert.Empty(t, newestStableTag([]string{"kd-32.9.1"}))
-}
-
 func TestKubeAidSummary(t *testing.T) {
 	assert.Equal(t, "40.0.0", kubeAidSummary(&PromptedConfig{
 		KubeaidForkURL: constants.KubeAidPublicHTTPSURL, KubeaidVersion: "40.0.0",

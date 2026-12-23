@@ -42,7 +42,8 @@ cluster runs it.
 Both limits come from `pkg/compatibility/k8s-compatibility.yaml`, built into the binary: the KubeAid release
 clusteraid is built against, the Cluster API, BYOH and kube-prometheus versions it pins, and the Kubernetes
 versions Cluster API and kube-prometheus support. Support for a new Kubernetes minor comes with a clusteraid
-release. `cluster bootstrap` also checks the KubeAid it clones (`forks.kubeaid.version`, or your fork): it
+release. `config generate` sets `forks.kubeaid.version` to that KubeAid release, and `cluster bootstrap`, `cluster upgrade`
+and `config check` refuse a newer KubeAid release, which needs a newer clusteraid. `cluster bootstrap` also checks the KubeAid it clones (`forks.kubeaid.version`, or your fork): it
 refuses a Kubernetes version newer than its Cluster API supports, or a kube-prometheus version it doesn't
 vendor.
 

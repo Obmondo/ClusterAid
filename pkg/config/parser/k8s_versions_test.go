@@ -506,3 +506,22 @@ func TestK8sVersionsNearEOL(t *testing.T) {
 	assert.False(t, v.NearEOL("1.34"), "already past it")
 	assert.False(t, v.NearEOL("1.38"), "unknown")
 }
+
+func TestCheckKubeAidNotNewer(t *testing.T) {
+	prevCheck, prevFn := CheckProviderK8sVersion, compatibilityFn
+	t.Cleanup(func() { CheckProviderK8sVersion, compatibilityFn = prevCheck, prevFn })
+	compatibilityFn = func() (compatibility.File, error) {
+		return compatibility.File{KubeAid: compatibility.KubeAid{Release: "42.0.0", ClusterAPI: "v1.13.8"}}, nil
+	}
+
+	CheckProviderK8sVersion = true
+	require.EqualError(t, checkKubeAidNotNewer("43.0.0"),
+		"this clusteraid is built and tested against KubeAid 42.0.0, and doesn't know the versions KubeAid "+
+			"43.0.0 supports : use a newer clusteraid, or set forks.kubeaid.version to 42.0.0 or older")
+	for _, version := range []string{"42.0.0", "39.0.1", "v41.2.0", "main", "kd-32.9.1", "43.0.0-rc1"} {
+		require.NoError(t, checkKubeAidNotNewer(version), version)
+	}
+
+	CheckProviderK8sVersion = false
+	require.NoError(t, checkKubeAidNotNewer("43.0.0"), "other commands act on a cluster that already runs")
+}
