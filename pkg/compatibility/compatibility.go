@@ -13,9 +13,11 @@ package compatibility
 import (
 	_ "embed"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
+	releaseversion "github.com/Masterminds/semver/v3"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
 )
@@ -31,7 +33,18 @@ type File struct {
 	// KubePrometheus has the Kubernetes minor versions ("v1.37") each kube-prometheus release
 	// KubeAid vendors supports, keyed by release ("v0.19.0").
 	KubePrometheus map[string][]string `json:"kubePrometheus"`
+	// Providers has the newest Kubernetes minor version each Cluster API infrastructure provider
+	// release supports, keyed by provider ("caph"), when it limits Kubernetes below Cluster API's
+	// own. A provider without rows, like CAPA and CAPZ, supports whatever its Cluster API does.
+	Providers map[string][]ClusterAPIRow `json:"providers,omitempty"`
 }
+
+// The infrastructure providers KubeAid's capi-cluster chart pins, as KubeAid.Providers keys them.
+const (
+	ProviderCAPA = "capa"
+	ProviderCAPH = "caph"
+	ProviderCAPZ = "capz"
+)
 
 // KubeAid is the KubeAid release clusteraid is built against.
 type KubeAid struct {
@@ -39,7 +52,9 @@ type KubeAid struct {
 	Release string `json:"release"`
 	// ClusterAPI is the Cluster API version it pins, e.g. "v1.13.8".
 	ClusterAPI string `json:"clusterAPI"`
-	BYOH       BYOH   `json:"byoh"`
+	// Providers are the infrastructure provider versions it pins, like caph : "v1.1.14".
+	Providers map[string]string `json:"providers,omitempty"`
+	BYOH      BYOH              `json:"byoh"`
 }
 
 // BYOH is the BYOH controller KubeAid's capi-cluster chart vendors, and the agent installed on
@@ -85,13 +100,17 @@ func Parse(content []byte) (File, error) {
 	if err := yaml.UnmarshalStrict(content, &file); err != nil {
 		return File{}, fmt.Errorf("parsing the built-in K8s compatibility data: %w", err)
 	}
-	for _, row := range file.ClusterAPI {
-		if _, err := version.ParseSemantic(row.From); err != nil {
-			return File{}, fmt.Errorf("the clusterAPI row from %q: %w", row.From, err)
+	if err := checkRows("clusterAPI", file.ClusterAPI); err != nil {
+		return File{}, err
+	}
+	for provider, rows := range file.Providers {
+		if err := checkRows(provider, rows); err != nil {
+			return File{}, err
 		}
-		if _, err := version.ParseGeneric(row.Kubernetes); err != nil {
-			return File{}, fmt.Errorf("the clusterAPI row from %q: Kubernetes %q: %w", row.From, row.Kubernetes, err)
-		}
+	}
+	// A release that isn't strict semver, like "v43.0.0", couldn't be compared with the config's.
+	if _, err := releaseversion.StrictNewVersion(file.KubeAid.Release); err != nil {
+		return File{}, fmt.Errorf("KubeAid's release %q isn't a version like 42.0.0: %w", file.KubeAid.Release, err)
 	}
 	for release, minors := range file.KubePrometheus {
 		if _, err := version.ParseSemantic(release); err != nil {
@@ -109,15 +128,45 @@ func Parse(content []byte) (File, error) {
 	return file, nil
 }
 
+func checkRows(name string, rows []ClusterAPIRow) error {
+	for _, row := range rows {
+		if _, err := version.ParseSemantic(row.From); err != nil {
+			return fmt.Errorf("the %s row from %q: %w", name, row.From, err)
+		}
+		if _, err := version.ParseGeneric(row.Kubernetes); err != nil {
+			return fmt.Errorf("the %s row from %q: Kubernetes %q: %w", name, row.From, row.Kubernetes, err)
+		}
+	}
+	return nil
+}
+
 // MaxK8sForClusterAPI returns the newest Kubernetes minor version ("v1.37") the Cluster API
 // release clusterAPI ("v1.13.8") supports, and false when the file has no row for its minor version.
 func (f File) MaxK8sForClusterAPI(clusterAPI string) (string, bool) {
-	pinned, err := version.ParseSemantic(clusterAPI)
+	return maxK8sFor(f.ClusterAPI, clusterAPI)
+}
+
+// MaxK8sForProvider returns the newest Kubernetes minor version the infrastructure provider
+// release ("caph", "v1.1.14") supports. follows is set when the provider has no rows : it supports
+// whatever its Cluster API does. ok is false when it has rows, but none for that release's minor.
+func (f File) MaxK8sForProvider(provider, release string) (maxK8s string, follows, ok bool) {
+	rows, has := f.Providers[provider]
+	if !has {
+		return "", true, true
+	}
+	maxK8s, ok = maxK8sFor(rows, release)
+	return maxK8s, false, ok
+}
+
+// maxK8sFor is the newest Kubernetes minor version a release gets from rows : the newest row of
+// its own minor version (release line) it's at least the "from" of.
+func maxK8sFor(rows []ClusterAPIRow, release string) (string, bool) {
+	pinned, err := version.ParseSemantic(release)
 	if err != nil {
 		return "", false
 	}
 	var newest *version.Version
-	for _, row := range f.ClusterAPI {
+	for _, row := range rows {
 		from := version.MustParseSemantic(row.From)
 		if from.Major() != pinned.Major() || from.Minor() != pinned.Minor() || pinned.LessThan(from) {
 			continue
@@ -136,6 +185,28 @@ func (f File) MaxK8sForClusterAPI(clusterAPI string) (string, bool) {
 // is built against supports.
 func (f File) MaxK8s() (string, bool) {
 	return f.MaxK8sForClusterAPI(f.KubeAid.ClusterAPI)
+}
+
+// CheckPins fails when a version KubeAid pins has no row : the Cluster API's, or an infrastructure
+// provider's that has rows, like CAPH's. Without one, the version table would drop that cap
+// without a word, and the KubeAid clone check would refuse every cluster on it. The generator and
+// the tests run it ; at runtime the caps say what's missing instead.
+func (f File) CheckPins() error {
+	if _, ok := f.MaxK8s(); !ok {
+		return fmt.Errorf("KubeAid %s pins Cluster API %s, which has no row in Cluster API's versions page yet",
+			f.KubeAid.Release, f.KubeAid.ClusterAPI)
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Providers)) {
+		pinned := f.KubeAid.Providers[name]
+		if pinned == "" {
+			return fmt.Errorf("KubeAid %s pins no %s version, though %s has rows", f.KubeAid.Release, name, name)
+		}
+		if _, _, ok := f.MaxK8sForProvider(name, pinned); !ok {
+			return fmt.Errorf("KubeAid %s pins %s %s, which has no row in %s's compatibility table yet",
+				f.KubeAid.Release, name, pinned, name)
+		}
+	}
+	return nil
 }
 
 // KubePrometheusFor returns the kube-prometheus releases that support the Kubernetes minor version

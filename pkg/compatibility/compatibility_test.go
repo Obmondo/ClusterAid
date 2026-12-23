@@ -17,8 +17,7 @@ func TestBuiltInFile(t *testing.T) {
 	assert.NotEmpty(t, file.KubeAid.Release)
 	assert.NotEmpty(t, file.KubeAid.BYOH.Version)
 	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, file.KubeAid.BYOH.AgentBundleDigest)
-	_, ok := file.MaxK8s()
-	assert.True(t, ok, "the Cluster API KubeAid pins, %s, needs a row", file.KubeAid.ClusterAPI)
+	require.NoError(t, file.CheckPins(), "every version KubeAid pins needs a row")
 	assert.NotEmpty(t, file.KubePrometheus)
 }
 
@@ -76,4 +75,21 @@ func TestKubePrometheusFor(t *testing.T) {
 	assert.Equal(t, []string{"v0.17.0", "v0.18.0", "v0.19.0"}, file.KubePrometheusFor("v1.35"), "oldest first")
 	assert.Equal(t, []string{"v0.19.0"}, file.KubePrometheusFor("v1.37"))
 	assert.Empty(t, file.KubePrometheusFor("v1.38"))
+}
+
+func TestCheckPins(t *testing.T) {
+	file := File{
+		KubeAid:    KubeAid{Release: "43.0.0", ClusterAPI: "v1.13.8", Providers: map[string]string{ProviderCAPH: "v1.2.0"}},
+		ClusterAPI: []ClusterAPIRow{{From: "v1.13.6", Kubernetes: "v1.37"}},
+		Providers:  map[string][]ClusterAPIRow{ProviderCAPH: {{From: "v1.1.0", Kubernetes: "v1.37"}}},
+	}
+	require.EqualError(t, file.CheckPins(),
+		"KubeAid 43.0.0 pins caph v1.2.0, which has no row in caph's compatibility table yet",
+		"KubeAid moved to a CAPH line before CAPH's docs have it")
+
+	file.KubeAid.Providers[ProviderCAPH] = "v1.1.14"
+	require.NoError(t, file.CheckPins())
+
+	file.KubeAid.ClusterAPI = "v1.16.0"
+	require.ErrorContains(t, file.CheckPins(), "pins Cluster API v1.16.0, which has no row")
 }

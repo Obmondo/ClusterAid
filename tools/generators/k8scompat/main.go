@@ -42,6 +42,7 @@ var (
 	githubRaw          = envOr("GITHUB_RAW_URL", "https://raw.githubusercontent.com")
 	clusterAPIVersions = "kubernetes-sigs/cluster-api/%s/docs/book/src/reference/versions.md"
 	kubePrometheusDocs = "prometheus-operator/kube-prometheus/main/README.md"
+	caphDocs           = "syself/cluster-api-provider-hetzner/main/docs/caph/01-getting-started/01-introduction.md"
 	byohAgentTagsURL   = "https://quay.io/api/v1/repository/platform9/cluster-api-provider-bringyourownhost/agent/tag/?specificTag="
 )
 
@@ -91,10 +92,11 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 	if err != nil {
 		return compatibility.File{}, nil, err
 	}
-	clusterAPI, byohVersion, err := parseCAPIClusterValues(values)
+	pins, err := parseCAPIClusterValues(values)
 	if err != nil {
 		return compatibility.File{}, nil, err
 	}
+	clusterAPI, byohVersion := pins.ClusterAPI, pins.BYOH
 
 	byoh := existing.KubeAid.BYOH
 	if byohVersion != byoh.Version {
@@ -106,8 +108,11 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 		notes = append(notes, "BYOH moved to "+byohVersion+" : check the agent bundle digest")
 	}
 
-	rows := existing.ClusterAPI
+	// Each release line's rows come from main's page when it has the line, else from the pinned
+	// release's branch, else stay : a release branch's own page can lag main's, and main drops
+	// lines it no longer supports.
 	pinned := version.MustParseSemantic(clusterAPI)
+	var pages [][]compatibility.ClusterAPIRow
 	for _, branch := range []string{"main", fmt.Sprintf("release-%d.%d", pinned.Major(), pinned.Minor())} {
 		page, err := fetch(ctx, githubRaw+"/"+fmt.Sprintf(clusterAPIVersions, branch))
 		if err != nil {
@@ -118,7 +123,23 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 			return compatibility.File{}, nil, fmt.Errorf("found no Kubernetes versions in Cluster API's versions page on %s : "+
 				"has its table changed?", branch)
 		}
-		rows = mergeClusterAPIRows(rows, parsed)
+		pages = append(pages, parsed)
+	}
+	rows := rowsByLine(existing.ClusterAPI, pages...)
+
+	// CAPH limits Kubernetes below Cluster API's own ; CAPA and CAPZ support what their Cluster API
+	// does, as their READMEs say, so they get no rows.
+	caphPage, err := fetch(ctx, githubRaw+"/"+caphDocs)
+	if err != nil {
+		return compatibility.File{}, nil, err
+	}
+	caphRows := parseProviderK8sTable(caphPage)
+	if len(caphRows) == 0 {
+		return compatibility.File{}, nil, errors.New("found no Kubernetes versions in CAPH's compatibility table : " +
+			"has it changed?")
+	}
+	providers := map[string][]compatibility.ClusterAPIRow{
+		compatibility.ProviderCAPH: rowsByLine(existing.Providers[compatibility.ProviderCAPH], caphRows),
 	}
 
 	vendored, err := kubeAidKubePrometheusReleases(ctx, release)
@@ -158,9 +179,12 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 	}
 
 	return compatibility.File{
-		KubeAid:        compatibility.KubeAid{Release: release, ClusterAPI: clusterAPI, BYOH: byoh},
+		KubeAid: compatibility.KubeAid{
+			Release: release, ClusterAPI: clusterAPI, Providers: pins.Providers, BYOH: byoh,
+		},
 		ClusterAPI:     rows,
 		KubePrometheus: kubePrometheus,
+		Providers:      providers,
 	}, notes, nil
 }
 
@@ -225,29 +249,120 @@ func byohAgentDigest(ctx context.Context, tag string) (string, error) {
 	return "", fmt.Errorf("quay.io has no BYOH agent bundle %s", tag)
 }
 
-// parseCAPIClusterValues reads global.clusterAPI.version and global.byoh.version from KubeAid's
-// capi-cluster chart.
-func parseCAPIClusterValues(content []byte) (clusterAPI, byoh string, err error) {
+// capiClusterPins are the versions KubeAid's capi-cluster chart pins.
+type capiClusterPins struct {
+	ClusterAPI, BYOH string
+	// Providers are the infrastructure providers', keyed like compatibility.KubeAid.Providers.
+	Providers map[string]string
+}
+
+// parseCAPIClusterValues reads global.clusterAPI, global.byoh and the infrastructure providers'
+// versions from KubeAid's capi-cluster chart.
+func parseCAPIClusterValues(content []byte) (capiClusterPins, error) {
+	type pin struct {
+		Version string `json:"version"`
+	}
 	var values struct {
 		Global struct {
-			ClusterAPI struct {
-				Version string `json:"version"`
-			} `json:"clusterAPI"`
-			BYOH struct {
-				Version string `json:"version"`
-			} `json:"byoh"`
+			ClusterAPI pin `json:"clusterAPI"`
+			BYOH       pin `json:"byoh"`
+			CAPA       pin `json:"capa"`
+			CAPH       pin `json:"caph"`
+			CAPZ       pin `json:"capz"`
 		} `json:"global"`
 	}
 	if err := yaml.Unmarshal(content, &values); err != nil {
-		return "", "", fmt.Errorf("parsing KubeAid's capi-cluster values: %w", err)
+		return capiClusterPins{}, fmt.Errorf("parsing KubeAid's capi-cluster values: %w", err)
 	}
 	if _, err := version.ParseSemantic(values.Global.ClusterAPI.Version); err != nil {
-		return "", "", fmt.Errorf("KubeAid's capi-cluster values: global.clusterAPI.version: %w", err)
+		return capiClusterPins{}, fmt.Errorf("KubeAid's capi-cluster values: global.clusterAPI.version: %w", err)
 	}
 	if values.Global.BYOH.Version == "" {
-		return "", "", fmt.Errorf("KubeAid's capi-cluster values have no global.byoh.version")
+		return capiClusterPins{}, errors.New("KubeAid's capi-cluster values have no global.byoh.version")
 	}
-	return values.Global.ClusterAPI.Version, values.Global.BYOH.Version, nil
+	providers := map[string]string{}
+	for name, p := range map[string]pin{
+		compatibility.ProviderCAPA: values.Global.CAPA, compatibility.ProviderCAPH: values.Global.CAPH,
+		compatibility.ProviderCAPZ: values.Global.CAPZ,
+	} {
+		if _, err := version.ParseSemantic(p.Version); err != nil {
+			return capiClusterPins{}, fmt.Errorf("KubeAid's capi-cluster values: global.%s.version: %w", name, err)
+		}
+		providers[name] = p.Version
+	}
+	return capiClusterPins{ClusterAPI: values.Global.ClusterAPI.Version, BYOH: values.Global.BYOH.Version,
+		Providers: providers}, nil
+}
+
+var (
+	providerLine   = regexp.MustCompile("`(v\\d+\\.\\d+)\\.x`")
+	kubernetesXRow = regexp.MustCompile(`Kubernetes (1\.\d+)\.x`)
+)
+
+// parseProviderK8sTable reads an infrastructure provider's "versions of Kubernetes" table, like
+// CAPH's : a column per release line ("v1.1.x"), a row per Kubernetes minor version. Only ✅,
+// tested, counts : ❔ is "should work, but we weren't able to test it".
+func parseProviderK8sTable(page []byte) []compatibility.ClusterAPIRow {
+	var lines []string
+	var rows []compatibility.ClusterAPIRow
+	for _, line := range strings.Split(string(page), "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		if headers := providerLine.FindAllStringSubmatch(line, -1); len(headers) > 0 {
+			lines = nil
+			for _, cell := range cells[1:] {
+				column := ""
+				if m := providerLine.FindStringSubmatch(cell); m != nil {
+					column = m[1]
+				}
+				lines = append(lines, column)
+			}
+			continue
+		}
+		k8s := kubernetesXRow.FindStringSubmatch(cells[0])
+		if k8s == nil {
+			continue
+		}
+		for i, cell := range cells[1:] {
+			if i < len(lines) && lines[i] != "" && strings.Contains(cell, "✅") {
+				rows = append(rows, compatibility.ClusterAPIRow{From: lines[i] + ".0", Kubernetes: "v" + k8s[1]})
+			}
+		}
+	}
+	return reduceClusterAPIRows(rows)
+}
+
+// rowsByLine takes each release line's rows (v1.13 for v1.13.6) from the first of pages that has
+// the line, else keeps existing's : a page can drop a line, or lag another.
+func rowsByLine(existing []compatibility.ClusterAPIRow, pages ...[]compatibility.ClusterAPIRow) []compatibility.ClusterAPIRow {
+	taken := map[string]bool{}
+	var rows []compatibility.ClusterAPIRow
+	for _, page := range pages {
+		pageLines := map[string]bool{}
+		for _, row := range page {
+			if line := releaseLine(row.From); !taken[line] {
+				rows = append(rows, row)
+				pageLines[line] = true
+			}
+		}
+		for line := range pageLines {
+			taken[line] = true
+		}
+	}
+	for _, row := range existing {
+		if !taken[releaseLine(row.From)] {
+			rows = append(rows, row)
+		}
+	}
+	return reduceClusterAPIRows(rows)
+}
+
+// releaseLine is a release's minor version line : v1.13 for v1.13.6.
+func releaseLine(release string) string {
+	parsed := version.MustParseSemantic(release)
+	return fmt.Sprintf("v%d.%d", parsed.Major(), parsed.Minor())
 }
 
 var (
@@ -300,12 +415,6 @@ func parseClusterAPITable(page []byte) []compatibility.ClusterAPIRow {
 		}
 	}
 	return reduceClusterAPIRows(rows)
-}
-
-// mergeClusterAPIRows adds fetched to existing : rows for the same release keep the newer
-// Kubernetes version, and releases no longer on the versions page stay.
-func mergeClusterAPIRows(existing, fetched []compatibility.ClusterAPIRow) []compatibility.ClusterAPIRow {
-	return reduceClusterAPIRows(append(slices.Clone(existing), fetched...))
 }
 
 // reduceClusterAPIRows keeps the newest Kubernetes version of each release, sorted by release.
@@ -429,8 +538,14 @@ func render(file compatibility.File) []byte {
 # The KubeAid release this clusteraid is built against, and what it pins.
 kubeaid:
 `)
-	fmt.Fprintf(&b, "  release: %s\n  clusterAPI: %s\n  byoh:\n    version: %s\n", file.KubeAid.Release,
-		file.KubeAid.ClusterAPI, file.KubeAid.BYOH.Version)
+	fmt.Fprintf(&b, "  release: %s\n  clusterAPI: %s\n", file.KubeAid.Release, file.KubeAid.ClusterAPI)
+	if len(file.KubeAid.Providers) > 0 {
+		b.WriteString("  # The infrastructure providers its capi-cluster chart pins.\n  providers:\n")
+		for _, name := range sortedKeys(file.KubeAid.Providers) {
+			fmt.Fprintf(&b, "    %s: %s\n", name, file.KubeAid.Providers[name])
+		}
+	}
+	fmt.Fprintf(&b, "  byoh:\n    version: %s\n", file.KubeAid.BYOH.Version)
 	b.WriteString("    # The agent bundle's digest for that version : it's installed as root, and tags can be moved.\n")
 	fmt.Fprintf(&b, "    agentBundleDigest: %s\n", file.KubeAid.BYOH.AgentBundleDigest)
 	b.WriteString(`
@@ -455,7 +570,30 @@ kubePrometheus:
 	for _, release := range releases {
 		fmt.Fprintf(&b, "  %s: [%s]\n", release, strings.Join(file.KubePrometheus[release], ", "))
 	}
+	if len(file.Providers) > 0 {
+		b.WriteString(`
+# The newest Kubernetes minor version each infrastructure provider release supports, when it limits
+# Kubernetes below Cluster API's own, from the provider's compatibility table (only tested ones
+# count). A provider without rows, like CAPA and CAPZ, supports whatever its Cluster API does.
+providers:
+`)
+		for _, name := range sortedKeys(file.Providers) {
+			fmt.Fprintf(&b, "  %s:\n", name)
+			for _, row := range file.Providers[name] {
+				fmt.Fprintf(&b, "    - from: %s\n      kubernetes: %s\n", row.From, row.Kubernetes)
+			}
+		}
+	}
 	return []byte(b.String())
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 func compareSemantic(a, b string) int {

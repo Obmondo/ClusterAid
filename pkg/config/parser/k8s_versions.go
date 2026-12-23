@@ -150,6 +150,7 @@ func providerK8sVersions(ctx context.Context, provider, localDistribution string
 		// bootstrap and upgrade check that one, from its clone.
 		if !otherKubeAid(file) {
 			capK8sVersions(&versions, maxK8s, "KubeAid's Cluster API supports Kubernetes up to "+maxK8s)
+			capInfrastructureProvider(&versions, file, provider)
 		}
 
 	case constants.CloudProviderBareMetal:
@@ -238,9 +239,45 @@ func capK8sVersions(versions *K8sVersions, maxMinor, why string) {
 	for cycle := range versions.EOL {
 		if minor, ok := minorOf(cycle); ok && minor > int(max.Minor()) {
 			delete(versions.Newest, cycle)
-			versions.Unavailable[cycle] = why
+			// Next to another cap's reason : either alone keeps it out.
+			reason := why
+			if other, ok := versions.Unavailable[cycle]; ok && other != why {
+				reason = other + ", and " + why
+			}
+			versions.Unavailable[cycle] = reason
 		}
 	}
+}
+
+// InfrastructureProvider is the Cluster API infrastructure provider a cloud provider runs, as the
+// compatibility file keys it, or "" for none.
+func InfrastructureProvider(provider string) string {
+	switch provider {
+	case constants.CloudProviderAWS:
+		return compatibility.ProviderCAPA
+	case constants.CloudProviderAzure:
+		return compatibility.ProviderCAPZ
+	case constants.CloudProviderHetzner:
+		return compatibility.ProviderCAPH
+	}
+	return ""
+}
+
+// capInfrastructureProvider caps versions at what the infrastructure provider KubeAid pins
+// supports, when it limits Kubernetes below Cluster API's own, as CAPH does. CAPA and CAPZ support
+// whatever their Cluster API does.
+func capInfrastructureProvider(versions *K8sVersions, file compatibility.File, provider string) {
+	name := InfrastructureProvider(provider)
+	pinned := file.KubeAid.Providers[name]
+	if name == "" || pinned == "" {
+		return
+	}
+	maxK8s, follows, ok := file.MaxK8sForProvider(name, pinned)
+	if follows || !ok {
+		return
+	}
+	capK8sVersions(versions, maxK8s, fmt.Sprintf("KubeAid's %s %s supports Kubernetes up to %s",
+		strings.ToUpper(name), pinned, maxK8s))
 }
 
 // kubePrometheusK8sVersions moves the minor versions missing from the kube-prometheus

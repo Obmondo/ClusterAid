@@ -7,16 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/version"
-	"sigs.k8s.io/yaml"
 
 	"github.com/Obmondo/clusteraid/pkg/compatibility"
+	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
@@ -34,27 +33,43 @@ type kubeAidCheck struct {
 // built-in compatibility data is for the KubeAid release clusteraid is built against, and
 // forks.kubeaid.version can be another one, or a fork.
 //   - kube-prometheus : KubeAid builds it from build/kube-prometheus/libraries/<version>.
-//   - Cluster API providers : the Cluster API version its capi-cluster chart pins must support
-//     the Kubernetes version. When clusteraid doesn't know that Cluster API version, it warns.
+//   - Cluster API providers : the Cluster API version its capi-cluster chart pins, and the
+//     infrastructure provider's, must support the Kubernetes version. A release line clusteraid
+//     doesn't know is refused. Only when parser.CheckProviderK8sVersion is set.
 func checkKubeAidCanRun(ctx context.Context, check kubeAidCheck) error {
 	if err := checkKubeAidHasKubePrometheus(check); err != nil {
 		return err
 	}
-	if !slices.Contains(clusterAPIProviders, check.Provider) {
+	// Only where the provider's versions are checked (bootstrap, upgrade, config check) : recover and
+	// devenv create act on a cluster that already runs, which a Cluster API line this clusteraid
+	// doesn't know mustn't lock out. The checks above stay on : without them KubeAid can't run it.
+	if !slices.Contains(clusterAPIProviders, check.Provider) || !parser.CheckProviderK8sVersion {
 		return nil
 	}
 
-	clusterAPI, err := kubeAidClusterAPIVersion(check.Dir)
+	pins, err := kubeAidPins(check.Dir)
+	if err == nil && pins.ClusterAPI == "" {
+		err = errors.New("its capi-cluster chart has no global.clusterAPI.version")
+	}
 	if err != nil {
-		slog.WarnContext(ctx, "Couldn't read which Cluster API version KubeAid pins, so can't check it supports the K8s version",
-			slog.String("kubeaid", check.Version), slog.Any("error", err))
+		printWarning(ctx, "Couldn't read which Cluster API version KubeAid "+check.Version+
+			" pins : the K8s version wasn't checked against it", err.Error())
 		return nil
 	}
+	clusterAPI := pins.ClusterAPI
 	file, err := compatibility.Load()
 	if err != nil {
 		return err
 	}
 	maxK8s, ok := file.MaxK8sForClusterAPI(clusterAPI)
+	// A Cluster API line that stops below the oldest Kubernetes version clusteraid runs, like KubeAid
+	// 39.0.0's v1.11 : no cluster.k8sVersion helps, and a newer clusteraid doesn't add older lines.
+	if (!ok && olderThanEveryRow(clusterAPI, file.ClusterAPI)) ||
+		(ok && newerMinor(version.MustParseGeneric(constants.MinSupportedK8sVersion), maxK8s)) {
+		return fmt.Errorf("KubeAid %s pins Cluster API %s, which stops below Kubernetes %s, the oldest this clusteraid "+
+			"runs : set forks.kubeaid.version to a newer KubeAid release, like %s (Cluster API %s)",
+			check.Version, clusterAPI, constants.MinSupportedK8sVersion, file.KubeAid.Release, file.KubeAid.ClusterAPI)
+	}
 	if !ok {
 		return fmt.Errorf("KubeAid %s pins Cluster API %s, and this clusteraid doesn't know which Kubernetes "+
 			"versions it supports, so it can't check the cluster can run %s : use a newer clusteraid, or set "+
@@ -66,14 +81,77 @@ func checkKubeAidCanRun(ctx context.Context, check kubeAidCheck) error {
 	if err != nil {
 		return err
 	}
-	newest := version.MustParseGeneric(maxK8s)
-	if requested.Major() > newest.Major() ||
-		(requested.Major() == newest.Major() && requested.Minor() > newest.Minor()) {
+	if newerMinor(requested, maxK8s) {
 		return fmt.Errorf("KubeAid %s pins Cluster API %s, which supports Kubernetes up to %s : "+
 			"set cluster.k8sVersion to %s or older, or forks.kubeaid.version to a KubeAid with a newer Cluster API",
 			check.Version, clusterAPI, maxK8s, maxK8s)
 	}
+	return checkKubeAidInfrastructureProvider(check, file, pins, requested)
+}
+
+// checkKubeAidInfrastructureProvider fails when the infrastructure provider the KubeAid checkout
+// pins, like CAPH, can't run the version, or isn't one clusteraid knows. CAPA and CAPZ support
+// whatever their Cluster API does.
+func checkKubeAidInfrastructureProvider(check kubeAidCheck, file compatibility.File, pins compatibility.CAPIClusterPins,
+	requested *version.Version,
+) error {
+	name := parser.InfrastructureProvider(check.Provider)
+	pinned := pins.Providers[name]
+	if name == "" || pinned == "" {
+		return nil // An older KubeAid's chart may not pin it : Cluster API's check stands.
+	}
+	maxK8s, follows, ok := file.MaxK8sForProvider(name, pinned)
+	switch {
+	case follows:
+		return nil
+	case !ok:
+		return fmt.Errorf("KubeAid %s pins %s %s, and this clusteraid doesn't know which Kubernetes versions it "+
+			"supports, so it can't check the cluster can run %s : use a newer clusteraid, or set "+
+			"forks.kubeaid.version to a KubeAid release on a %s it knows, like %s (%s %s)", check.Version,
+			strings.ToUpper(name), pinned, check.K8sVersion, strings.ToUpper(name), file.KubeAid.Release,
+			strings.ToUpper(name), file.KubeAid.Providers[name])
+	case newerMinor(requested, maxK8s):
+		return fmt.Errorf("KubeAid %s pins %s %s, which supports Kubernetes up to %s : set cluster.k8sVersion to "+
+			"%s or older, or forks.kubeaid.version to a KubeAid with a newer %s", check.Version,
+			strings.ToUpper(name), pinned, maxK8s, maxK8s, strings.ToUpper(name))
+	}
 	return nil
+}
+
+// olderThanEveryRow reports whether pinned is older than the first release of every row.
+func olderThanEveryRow(pinned string, rows []compatibility.ClusterAPIRow) bool {
+	parsed, err := version.ParseSemantic(pinned)
+	if err != nil || len(rows) == 0 {
+		return false
+	}
+	for _, row := range rows {
+		from, err := version.ParseSemantic(row.From)
+		if err != nil || !parsed.LessThan(from) {
+			return false
+		}
+	}
+	return true
+}
+
+// newerMinor reports whether requested's minor version is newer than maxK8s, like v1.37.
+func newerMinor(requested *version.Version, maxK8s string) bool {
+	newest := version.MustParseGeneric(maxK8s)
+	return requested.Major() > newest.Major() ||
+		(requested.Major() == newest.Major() && requested.Minor() > newest.Minor())
+}
+
+// kubeAidPins reads the versions the KubeAid checkout's capi-cluster chart pins.
+func kubeAidPins(kubeAidDir string) (compatibility.CAPIClusterPins, error) {
+	path := filepath.Join(kubeAidDir, compatibility.CAPIClusterValuesPath)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return compatibility.CAPIClusterPins{}, err
+	}
+	pins, err := compatibility.ParseCAPIClusterValues(content)
+	if err != nil {
+		return compatibility.CAPIClusterPins{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return pins, nil
 }
 
 // clusterAPIProviders run Cluster API, at the version KubeAid's capi-cluster chart pins.
@@ -121,28 +199,4 @@ func kubeAidKubePrometheusReleases(kubeAidDir string) []string {
 		}
 	}
 	return releases
-}
-
-// kubeAidClusterAPIVersion reads global.clusterAPI.version from the KubeAid checkout's
-// capi-cluster chart.
-func kubeAidClusterAPIVersion(kubeAidDir string) (string, error) {
-	path := filepath.Join(kubeAidDir, "argocd-helm-charts", "capi-cluster", "values.yaml")
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	var values struct {
-		Global struct {
-			ClusterAPI struct {
-				Version string `json:"version"`
-			} `json:"clusterAPI"`
-		} `json:"global"`
-	}
-	if err := yaml.Unmarshal(content, &values); err != nil {
-		return "", fmt.Errorf("parsing %s: %w", path, err)
-	}
-	if values.Global.ClusterAPI.Version == "" {
-		return "", fmt.Errorf("%s has no global.clusterAPI.version", path)
-	}
-	return values.Global.ClusterAPI.Version, nil
 }

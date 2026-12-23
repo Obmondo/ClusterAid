@@ -51,20 +51,44 @@ func TestParseClusterAPITable(t *testing.T) {
 	}, parseClusterAPITable([]byte(clusterAPIPage)), "only the core provider table, without only-workload rows")
 }
 
-func TestMergeClusterAPIRows(t *testing.T) {
+func TestRowsByLine(t *testing.T) {
 	existing := []compatibility.ClusterAPIRow{
 		{From: "v1.11.1", Kubernetes: "v1.34"},
-		{From: "v1.13.6", Kubernetes: "v1.37"},
+		{From: "v1.14.6", Kubernetes: "v1.38"},
 	}
-	fetched := []compatibility.ClusterAPIRow{
-		{From: "v1.13.6", Kubernetes: "v1.37"},
+	mainPage := []compatibility.ClusterAPIRow{
+		{From: "v1.14.7", Kubernetes: "v1.38"},
 		{From: "v1.15.1", Kubernetes: "v1.38"},
+	}
+	branchPage := []compatibility.ClusterAPIRow{
+		{From: "v1.13.0", Kubernetes: "v1.35"},
+		{From: "v1.14.1", Kubernetes: "v1.37"},
 	}
 	assert.Equal(t, []compatibility.ClusterAPIRow{
 		{From: "v1.11.1", Kubernetes: "v1.34"},
-		{From: "v1.13.6", Kubernetes: "v1.37"},
+		{From: "v1.13.0", Kubernetes: "v1.35"},
+		{From: "v1.14.7", Kubernetes: "v1.38"},
 		{From: "v1.15.1", Kubernetes: "v1.38"},
-	}, mergeClusterAPIRows(existing, fetched), "releases no longer on the page stay")
+	}, rowsByLine(existing, mainPage, branchPage),
+		"main's v1.14 line replaces the stale v1.14.6 row and the branch's; v1.11, on no page, stays")
+}
+
+// From CAPH's compatibility page, December 2026.
+const caphPage = `| CAPI Version | Hetzner Provider ` + "`v1.0.x`" + ` | Hetzner Provider ` + "`v1.1.x`" + ` |
+| ` + "`v1.13.x`" + ` | ❌ | ✅ |
+
+|                   | Hetzner Provider ` + "`v1.0.x`" + ` | Hetzner Provider ` + "`v1.1.x`" + ` |
+| ----------------- | ------------------------- | ------------------------- |
+| Kubernetes 1.34.x | ✅                        | ✅                        |
+| Kubernetes 1.35.x | ❔                        | ✅                        |
+| Kubernetes 1.37.x | ❔                        | ✅                        |
+`
+
+func TestParseProviderK8sTable(t *testing.T) {
+	assert.Equal(t, []compatibility.ClusterAPIRow{
+		{From: "v1.0.0", Kubernetes: "v1.34"},
+		{From: "v1.1.0", Kubernetes: "v1.37"},
+	}, parseProviderK8sTable([]byte(caphPage)), "only tested (✅) counts")
 }
 
 func TestParseKubePrometheusTable(t *testing.T) {
@@ -75,13 +99,16 @@ func TestParseKubePrometheusTable(t *testing.T) {
 }
 
 func TestParseCAPIClusterValues(t *testing.T) {
-	clusterAPI, byoh, err := parseCAPIClusterValues([]byte(
-		"global:\n  clusterAPI:\n    version: v1.13.8\n  byoh:\n    version: v2026.12.0-55-g70b60ec5\n"))
+	pins, err := parseCAPIClusterValues([]byte("global:\n  clusterAPI:\n    version: v1.13.8\n" +
+		"  byoh:\n    version: v2026.12.0-55-g70b60ec5\n  capa:\n    version: v2.13.1\n" +
+		"  caph:\n    version: v1.1.14\n  capz:\n    version: v1.26.2\n"))
 	require.NoError(t, err)
-	assert.Equal(t, "v1.13.8", clusterAPI)
-	assert.Equal(t, "v2026.12.0-55-g70b60ec5", byoh)
+	assert.Equal(t, capiClusterPins{
+		ClusterAPI: "v1.13.8", BYOH: "v2026.12.0-55-g70b60ec5",
+		Providers: map[string]string{"capa": "v2.13.1", "caph": "v1.1.14", "capz": "v1.26.2"},
+	}, pins)
 
-	_, _, err = parseCAPIClusterValues([]byte("global:\n  byoh:\n    version: v1\n"))
+	_, err = parseCAPIClusterValues([]byte("global:\n  byoh:\n    version: v1\n"))
 	require.ErrorContains(t, err, "global.clusterAPI.version")
 }
 

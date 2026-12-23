@@ -526,3 +526,32 @@ func TestCheckKubeAidNotNewer(t *testing.T) {
 	CheckProviderK8sVersion = false
 	require.NoError(t, checkKubeAidNotNewer(ctx, "43.0.0"), "other commands act on a cluster that already runs")
 }
+
+// CAPH limits Kubernetes below Cluster API's own ; CAPA and CAPZ follow Cluster API.
+func TestInfrastructureProviderCap(t *testing.T) {
+	ctx := context.Background()
+	stubUpstream(t, false)
+	prev := compatibilityFn
+	t.Cleanup(func() { compatibilityFn = prev })
+	compatibilityFn = func() (compatibility.File, error) {
+		return compatibility.File{
+			KubeAid: compatibility.KubeAid{Release: "42.0.0", ClusterAPI: "v1.13.8",
+				Providers: map[string]string{"caph": "v1.1.14", "capa": "v2.13.1", "capz": "v1.26.2"}},
+			ClusterAPI: []compatibility.ClusterAPIRow{{From: "v1.13.0", Kubernetes: "v1.37"}},
+			Providers:  map[string][]compatibility.ClusterAPIRow{"caph": {{From: "v1.1.0", Kubernetes: "v1.36"}}},
+			KubePrometheus: map[string][]string{
+				"v0.18.0": {"v1.35", "v1.36"}, "v0.19.0": {"v1.35", "v1.36", "v1.37"},
+			},
+		}, nil
+	}
+
+	hetzner, err := AvailableK8sVersions(ctx, constants.CloudProviderHetzner, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.36", "1.35"}, hetzner.Minors())
+	assert.Equal(t, "KubeAid's CAPH v1.1.14 supports Kubernetes up to v1.36", hetzner.Unavailable["1.37"])
+	assert.Contains(t, hetzner.Unavailable["1.38"], "Cluster API supports Kubernetes up to v1.37, and KubeAid's CAPH")
+
+	aws, err := AvailableK8sVersions(ctx, constants.CloudProviderAWS, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"1.37", "1.36", "1.35"}, aws.Minors(), "CAPA follows Cluster API")
+}
