@@ -344,8 +344,29 @@ func (s *promptSession) pickK8sProfileIfNeeded() error {
 	}
 
 	s.beginStep(stepK8sVersion)
-	pickedK8s, err := pickK8sProfile(s.cfg.CloudProvider, s.cfg.LocalDistribution,
-		s.detected.KubeAidVersion, s.cfg.K8sVersion, s.detected.K8sVersion)
+	// BYOH installs Platform9's bundles, which differ per Ubuntu release : ask it first, so the
+	// table offers what the hosts can install.
+	if s.cfg.CloudProvider == constants.CloudProviderBYOH {
+		if err := promptBYOHOSVersion(s.cfg); err != nil {
+			return err
+		}
+	}
+	// AKS runs its own versions, per region, which only Azure's API lists : ask AKS or not, and for
+	// AKS the credentials and region, first.
+	var aks *PromptedConfig
+	if s.cfg.CloudProvider == constants.CloudProviderAzure {
+		if err := promptAzureControlPlane(s.cfg); err != nil {
+			return err
+		}
+		if s.cfg.AzureAKS {
+			if err := promptAKSAccess(s.cfg); err != nil {
+				return err
+			}
+			aks = s.cfg
+		}
+	}
+	pickedK8s, err := pickK8sProfile(s.cfg.CloudProvider, s.cfg.LocalDistribution, s.cfg.BYOHOSVersion,
+		s.detected.KubeAidVersion, s.cfg.K8sVersion, s.detected.K8sVersion, aks)
 	if err != nil {
 		return fmt.Errorf("picking K8s profile: %w", err)
 	}

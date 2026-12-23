@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -325,6 +326,46 @@ func TestLatestStableK8sRelease(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantVersion, got)
+		})
+	}
+}
+
+// status, delete and the other commands acting on a running cluster use the built-in copy :
+// offline, waiting on endoflife.date would add seconds to each.
+func TestLoadK8sLifecyclesIsGated(t *testing.T) {
+	asked := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked = true
+		_, _ = io.WriteString(w, `[{"cycle":"1.99","eol":"2099-01-01","latest":"1.99.1"}]`)
+	}))
+	t.Cleanup(server.Close)
+
+	prevURL, prevLive, prevCheck := k8sEOLURL, LiveK8sLifecycles, CheckProviderK8sVersion
+	t.Cleanup(func() {
+		k8sEOLURL, LiveK8sLifecycles, CheckProviderK8sVersion = prevURL, prevLive, prevCheck
+		k8sLifecyclesOnce, k8sLifecycles, k8sLifecyclesErr = sync.Once{}, nil, nil
+	})
+	k8sEOLURL = server.URL
+
+	for _, tc := range []struct {
+		name        string
+		live, check bool
+		wantLive    bool
+	}{
+		{name: "other commands", wantLive: false},
+		{name: "config generate", live: true, wantLive: true},
+		{name: "bootstrap, upgrade and config check", check: true, wantLive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked = false
+			k8sLifecyclesOnce, k8sLifecycles, k8sLifecyclesErr = sync.Once{}, nil, nil
+			LiveK8sLifecycles, CheckProviderK8sVersion = tc.live, tc.check
+
+			got, err := loadK8sLifecycles()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantLive, asked)
+			_, live := got["1.99"]
+			assert.Equal(t, tc.wantLive, live)
 		})
 	}
 }

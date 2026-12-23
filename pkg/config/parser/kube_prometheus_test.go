@@ -103,7 +103,7 @@ func TestHydrateKubePrometheusVersion(t *testing.T) {
 				},
 			}
 
-			require.NoError(t, hydrateKubePrometheusVersion(ctx))
+			hydrateKubePrometheusVersion(ctx)
 			assert.Equal(t, tt.expectedKPVersion, config.ParsedGeneralConfig.KubePrometheus.Version)
 		})
 	}

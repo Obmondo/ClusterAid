@@ -85,6 +85,13 @@ func validateConfigs(ctx context.Context) error {
 		); err != nil {
 			return fmt.Errorf("validating KubePrometheus version: %w", err)
 		}
+	} else if parsed, err := version.ParseGeneric(generalConfig.Cluster.K8sVersion); err == nil {
+		// Parsing leaves it unset when no kube-prometheus release KubeAid vendors supports the version.
+		minor := fmt.Sprintf("v%d.%d", parsed.Major(), parsed.Minor())
+		if _, err := kubePrometheusVersionsFor(minor); err != nil {
+			return fmt.Errorf("no kube-prometheus release supports Kubernetes %s yet : set cluster.k8sVersion to "+
+				"an older minor version", minor)
+		}
 	}
 
 	switch cloudProviderName {

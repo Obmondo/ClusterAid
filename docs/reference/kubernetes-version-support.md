@@ -27,11 +27,14 @@ Where each provider's versions come from:
 
 | Provider | Versions |
 |---|---|
-| AWS, Azure, Hetzner | upstream's `stable-1.N.txt`, out the same day, up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports |
-| BYOH | the same, at the newest patch Platform9 has a bundle for on any Ubuntu release; the BYOH step narrows it to your hosts' release |
+| Hetzner, Azure self-managed | upstream's `stable-1.N.txt`, out the same day (KubeAid installs it from pkgs.k8s.io), up to the newest minor the Cluster API of the KubeAid release clusteraid is built against supports |
+| AWS self-managed | the same rows, but KubeAid installs no Kubernetes on the nodes: the AMI must have the version |
+| AKS | the patches AKS has in your region, from Azure's API: the control plane, credentials and region are asked just before the versions |
+| EKS | the same rows as AWS; EKS runs its own patch of the minor version |
+| BYOH | the same, at the newest patch Platform9 has a bundle for on your hosts' Ubuntu release, asked just before the versions |
 | Bare metal | upstream's, up to what KubeOne v1.14 supports |
 | `local-k3d` | the K3s images built into clusteraid (`make fetch-k8s-eol` refreshes them) |
-| `local-k0s` | the k0s releases on GitHub, from `.1`: k0s releases no `.0` |
+| `local-k0s` | the k0s releases on GitHub, from `.1`: k0s hasn't released a `.0` since 1.31 |
 
 Every provider also stops at the newest minor a kube-prometheus release KubeAid vendors supports, as every
 cluster runs it.

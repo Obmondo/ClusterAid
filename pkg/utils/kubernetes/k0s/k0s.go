@@ -159,7 +159,7 @@ func build(k0sVersion, k8sVersion string) int {
 }
 
 // NewestRelease returns the newest patch of k8sVersion's minor version, up to k8sVersion, that k0s
-// has released, and false when k0s has none. k0s releases each minor version from .1. It returns
+// has released, and false when k0s has none. Since 1.31, k0s releases each minor version from .1. It returns
 // the error when GitHub can't be reached or doesn't say.
 func NewestRelease(ctx context.Context, k8sVersion string) (string, bool, error) {
 	parsed, err := version.ParseSemantic(k8sVersion)

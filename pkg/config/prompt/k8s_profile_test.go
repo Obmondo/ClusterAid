@@ -4,6 +4,7 @@
 package prompt
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -132,9 +133,41 @@ func TestDefaultPromptedConfigLeavesTheK8sVersionToThePicker(t *testing.T) {
 	assert.Empty(t, profileForVersion(profiles, cfg.K8sVersion), "so the picker starts on Balanced")
 }
 
-func TestAKSVersionFor(t *testing.T) {
-	versions := []string{"v1.37.1", "v1.37.0", "v1.36.5"}
-	assert.Equal(t, "v1.37.0", aksVersionFor(versions, "v1.37.0"), "one of AKS's is kept")
-	assert.Equal(t, "v1.36.5", aksVersionFor(versions, "v1.36.8"), "upstream's patch moves to AKS's newest of the minor")
-	assert.Equal(t, "v1.37.1", aksVersionFor(versions, "v1.35.12"), "a minor AKS doesn't have moves to its newest")
+// Bare metal and BYOH lag a minor version behind, so their Balanced row can be near its end of
+// life : Latest is preselected and starred instead.
+func TestDefaultPickedProfileSkipsANearEOLBalanced(t *testing.T) {
+	soon := time.Now().AddDate(0, 0, 30).Format(time.DateOnly)
+	later := time.Now().AddDate(1, 0, 0).Format(time.DateOnly)
+	profiles := []K8sProfile{
+		{Name: "latest", Label: "Latest", Version: "v1.36.8", EOL: later},
+		{Name: "balanced", Label: "Balanced", Version: "v1.35.12", EOL: soon},
+	}
+	assert.Equal(t, "latest", defaultPickedProfile(profiles))
+	assert.Equal(t, "latest", huhOptionsForProfiles(profiles)[0].Value, "the cursor starts on it")
+	assert.Contains(t, renderK8sProfileTable(profiles), "Latest ★")
+
+	profiles[1].EOL = later
+	assert.Equal(t, "balanced", defaultPickedProfile(profiles))
+}
+
+func TestAKSK8sVersionsInThePrompt(t *testing.T) {
+	versions := parser.K8sVersions{
+		Newest:      map[string]string{"1.37": "v1.37.4", "1.36": "v1.36.8"},
+		Unavailable: map[string]string{},
+		EOL:         map[string]string{},
+	}
+	cfg := &PromptedConfig{AzureLocation: "uaenorth"}
+	prev := listAKSVersions
+	t.Cleanup(func() { listAKSVersions = prev })
+
+	listAKSVersions = func(*PromptedConfig) ([]string, error) { return []string{"v1.37.2", "v1.36.6"}, nil }
+	got, note := aksK8sVersions(versions, cfg)
+	assert.Equal(t, "v1.37.2", got.Newest["1.37"], "AKS's patch, not upstream's")
+	assert.Equal(t, "These are the versions AKS has in uaenorth.", note)
+
+	versions.Newest = map[string]string{"1.37": "v1.37.4"}
+	listAKSVersions = func(*PromptedConfig) ([]string, error) { return nil, errors.New("401") }
+	got, note = aksK8sVersions(versions, cfg)
+	assert.Equal(t, "v1.37.4", got.Newest["1.37"], "upstream's when AKS can't be asked")
+	assert.Contains(t, note, "Couldn't list AKS's versions in uaenorth (401)")
 }

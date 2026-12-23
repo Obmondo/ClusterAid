@@ -75,11 +75,21 @@ var (
 	k8sLifecyclesErr  error
 )
 
+// LiveK8sLifecycles makes loadK8sLifecycles fetch endoflife.date's data, like CheckProviderK8sVersion
+// does : config generate sets it.
+var LiveK8sLifecycles bool
+
 // loadK8sLifecycles is endoflife.date's data, fetched once per run so a minor version released
-// after this clusteraid was built has its dates. Offline, or when the answer doesn't parse, it's
-// the copy built into clusteraid.
+// after this clusteraid was built has its dates. Only config generate and the commands that check
+// the provider's versions fetch it : the others, like status and delete, act on a cluster that
+// already runs, so they don't wait on endoflife.date offline. Offline, or when the answer doesn't
+// parse, it's the copy built into clusteraid.
 func loadK8sLifecycles() (map[string]k8sLifecycle, error) {
 	k8sLifecyclesOnce.Do(func() {
+		if !LiveK8sLifecycles && !CheckProviderK8sVersion {
+			k8sLifecycles, k8sLifecyclesErr = parseK8sLifecycles(k8sEOLData)
+			return
+		}
 		if live, err := fetchK8sLifecycles(); err == nil && len(live) > 0 {
 			k8sLifecycles = live
 			return

@@ -37,6 +37,9 @@ type K8sVersions struct {
 	// Offline is set when upstream or the provider's releases couldn't be reached, even for one
 	// minor version : some versions are the ones built into clusteraid, and may be stale.
 	Offline bool
+	// Stale has the minor versions whose Newest is the copy built into clusteraid, as their
+	// source couldn't be reached. A newer patch than Newest is only a warning for them.
+	Stale map[string]bool
 }
 
 // Minors lists the minor versions the provider can install, newest first.
@@ -71,8 +74,8 @@ var (
 	k0sNewestReleaseFn      = k0s.NewestRelease
 	builtInK3sImagesFn      = BuiltInK3sImages
 	byohBundleVersionsFn    = byohBundleVersions
-	// The provider check leaves BYOH's bundles to config validation, which knows the hosts'
-	// Ubuntu release, and skips them when cloud.byoh.installKubernetes is false.
+	// The provider check leaves BYOH's bundles to config validation, which checks the exact bundle,
+	// and skips it when cloud.byoh.installKubernetes is false.
 	availableK8sVersionsFn = providerK8sVersions
 )
 
@@ -91,22 +94,27 @@ func ProviderLabel(provider, localDistribution string) string {
 // patches come from dl.k8s.io, falling back to the end-of-life data. Then each provider keeps
 // what it can run :
 //   - AWS, Azure, Hetzner and BYOH run Cluster API, up to the newest minor version the Cluster API
-//     of the KubeAid release clusteraid is built against supports (pkg/compatibility). They
-//     install upstream's packages, out the same day. BYOH installs Platform9's bundles, so it
-//     keeps the patches with a bundle for at least one Ubuntu release : the BYOH step narrows
-//     them to the hosts' release once it's known.
+//     of the KubeAid release clusteraid is built against supports (pkg/compatibility). On Hetzner
+//     and self-managed Azure, KubeAid installs upstream's packages, out the same day. On AWS
+//     self-managed it installs none : the AMI must have the version. AKS and EKS run their own
+//     patches. BYOH installs Platform9's bundles, so it keeps the patches with a bundle for the
+//     hosts' Ubuntu release.
 //   - Bare Metal runs KubeOne, up to MaxKubeOneSupportedK8sVersion.
 //   - Local K3D runs the K3s images built into clusteraid.
-//   - Local k0s runs what k0s has released, a few days to weeks after upstream, from .1.
+//   - Local k0s runs what k0s has released, a few days to weeks after upstream. Since 1.31 it
+//     releases each minor version from .1.
 //
 // Every provider installs kube-prometheus, so a minor version no kube-prometheus release supports
 // isn't offered either.
-func AvailableK8sVersions(ctx context.Context, provider, localDistribution string) (K8sVersions, error) {
+//
+// byohOS is the BYOH hosts' Ubuntu release, like "24.04" : Platform9's bundles differ per release.
+// Empty is any release.
+func AvailableK8sVersions(ctx context.Context, provider, localDistribution, byohOS string) (K8sVersions, error) {
 	versions, err := providerK8sVersions(ctx, provider, localDistribution)
 	if err != nil || provider != constants.CloudProviderBYOH {
 		return versions, err
 	}
-	byohK8sVersions(ctx, &versions)
+	byohK8sVersions(ctx, &versions, byohOS)
 	return versions, nil
 }
 
@@ -161,6 +169,7 @@ func upstreamK8sVersions() (K8sVersions, error) {
 		Newest:      map[string]string{},
 		Unavailable: map[string]string{},
 		EOL:         map[string]string{},
+		Stale:       map[string]bool{},
 	}
 
 	minSupported := version.MustParseGeneric(constants.MinSupportedK8sVersion)
@@ -199,6 +208,7 @@ func upstreamK8sVersions() (K8sVersions, error) {
 		}
 		if patch == "" && entry.Latest != "" {
 			patch = "v" + entry.Latest
+			versions.Stale[cycle] = true
 		}
 		if _, err := version.ParseSemantic(patch); err == nil {
 			versions.Newest[cycle] = patch
@@ -266,7 +276,9 @@ func k3sK8sVersions(versions *K8sVersions) error {
 			versions.Unavailable[cycle] = "K3s hasn't released " + cycle + " yet"
 			continue
 		}
+		// The images are what K3D runs, whether or not upstream could be reached.
 		versions.Newest[cycle] = image.K8sVersion
+		delete(versions.Stale, cycle)
 	}
 	return nil
 }
@@ -299,9 +311,11 @@ func k0sK8sVersions(ctx context.Context, versions *K8sVersions) {
 			versions.Offline = true
 		}
 
+		// Not checked against k0s's releases.
+		versions.Stale[cycle] = true
 		if strings.HasSuffix(upstream, ".0") {
 			delete(versions.Newest, cycle)
-			versions.Unavailable[cycle] = "k0s releases each minor version from .1"
+			versions.Unavailable[cycle] = "k0s releases each minor version from .1 since 1.31"
 		}
 	}
 }
@@ -333,7 +347,7 @@ func checkProviderK8sVersion(ctx context.Context, provider, localDistribution, k
 	if parsed.GreaterThan(version.MustParseSemantic(newest)) {
 		msg := fmt.Sprintf("%s has no Kubernetes %s yet : the newest %s patch it has is %s",
 			label, k8sVersion, cycle, newest)
-		if versions.Offline {
+		if versions.Stale[cycle] {
 			warnOperator(ctx, msg+" (from the versions built into clusteraid, upstream couldn't be reached)")
 			return nil
 		}
@@ -434,11 +448,15 @@ func checkAKSK8sVersion(ctx context.Context, k8sVersion string) error {
 	return fmt.Errorf("AKS has no Kubernetes %s in %s%s", k8sVersion, location, hint)
 }
 
-// byohBundleVersions lists the Kubernetes versions Platform9 has a BYOH bundle for, on any Ubuntu
-// release BYOH supports, newest first.
-func byohBundleVersions(ctx context.Context) ([]string, error) {
+// byohBundleVersions lists the Kubernetes versions Platform9 has a BYOH bundle for on the Ubuntu
+// release osVersion, or on any release BYOH supports when it's empty, newest first.
+func byohBundleVersions(ctx context.Context, osVersion string) ([]string, error) {
+	releases := byoh.OSVersions
+	if osVersion != "" {
+		releases = []string{osVersion}
+	}
 	var all []string
-	for _, osVersion := range byoh.OSVersions {
+	for _, osVersion := range releases {
 		versions, err := byoh.SupportedKubernetesBundleVersions(ctx, byoh.DefaultBundleCheckClient,
 			byoh.DefaultBundleRegistry, osVersion, "amd64", constants.MinSupportedK8sVersion)
 		if err != nil {
@@ -449,12 +467,12 @@ func byohBundleVersions(ctx context.Context) ([]string, error) {
 	return all, nil
 }
 
-// byohK8sVersions keeps the minor versions Platform9 has a bundle for, at the newest patch with
-// one, as BYOH installs Kubernetes from them. The BYOH step narrows them to the hosts' Ubuntu
-// release later. When the registry can't be reached, they stay upstream's : that step and config
-// validation check the bundle.
-func byohK8sVersions(ctx context.Context, versions *K8sVersions) {
-	bundles, err := byohBundleVersionsFn(ctx)
+// byohK8sVersions keeps the minor versions Platform9 has a bundle for on the hosts' Ubuntu release
+// osVersion, or on any release when it's empty, at the newest patch with one, as BYOH installs
+// Kubernetes from them. When the registry can't be reached, they stay upstream's : config
+// validation checks the bundle.
+func byohK8sVersions(ctx context.Context, versions *K8sVersions, osVersion string) {
+	bundles, err := byohBundleVersionsFn(ctx, osVersion)
 	if err != nil {
 		slog.WarnContext(ctx, "Couldn't list Platform9's BYOH bundles", slog.Any("error", err))
 		return
@@ -475,10 +493,49 @@ func byohK8sVersions(ctx context.Context, versions *K8sVersions) {
 		if !ok {
 			delete(versions.Newest, cycle)
 			if !versions.PastEOL(cycle) {
-				versions.Unavailable[cycle] = "Platform9 has no BYOH bundle for " + cycle + " yet"
+				versions.Unavailable[cycle] = "Platform9 has no BYOH bundle for " + cycle + byohOn(osVersion) + " yet"
 			}
 			continue
 		}
 		versions.Newest[cycle] = "v" + bundle.String()
+		delete(versions.Stale, cycle)
 	}
+}
+
+// byohOn names the Ubuntu release in a reason, like " on Ubuntu 22.04".
+func byohOn(osVersion string) string {
+	if osVersion == "" {
+		return ""
+	}
+	return " on Ubuntu " + osVersion
+}
+
+// AKSK8sVersions narrows versions to the patches AKS has in location, aksVersions from Azure's
+// API : AKS runs its own patch of each minor version, rolled out region by region. A minor version
+// AKS doesn't have there isn't offered.
+func AKSK8sVersions(versions K8sVersions, aksVersions []string, location string) K8sVersions {
+	newest := map[string]*version.Version{}
+	for _, v := range aksVersions {
+		parsed, err := version.ParseSemantic(v)
+		if err != nil {
+			continue
+		}
+		cycle := fmt.Sprintf("%d.%d", parsed.Major(), parsed.Minor())
+		if current, ok := newest[cycle]; !ok || parsed.GreaterThan(current) {
+			newest[cycle] = parsed
+		}
+	}
+	for cycle := range versions.Newest {
+		patch, ok := newest[cycle]
+		if !ok {
+			delete(versions.Newest, cycle)
+			if !versions.PastEOL(cycle) {
+				versions.Unavailable[cycle] = "AKS has no " + cycle + " in " + location + " yet"
+			}
+			continue
+		}
+		versions.Newest[cycle] = "v" + patch.String()
+		delete(versions.Stale, cycle)
+	}
+	return versions
 }

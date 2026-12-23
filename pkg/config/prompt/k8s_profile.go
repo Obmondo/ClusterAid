@@ -52,16 +52,29 @@ var availableK8sVersionsFn = parser.AvailableK8sVersions
 //
 // current is the version already in the config. Its row starts selected, so going round again
 // after "Looks good? No" doesn't quietly reset the pick.
-func pickK8sProfile(provider, localDistribution, kubeAidTag, current, fallback string) (string, error) {
-	versions, err := availableK8sVersionsFn(context.Background(), provider, localDistribution)
+//
+// aks is the config when the cluster is on AKS, nil otherwise : the rows are then AKS's versions in
+// its region, from Azure's API.
+func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fallback string,
+	aks *PromptedConfig,
+) (string, error) {
+	versions, err := availableK8sVersionsFn(context.Background(), provider, localDistribution, byohOS)
+	aksNote := ""
+	if err == nil && aks != nil {
+		versions, aksNote = aksK8sVersions(versions, aks)
+	}
 	if err != nil {
 		slog.Warn("Couldn't look up the K8s versions; skipping the version picker", slog.Any("error", err))
+		fmt.Printf("  Couldn't look up the Kubernetes versions (%v) : using %s. Config check says if it's wrong.\n",
+			err, fallback)
 		return fallback, nil
 	}
 	profiles := buildK8sProfiles(versions)
 	if len(profiles) == 0 {
 		slog.Warn("No K8s version the provider can install; skipping the version picker",
 			slog.String("provider", provider))
+		fmt.Printf("  Found no Kubernetes version %s can install : using %s. Config check says what's wrong.\n",
+			parser.ProviderLabel(provider, localDistribution), fallback)
 		return fallback, nil
 	}
 
@@ -75,7 +88,10 @@ func pickK8sProfile(provider, localDistribution, kubeAidTag, current, fallback s
 	if notOffered := renderUnavailableK8sMinors(versions); notOffered != "" {
 		fmt.Println(notOffered)
 	}
-	if note := providerK8sVersionNote(provider); note != "" {
+	if note := providerK8sVersionNote(provider); aksNote != "" || note != "" {
+		if aksNote != "" {
+			note = aksNote
+		}
 		fmt.Println(lipgloss.NewStyle().Faint(true).Render("  " + note))
 	}
 	if versions.Offline {
@@ -145,10 +161,11 @@ func nearEOL(eol string) bool {
 }
 
 // defaultPickedProfile is the row preselected : the minor version before the newest, or the
-// newest when it's the only one.
+// newest when it's the only one, or when the one before reaches its end of life in under 90 days,
+// as on bare metal and BYOH when they lag a minor version behind.
 func defaultPickedProfile(profiles []K8sProfile) string {
 	for _, p := range profiles {
-		if p.Name == k8sProfileDefaultName {
+		if p.Name == k8sProfileDefaultName && !nearEOL(p.EOL) {
 			return p.Name
 		}
 	}
@@ -177,8 +194,9 @@ func profileForVersion(profiles []K8sProfile, version string) string {
 func huhOptionsForProfiles(profiles []K8sProfile) []huh.Option[string] {
 	sorted := make([]K8sProfile, len(profiles))
 	copy(sorted, profiles)
+	defaultName := defaultPickedProfile(profiles)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		return sorted[i].Name == k8sProfileDefaultName && sorted[j].Name != k8sProfileDefaultName
+		return sorted[i].Name == defaultName && sorted[j].Name != defaultName
 	})
 
 	opts := make([]huh.Option[string], 0, len(sorted))
@@ -194,10 +212,11 @@ func renderK8sProfileTable(profiles []K8sProfile) string {
 	header := []string{"Profile", "Version", "End of life", "Note"}
 
 	defaultRow := -1
+	defaultName := defaultPickedProfile(profiles)
 	rows := make([][]string, 0, len(profiles))
 	for i, p := range profiles {
 		label := p.Label
-		if p.Name == k8sProfileDefaultName {
+		if p.Name == defaultName {
 			label += " ★"
 			defaultRow = i
 		}
@@ -266,10 +285,21 @@ func pickK8sProfileTitle(kubeAidTag string) string {
 // packages : on AKS and EKS the cloud runs its own versions, and on AWS the AMIs carry them.
 func providerK8sVersionNote(provider string) string {
 	switch provider {
-	case constants.CloudProviderAzure:
-		return "On AKS, the Azure step narrows this to the versions AKS has in your region."
 	case constants.CloudProviderAWS:
-		return "On EKS, AWS runs its newest patch of the minor version. Self-managed, your AMIs must have this version."
+		return "On EKS, AWS picks the patch and the end-of-life date, not the ones above : only the minor version " +
+			"counts. Self-managed, KubeAid installs no Kubernetes on the nodes : the AMI must have this version."
 	}
 	return ""
+}
+
+// aksK8sVersions narrows versions to AKS's in the cluster's region, and says where they come from.
+// When AKS can't be asked, they stay upstream's, and say so : bootstrap checks the version.
+func aksK8sVersions(versions parser.K8sVersions, cfg *PromptedConfig) (parser.K8sVersions, string) {
+	listed, err := listAKSVersions(cfg)
+	if err != nil {
+		return versions, fmt.Sprintf("Couldn't list AKS's versions in %s (%v) : these are upstream's, and "+
+			"bootstrap checks the one picked.", cfg.AzureLocation, err)
+	}
+	return parser.AKSK8sVersions(versions, listed, cfg.AzureLocation),
+		"These are the versions AKS has in " + cfg.AzureLocation + "."
 }

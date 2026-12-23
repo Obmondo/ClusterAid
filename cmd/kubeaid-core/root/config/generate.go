@@ -46,6 +46,8 @@ generate offers to bootstrap straight away, which reuses its GitHub login;
 pick Later to review the files, run config check, then bootstrap.`,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// The version step offers what endoflife.date says today, not the copy built in.
+		parser.LiveK8sLifecycles = true
 		ctx := cmd.Context()
 
 		// Before any question, including the cluster picker below.

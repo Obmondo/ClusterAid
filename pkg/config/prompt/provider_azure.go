@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
-	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -269,25 +267,6 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 		cfg.AzureCPDiskSizeGB = "128"
 	}
 
-	// Control-plane flavour comes BEFORE credentials : the credentials are the
-	// same either way, but every question after them differs — AKS has no HA /
-	// replica choice (Azure runs the control plane), no storage account (it
-	// only hosts the self-managed workload-identity OIDC provider), and no
-	// SSH / OIDC-issuer keys.
-	if err := ui.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[bool]().
-				Title("Control plane:").
-				Options(
-					huh.NewOption("Self-managed (Azure VMs, kubeadm)", false),
-					huh.NewOption("AKS (managed by Azure)", true),
-				).
-				Value(&cfg.AzureAKS),
-		).Title("Azure control plane").Description(docsLink("reference/config-reference.md#azureconfig")),
-	).Run(); err != nil {
-		return err
-	}
-
 	haChoice := cfg.AzureCPReplicas != "1"
 	oidcIssuerKeyPath := defaultAzureOIDCIssuerKeyPath
 	if cfg.AzureOIDCIssuerKeyPath != "" {
@@ -332,18 +311,18 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 		return cfg.AzureAKS
 	})
 
+	if cfg.AzureAKS {
+		// The version step asked the credentials, to list AKS's versions. Azure owns the control
+		// plane, and there is no storage account to derive : nothing more to collect.
+		return nil
+	}
+
 	err := ui.NewForm(
 		credGroup.Title("Azure credentials").Description(docsLink("reference/config-reference.md#azureconfig")),
 		selfManagedGroup,
 	).Run()
 	if err != nil {
 		return err
-	}
-
-	if cfg.AzureAKS {
-		// Azure owns the control plane, and there is no storage account to
-		// derive : only the Kubernetes version is left, from AKS's own.
-		return promptAKSKubernetesVersion(cfg)
 	}
 
 	cfg.AzureCPReplicas = "1"
@@ -409,60 +388,58 @@ var listAKSVersions = func(cfg *PromptedConfig) ([]string, error) {
 	return azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID, cfg.AzureLocation)
 }
 
-// promptAKSKubernetesVersion narrows the Kubernetes version to the ones AKS has in the cluster's
-// region : AKS runs its own patch versions, rolled out region by region, not upstream's. It keeps
-// the minor versions the version step offered. When AKS can't be asked, the version picked
-// earlier stays, and config check and bootstrap check it.
-func promptAKSKubernetesVersion(cfg *PromptedConfig) error {
-	listed, err := listAKSVersions(cfg)
-	if err != nil {
-		fmt.Printf("  Couldn't list AKS's Kubernetes versions in %s, keeping %s : bootstrap checks it. (%v)\n",
-			cfg.AzureLocation, cfg.K8sVersion, err)
-		return nil
-	}
-	offered := map[string]bool{}
-	if available, err := availableK8sVersionsFn(context.Background(), constants.CloudProviderAzure, ""); err == nil {
-		for _, minor := range available.Minors() {
-			offered[minor] = true
-		}
-	}
-	var versions []string
-	for _, v := range listed {
-		if minor, err := parseMinorVersion(v); err == nil && (len(offered) == 0 || offered[fmt.Sprintf("1.%d", minor)]) {
-			versions = append(versions, v)
-		}
-	}
-	if len(versions) == 0 {
-		fmt.Printf("  AKS has none of the offered Kubernetes versions in %s, keeping %s : bootstrap checks it.\n",
-			cfg.AzureLocation, cfg.K8sVersion)
-		return nil
-	}
-	cfg.K8sVersion = aksVersionFor(versions, cfg.K8sVersion)
-
+// promptAzureControlPlane asks for AKS or a self-managed control plane. It comes before the
+// version step : AKS runs its own Kubernetes versions, self-managed upstream's.
+func promptAzureControlPlane(cfg *PromptedConfig) error {
 	return ui.NewForm(
 		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Kubernetes version:").
-				Description(fmt.Sprintf("AKS has these versions in %s. It runs its own patches, so the one picked "+
-					"earlier is moved to AKS's newest patch of the same minor version.", cfg.AzureLocation)).
-				Options(huh.NewOptions(versions...)...).
-				Value(&cfg.K8sVersion),
-		).Title("AKS — Kubernetes"),
+			huh.NewSelect[bool]().
+				Title("Control plane:").
+				Description("AKS runs its own Kubernetes versions, so this decides the versions offered next.").
+				Options(
+					huh.NewOption("Self-managed (Azure VMs, kubeadm)", false),
+					huh.NewOption("AKS (managed by Azure)", true),
+				).
+				Value(&cfg.AzureAKS),
+		).Title("Azure control plane").Description(docsLink("reference/config-reference.md#azureconfig")),
 	).Run()
 }
 
-// aksVersionFor is picked when it's one of AKS's versions, else AKS's newest patch of its minor
-// version, else AKS's newest. versions are newest first.
-func aksVersionFor(versions []string, picked string) string {
-	if slices.Contains(versions, picked) {
-		return picked
+// promptAKSAccess asks the Azure credentials and region before the version step, for AKS : AKS's
+// versions differ per region, and only Azure's API lists them.
+func promptAKSAccess(cfg *PromptedConfig) error {
+	if cfg.AzureLocation == "" {
+		cfg.AzureLocation = "westeurope"
 	}
-	if minor, err := parseMinorVersion(picked); err == nil {
-		for _, v := range versions {
-			if m, err := parseMinorVersion(v); err == nil && m == minor {
-				return v
-			}
-		}
-	}
-	return versions[0]
+	return ui.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Tenant ID:").
+				Description("az account show --query tenantId -o tsv").
+				Value(&cfg.AzureTenantID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Subscription ID:").
+				Description("az account show --query id -o tsv").
+				Value(&cfg.AzureSubscriptionID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Client ID:").
+				Description("appId from : az ad sp create-for-rbac --role Contributor \\\n  --scopes /subscriptions/<subscription-id>").
+				Value(&cfg.AzureClientID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Client Secret:").
+				Description("password from the same az ad sp create-for-rbac output").
+				EchoMode(huh.EchoModePassword).
+				Value(&cfg.AzureClientSecret).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Region (location):").
+				Description("az account list-locations -o table").
+				Value(&cfg.AzureLocation).
+				Validate(nonEmpty),
+		).Title("AKS — credentials and region").
+			Description("Asked now, to list the Kubernetes versions AKS has in your region."),
+	).Run()
 }

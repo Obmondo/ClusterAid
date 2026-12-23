@@ -562,7 +562,10 @@ func TestAzure_PromptFlow(t *testing.T) {
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2eazure")
-	// The version comes once the provider is known.
+	// Control-plane flavour select, before the version : AKS runs its own versions. Default is the
+	// first option, self-managed, which asks no credentials yet.
+	c.expectString("Control plane:")
+	c.acceptDefault()
 	c.expectString("K8s version profile:")
 	c.acceptDefault()
 
@@ -577,11 +580,6 @@ func TestAzure_PromptFlow(t *testing.T) {
 	c.sendLine("mesh.example.com")
 	c.expectString("service-user token")
 	c.sendLine("nbp_e2etoken")
-
-	// Control-plane flavour select (before credentials). Default is
-	// the first option: self-managed.
-	c.expectString("Control plane:")
-	c.acceptDefault()
 
 	// Azure credentials form (all in one group + HA confirm).
 	c.expectString("Tenant ID:")
@@ -873,26 +871,21 @@ func TestBYOH_PromptFlow(t *testing.T) {
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-byoh")
-	// The version comes once the provider is known.
+	// The hosts' Ubuntu release (default 24.04) comes first in the version step : Platform9's
+	// bundles, and so the versions offered, differ per release.
+	c.expectString("Ubuntu release on the BYOH hosts:")
+	c.acceptDefault()
 	c.expectString("K8s version profile:")
 	c.acceptDefault()
 
 	c.expectString("joining a NetBird mesh")
 	c.send("n\r")
 
-	// BYOH form : Ubuntu release (default 24.04), then this machine's address.
-	c.expectString("Ubuntu release on the hosts:")
-	c.acceptDefault()
-
+	// BYOH form : this machine's address.
 	c.expectString("This machine's address")
 	c.sendLine("192.0.2.1")
 
-	// With the registry reachable, the Kubernetes version is narrowed to the versions Platform9
-	// publishes a bundle for; offline, that question is skipped.
-	if c.expectAnyString("Kubernetes version:", "Control-plane host #1") == "Kubernetes version:" {
-		c.acceptDefault()
-		c.expectString("Control-plane host #1")
-	}
+	c.expectString("Control-plane host #1")
 
 	// Hosts : one control-plane host, one worker in the default "workers" group.
 	c.sendLine("192.0.2.10")
