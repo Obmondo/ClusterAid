@@ -55,9 +55,25 @@ func AKSKubernetesVersions(ctx context.Context, credential azcore.TokenCredentia
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
+		// Azure says why, like a subscription the credentials can't read, in the answer's body.
+		var answer struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(body, &answer) == nil && answer.Error.Message != "" {
+			return nil, fmt.Errorf("listing AKS's Kubernetes versions in %s: Azure answered %s: %s: %s", location,
+				response.Status, answer.Error.Code, answer.Error.Message)
+		}
 		return nil, fmt.Errorf("listing AKS's Kubernetes versions in %s: Azure answered %s", location, response.Status)
 	}
-	return parseAKSKubernetesVersions(body)
+	versions, err := parseAKSKubernetesVersions(body)
+	if err == nil && len(versions) == 0 {
+		// Counts as couldn't check, like EKS : the caller warns, or offers to retry.
+		return nil, fmt.Errorf("Azure listed no generally available AKS Kubernetes versions in %s", location)
+	}
+	return versions, err
 }
 
 // parseAKSKubernetesVersions reads a Microsoft.ContainerService kubernetesVersions answer.

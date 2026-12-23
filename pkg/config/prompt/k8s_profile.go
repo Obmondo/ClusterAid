@@ -132,7 +132,10 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 		}
 		// The config's own patch stays when its row is kept : a self-managed AWS AMI, say, carries
 		// that exact patch. Unless the provider has nothing that new, and knows it.
-		if p.Name == currentRow && current != p.Version && keepCurrentPatch(versions, current, p.Version) {
+		// Only where any upstream patch installs : BYOH and AKS have only some, on one Ubuntu release
+		// or in one region.
+		if p.Name == currentRow && current != p.Version && provider != constants.CloudProviderBYOH && aks == nil &&
+			keepCurrentPatch(versions, current, p.Version) {
 			fmt.Printf("  Picked: %s — Kubernetes %s, from the config (the newest patch is %s)\n",
 				p.Label, current, p.Version)
 			return current, nil
@@ -311,8 +314,8 @@ func providerK8sVersionNote(provider string) string {
 func aksK8sVersions(versions parser.K8sVersions, cfg *PromptedConfig) (parser.K8sVersions, string) {
 	listed, err := listAKSVersions(cfg)
 	if err != nil {
-		return versions, fmt.Sprintf("Couldn't list AKS's versions in %s (%v) : these are upstream's, and "+
-			"bootstrap checks the one picked.", cfg.AzureLocation, err)
+		return versions, fmt.Sprintf("Couldn't list AKS's versions in %s (%s) : these are upstream's, which AKS "+
+			"may not have, and bootstrap checks the one picked.", cfg.AzureLocation, shortError(err))
 	}
 	return parser.AKSK8sVersions(versions, listed, cfg.AzureLocation),
 		"These are the versions AKS has in " + cfg.AzureLocation + ". The end-of-life dates are upstream's : " +

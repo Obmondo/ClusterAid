@@ -129,7 +129,7 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 	if err != nil {
 		return compatibility.File{}, nil, err
 	}
-	supported := parseKubePrometheusTable(readme)
+	supported, window := parseKubePrometheusTable(readme)
 	if len(supported) == 0 {
 		return compatibility.File{}, nil, errors.New("found no releases in kube-prometheus's README compatibility " +
 			"table : has it changed?")
@@ -143,6 +143,7 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 		branch := fmt.Sprintf("release-%d.%d", parsed.Major(), parsed.Minor())
 		switch minors, ok := supported[branch]; {
 		case ok:
+			minors = mergeKubePrometheusMinors(existing.KubePrometheus[release], minors, window)
 			kubePrometheus[release] = minors
 			if !slices.Equal(minors, existing.KubePrometheus[release]) {
 				notes = append(notes, "kube-prometheus "+release+" : check its Kubernetes versions against kube-prometheus's README")
@@ -151,7 +152,8 @@ func refresh(ctx context.Context, existing compatibility.File) (compatibility.Fi
 			kubePrometheus[release] = existing.KubePrometheus[release]
 		default:
 			kubePrometheus[release] = []string{}
-			notes = append(notes, "kube-prometheus "+release+" isn't in kube-prometheus's README : fill in its Kubernetes versions")
+			notes = append(notes, "kube-prometheus "+release+" isn't in kube-prometheus's README : commit its "+
+				"Kubernetes versions to k8s-compatibility.yaml on main, as this branch is rebuilt every day")
 		}
 	}
 
@@ -330,8 +332,10 @@ var (
 )
 
 // parseKubePrometheusTable reads kube-prometheus's README compatibility table : the Kubernetes
-// minor versions ("v1.37") each release branch ("release-0.19") supports.
-func parseKubePrometheusTable(readme []byte) map[string][]string {
+// minor versions ("v1.37") each release branch ("release-0.19") supports, and the minor versions
+// the table has columns for. It only shows a few, the newest : a release's support for older ones
+// isn't in it.
+func parseKubePrometheusTable(readme []byte) (map[string][]string, []string) {
 	supported := map[string][]string{}
 	var columns []string
 	for _, line := range strings.Split(string(readme), "\n") {
@@ -361,7 +365,35 @@ func parseKubePrometheusTable(readme []byte) map[string][]string {
 		}
 		supported[release[1]] = minors
 	}
-	return supported
+	window := []string{}
+	for _, column := range columns {
+		if column != "" {
+			window = append(window, column)
+		}
+	}
+	return supported, window
+}
+
+// mergeKubePrometheusMinors is fetched, the minor versions the README's table has columns for, plus
+// the existing ones outside them : the table moving on to newer columns doesn't mean a release
+// stopped supporting the older ones.
+func mergeKubePrometheusMinors(existing, fetched, window []string) []string {
+	merged := slices.Clone(fetched)
+	for _, minor := range existing {
+		if !slices.Contains(window, minor) && !slices.Contains(merged, minor) {
+			merged = append(merged, minor)
+		}
+	}
+	slices.SortFunc(merged, func(a, b string) int {
+		switch va, vb := version.MustParseGeneric(a), version.MustParseGeneric(b); {
+		case va.LessThan(vb):
+			return -1
+		case vb.LessThan(va):
+			return 1
+		}
+		return 0
+	})
+	return merged
 }
 
 // writeNotes adds the notes for the reviewer to githubOutput, the GITHUB_OUTPUT file of a GitHub

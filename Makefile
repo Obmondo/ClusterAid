@@ -77,7 +77,7 @@ fetch-k8s-eol: ## Refresh embedded K8s EOL data, the built-in K3s images and the
 
 .PHONY: check-k8s-eol
 check-k8s-eol: ## Check that the embedded K8s EOL data, built-in K3s images and K8s compatibility data are up to date
-	@./tools/generators/cmd/fetch-k8s-eol.sh
+	@STRICT=1 ./tools/generators/cmd/fetch-k8s-eol.sh
 	@stale=0; \
 	for file in pkg/config/parser/k8s-eol.json pkg/config/parser/k3s-images.json pkg/compatibility/k8s-compatibility.yaml; do \
 		if ! git diff --quiet -- "$$file"; then \

@@ -55,3 +55,17 @@ func TestAKSKubernetesVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v1.37.1", got[0])
 }
+
+// A region listing only previews counts as couldn't check, as on EKS.
+func TestAKSKubernetesVersionsListingNothing(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"values":[{"version":"1.38","isPreview":true,"patchVersions":{"1.38.0":{}}}]}`))
+	}))
+	t.Cleanup(server.Close)
+	prev := aksVersionsURL
+	t.Cleanup(func() { aksVersionsURL = prev })
+	aksVersionsURL = server.URL + "/subscriptions/%s/providers/Microsoft.ContainerService/locations/%s/kubernetesVersions"
+
+	_, err := AKSKubernetesVersions(context.Background(), fakeCredential{}, "sub", "westeurope")
+	require.EqualError(t, err, "Azure listed no generally available AKS Kubernetes versions in westeurope")
+}

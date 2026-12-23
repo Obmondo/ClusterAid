@@ -41,12 +41,7 @@ func (p *byohPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCo
 	if cfg.BareMetalEndpointPort == "" {
 		cfg.BareMetalEndpointPort = "6443"
 	}
-	// The version step asks it : a resumed config that skipped it may not have it.
-	if cfg.BYOHOSVersion == "" {
-		if err := promptBYOHOSVersion(cfg); err != nil {
-			return err
-		}
-	}
+	// The version step asks the Ubuntu release, before the versions.
 	if cfg.BYOHManagementAPIHost == "" {
 		cfg.BYOHManagementAPIHost = outboundIP()
 	}

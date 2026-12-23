@@ -71,7 +71,7 @@ func TestParseKubePrometheusTable(t *testing.T) {
 	assert.Equal(t, map[string][]string{
 		"release-0.18": {"v1.35", "v1.36"},
 		"release-0.19": {"v1.35", "v1.36", "v1.37"},
-	}, parseKubePrometheusTable([]byte(kubePrometheusReadme)))
+	}, func() map[string][]string { s, _ := parseKubePrometheusTable([]byte(kubePrometheusReadme)); return s }())
 }
 
 func TestParseCAPIClusterValues(t *testing.T) {
@@ -107,4 +107,17 @@ func TestWriteNotes(t *testing.T) {
 
 func TestParseClusterAPITableOfAnotherPage(t *testing.T) {
 	assert.Empty(t, parseClusterAPITable([]byte("# a page without the table\n")), "refresh fails on it")
+}
+
+// The README's table shows the newest five minor versions : when it moves on, a release keeps the
+// older ones it supported.
+func TestMergeKubePrometheusMinors(t *testing.T) {
+	_, window := parseKubePrometheusTable([]byte(kubePrometheusReadme))
+	assert.Equal(t, []string{"v1.35", "v1.36", "v1.37"}, window)
+	assert.Equal(t, []string{"v1.33", "v1.34", "v1.35", "v1.36"},
+		mergeKubePrometheusMinors([]string{"v1.33", "v1.34", "v1.35", "v1.36"}, []string{"v1.35", "v1.36"}, window),
+		"v1.33 and v1.34 are left of the window")
+	assert.Equal(t, []string{"v1.35"},
+		mergeKubePrometheusMinors([]string{"v1.35", "v1.36"}, []string{"v1.35"}, window),
+		"v1.36 is in the window, and no longer ticked")
 }

@@ -180,3 +180,9 @@ func TestKeepCurrentPatch(t *testing.T) {
 	assert.True(t, keepCurrentPatch(versions, "v1.35.14", "v1.35.12"), "newer, but the row is the stale copy")
 	assert.False(t, keepCurrentPatch(versions, "not-a-version", "v1.36.8"))
 }
+
+func TestShortError(t *testing.T) {
+	assert.Equal(t, "ClientSecretCredential authentication failed: AADSTS7000215: Invalid client secret",
+		shortError(errors.New("ClientSecretCredential authentication failed: AADSTS7000215: Invalid client secret\n"+
+			"POST https://login.microsoftonline.com/x/oauth2/v2.0/token\n--------\nRESPONSE 401")))
+}

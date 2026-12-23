@@ -339,7 +339,11 @@ func (s *promptSession) loadExistingConfigIfRequested() error {
 }
 
 func (s *promptSession) pickK8sProfileIfNeeded() error {
-	if s.state.K8sProfile && s.cfg.K8sVersion != "" {
+	// A run saved by an older clusteraid picked the version before the provider, so it never
+	// asked BYOH's Ubuntu release or Azure's control plane and credentials : ask them now.
+	unasked := (s.cfg.CloudProvider == constants.CloudProviderBYOH && s.cfg.BYOHOSVersion == "") ||
+		(s.cfg.CloudProvider == constants.CloudProviderAzure && s.cfg.AzureTenantID == "")
+	if s.state.K8sProfile && s.cfg.K8sVersion != "" && !unasked {
 		return nil
 	}
 
@@ -359,7 +363,7 @@ func (s *promptSession) pickK8sProfileIfNeeded() error {
 			return err
 		}
 		if s.cfg.AzureAKS {
-			if err := promptAKSAccess(s.cfg); err != nil {
+			if err := promptAKSAccessUntilListed(s.cfg); err != nil {
 				return err
 			}
 			aks = s.cfg

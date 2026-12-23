@@ -312,13 +312,8 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 	})
 
 	if cfg.AzureAKS {
-		// The version step asked the credentials, to list AKS's versions : a resumed config that
-		// skipped it may still miss some. Azure owns the control plane, and there is no storage
-		// account to derive : nothing more to collect.
-		if cfg.AzureTenantID == "" || cfg.AzureSubscriptionID == "" || cfg.AzureClientID == "" ||
-			cfg.AzureClientSecret == "" || cfg.AzureLocation == "" {
-			return promptAKSAccess(cfg)
-		}
+		// The version step asked the credentials, to list AKS's versions. Azure owns the control
+		// plane, and there is no storage account to derive : nothing more to collect.
 		return nil
 	}
 
@@ -383,15 +378,29 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 	return nil
 }
 
-// listAKSVersions is replaced in tests.
+// listAKSVersions is replaced in tests. It asks Azure once per credentials and region : the
+// credentials step checks them, and the version table then uses the same answer.
 var listAKSVersions = func(cfg *PromptedConfig) ([]string, error) {
+	key := strings.Join([]string{cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureClientSecret,
+		cfg.AzureSubscriptionID, cfg.AzureLocation}, "\x00")
+	if cached, ok := aksVersionsCache[key]; ok {
+		return cached, nil
+	}
 	credential, err := azidentity.NewClientSecretCredential(cfg.AzureTenantID, cfg.AzureClientID,
 		cfg.AzureClientSecret, nil)
 	if err != nil {
 		return nil, err
 	}
-	return azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID, cfg.AzureLocation)
+	versions, err := azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID,
+		cfg.AzureLocation)
+	if err == nil {
+		aksVersionsCache[key] = versions
+	}
+	return versions, err
 }
+
+// aksVersionsCache holds listAKSVersions' answers for this run.
+var aksVersionsCache = map[string][]string{}
 
 // promptAzureControlPlane asks for AKS or a self-managed control plane. It comes before the
 // version step : AKS runs its own Kubernetes versions, self-managed upstream's.
@@ -447,4 +456,42 @@ func promptAKSAccess(cfg *PromptedConfig) error {
 		).Title("AKS — credentials and region").
 			Description("Asked now, to list the Kubernetes versions AKS has in your region."),
 	).Run()
+}
+
+// promptAKSAccessUntilListed asks AKS's credentials and region until Azure lists the region's
+// versions, or the operator carries on with upstream's : a wrong secret or region would otherwise
+// only show at bootstrap.
+func promptAKSAccessUntilListed(cfg *PromptedConfig) error {
+	for {
+		if err := promptAKSAccess(cfg); err != nil {
+			return err
+		}
+		_, err := listAKSVersions(cfg)
+		if err == nil {
+			return nil
+		}
+		retry := true
+		if err := ui.NewForm(huh.NewGroup(
+			huh.NewSelect[bool]().
+				Title("Couldn't list AKS's versions in "+cfg.AzureLocation+":").
+				Description(shortError(err)).
+				Options(
+					huh.NewOption("Re-enter the credentials and region", true),
+					huh.NewOption("Continue with upstream's versions (bootstrap checks the one picked)", false),
+				).
+				Value(&retry),
+		)).Run(); err != nil {
+			return err
+		}
+		if !retry {
+			return nil
+		}
+	}
+}
+
+// shortError is an error's first line : Azure's login errors run to 20 lines of URLs and trace IDs,
+// with its AADSTS code on the first.
+func shortError(err error) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	return strings.TrimSpace(first)
 }
