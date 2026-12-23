@@ -80,17 +80,10 @@ func AddCommitAndPushChanges(ctx context.Context,
 	commitObject, err := repo.CommitObject(commit)
 	assert.AssertErrNil(ctx, err, "Failed getting commit object")
 
-	err = pushBranch(ctx, repo, branch, authMethod, false)
-	// An earlier run pushed this pull request branch (see PRBranch) : replace it, unless someone else
-	// added to it, like a reviewer's fixup. The default branch is never replaced.
-	if nonFastForward(err) && branch != defaultBranchName {
-		others, checkErr := commitsNotByClusteraid(ctx, repo, branch, defaultBranchName, authMethod)
-		assert.AssertErrNil(ctx, checkErr, "Failed checking the pull request branch an earlier run pushed")
-		assert.Assert(ctx, len(others) == 0, fmt.Sprintf(
-			"Branch %s on the config repo has commits clusteraid didn't make (%s) : "+
-				"merge or close its pull request, or delete the branch, then run this again",
-			branch, strings.Join(others, ", ")))
-		err = pushBranch(ctx, repo, branch, authMethod, true)
+	if branch == defaultBranchName {
+		err = pushBranch(ctx, repo, branch, authMethod, nil)
+	} else {
+		err = pushPRBranch(ctx, repo, branch, authMethod, commitObject.Hash)
 	}
 	assert.AssertErrNil(ctx, err, "Failed pushing commit to upstream")
 
@@ -109,41 +102,62 @@ func AddCommitAndPushChanges(ctx context.Context,
 	return commitObject.Hash
 }
 
-// pushBranch pushes branch to origin, replacing it there when force is set.
+// pushPRBranch pushes a pull request branch, commit at its tip. When an earlier run pushed it (see
+// PRBranch), it's replaced only while it's still the commit this clone last pushed there : not once
+// anyone pushed to it, amended it, or ran from another clone. A lease makes the push overwrite
+// nothing pushed in between.
+func pushPRBranch(ctx context.Context,
+	repo *goGit.Repository, branch string, authMethod transport.AuthMethod, commit plumbing.Hash,
+) error {
+	err := pushBranch(ctx, repo, branch, authMethod, nil)
+	if nonFastForward(err) {
+		tip, fetchErr := fetchRemoteBranch(ctx, repo, branch, authMethod)
+		if fetchErr != nil {
+			return fmt.Errorf("fetching the pull request branch an earlier run pushed: %w", fetchErr)
+		}
+		if pushed, recorded := lastPushed(repo, branch); !recorded || pushed != tip {
+			return fmt.Errorf("branch %s on the config repo is at %s, not the commit this clone last pushed "+
+				"there : someone else, or another run, pushed to it. Delete the branch on the config repo, "+
+				"after merging or closing its pull request, then run this again", branch, tip.String()[:8])
+		}
+		err = pushBranch(ctx, repo, branch, authMethod, &goGit.ForceWithLease{Hash: tip})
+	}
+	if err != nil {
+		return err
+	}
+	recordPushed(ctx, repo, branch, commit)
+	return nil
+}
+
+// pushBranch pushes branch to origin. With lease, it replaces the branch there, as long as it's still
+// at lease.Hash.
 func pushBranch(ctx context.Context,
-	repo *goGit.Repository, branch string, authMethod transport.AuthMethod, force bool,
+	repo *goGit.Repository, branch string, authMethod transport.AuthMethod, lease *goGit.ForceWithLease,
 ) error {
 	releasePushTouch := requestTouchIfAuth(ctx, "push branch to "+originShortName(repo), authMethod)
 	defer releasePushTouch()
 	return retryGitOperation(ctx, "push branch to origin", func() error {
 		return repo.PushContext(ctx, &goGit.PushOptions{
-			RemoteName: goGit.DefaultRemoteName,
-			Auth:       authMethod,
-			CABundle:   config.ParsedGeneralConfig.Git.CABundle,
-			RefSpecs:   []goGitConfig.RefSpec{pushRefSpec(branch, force)},
+			RemoteName:     goGit.DefaultRemoteName,
+			Auth:           authMethod,
+			CABundle:       config.ParsedGeneralConfig.Git.CABundle,
+			RefSpecs:       []goGitConfig.RefSpec{goGitConfig.RefSpec("refs/heads/" + branch + ":refs/heads/" + branch)},
+			ForceWithLease: lease,
 		})
 	})
 }
 
 // nonFastForward reports whether a push was refused because the remote branch has commits the local
-// one doesn't. go-git says so in the message only : it doesn't wrap ErrNonFastForwardUpdate there.
+// one doesn't, or because a lease no longer held. go-git says so in the message only : it doesn't
+// wrap ErrNonFastForwardUpdate there.
 func nonFastForward(err error) bool {
 	return err != nil && strings.Contains(err.Error(), goGit.ErrNonFastForwardUpdate.Error())
 }
 
-func pushRefSpec(branch string, force bool) goGitConfig.RefSpec {
-	refSpec := "refs/heads/" + branch + ":refs/heads/" + branch
-	if force {
-		refSpec = "+" + refSpec
-	}
-	return goGitConfig.RefSpec(refSpec)
-}
-
-// commitsNotByClusteraid fetches branch from origin and lists the commits on it, past the default
-// branch, that clusteraid didn't make : someone else's work, which replacing the branch would drop.
-func commitsNotByClusteraid(ctx context.Context,
-	repo *goGit.Repository, branch, defaultBranchName string, authMethod transport.AuthMethod,
-) ([]string, error) {
+// fetchRemoteBranch fetches branch from origin into refs/remotes/origin/<branch>, and returns its tip.
+func fetchRemoteBranch(ctx context.Context,
+	repo *goGit.Repository, branch string, authMethod transport.AuthMethod,
+) (plumbing.Hash, error) {
 	remoteRef := plumbing.NewRemoteReferenceName(goGit.DefaultRemoteName, branch)
 	releaseFetchTouch := requestTouchIfAuth(ctx, "fetch "+branch+" from "+originShortName(repo), authMethod)
 	err := retryGitOperation(ctx, "fetch the pull request branch", func() error {
@@ -155,56 +169,36 @@ func commitsNotByClusteraid(ctx context.Context,
 	})
 	releaseFetchTouch()
 	if err != nil && !errors.Is(err, goGit.NoErrAlreadyUpToDate) {
-		return nil, err
+		return plumbing.ZeroHash, err
 	}
-
-	tipRef, err := repo.Reference(remoteRef, true)
+	tip, err := repo.Reference(remoteRef, true)
 	if err != nil {
-		return nil, err
+		return plumbing.ZeroHash, err
 	}
-	defaultRef, err := repo.Reference(plumbing.NewBranchReferenceName(defaultBranchName), true)
-	if err != nil {
-		return nil, err
-	}
-	defaultCommit, err := repo.CommitObject(defaultRef.Hash())
-	if err != nil {
-		return nil, err
-	}
-
-	// The commits reachable from the branch's tip and not from the default branch.
-	var others []string
-	seen := map[plumbing.Hash]bool{}
-	pending := []plumbing.Hash{tipRef.Hash()}
-	for len(pending) > 0 {
-		hash := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if seen[hash] {
-			continue
-		}
-		seen[hash] = true
-		commit, err := repo.CommitObject(hash)
-		if err != nil {
-			return nil, err
-		}
-		onDefault, err := commit.IsAncestor(defaultCommit)
-		if err != nil {
-			return nil, err
-		}
-		if onDefault {
-			continue
-		}
-		if !madeByClusteraid(commit) {
-			others = append(others, hash.String()[:8])
-		}
-		pending = append(pending, commit.ParentHashes...)
-	}
-	return others, nil
+	return tip.Hash(), nil
 }
 
-// madeByClusteraid reports whether clusteraid made commit : see OperatorAttribution.
-func madeByClusteraid(commit *object.Commit) bool {
-	return commit.Author.Email == obmondoIdentityEmail ||
-		strings.Contains(commit.Message, "Co-Authored-By: "+obmondoIdentityName+" <"+obmondoIdentityEmail+">")
+// pushedRef records, in this clone, the commit it last pushed to a pull request branch.
+func pushedRef(branch string) plumbing.ReferenceName {
+	return plumbing.ReferenceName("refs/clusteraid/pushed/" + branch)
+}
+
+// lastPushed is the commit this clone last pushed to branch, if it recorded one.
+func lastPushed(repo *goGit.Repository, branch string) (plumbing.Hash, bool) {
+	ref, err := repo.Reference(pushedRef(branch), false)
+	if err != nil {
+		return plumbing.ZeroHash, false
+	}
+	return ref.Hash(), true
+}
+
+// recordPushed records hash as the commit this clone last pushed to branch. Unrecorded, the next run
+// can't tell its own push from someone else's, and asks for the branch to be deleted.
+func recordPushed(ctx context.Context, repo *goGit.Repository, branch string, hash plumbing.Hash) {
+	if err := repo.Storer.SetReference(plumbing.NewHashReference(pushedRef(branch), hash)); err != nil {
+		slog.WarnContext(ctx, "Failed recording the commit pushed to the pull request branch",
+			slog.String("branch", branch), slog.Any("error", err))
+	}
 }
 
 // commitWithGPGRetry wraps workTree.Commit so a transient GPG signing

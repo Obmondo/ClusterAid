@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 
 	goGit "github.com/go-git/go-git/v5"
 	gitConfig "github.com/go-git/go-git/v5/config"
@@ -96,7 +97,23 @@ func checkoutDefaultBranch(ctx context.Context,
 // cluster name may not be. purpose keeps the commands of one cluster apart, so an upgrade can't
 // overwrite an open bootstrap pull request.
 func PRBranch(directory, purpose string) string {
-	return "kubeaid-" + directory + "-" + purpose
+	return "kubeaid-" + RefSafe(directory) + "-" + purpose
+}
+
+// RefSafe turns s, like a folder name, into something git takes inside a branch name : any rune but
+// a letter, digit, '.', '_' or '-' becomes '-', and so does "..", which git refuses.
+func RefSafe(s string) string {
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return '-'
+	}, s)
+	for strings.Contains(safe, "..") {
+		safe = strings.ReplaceAll(safe, "..", "-")
+	}
+	return strings.Trim(safe, ".-")
 }
 
 // CreateAndCheckoutToBranch checks out a new branch with the given name, from the default branch.

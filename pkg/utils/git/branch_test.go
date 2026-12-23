@@ -19,7 +19,8 @@ import (
 )
 
 // A rerun after a stopped run starts its pull request branch over and replaces it on the remote,
-// so the open pull request gets the new commit. Not once someone else pushed to it. The default
+// so the open pull request gets the new commit. Only while the branch is still the commit this clone
+// last pushed : not after a reviewer's fixup, or an amend of clusteraid's own commit. The default
 // branch is left as it is.
 func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 	// No global git config : commits get clusteraid's own identity (see OperatorAttribution).
@@ -43,9 +44,8 @@ func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 	assert.NotEqual(t, PRBranch("prod-eu", "setup"), PRBranch("prod-us", "setup"),
 		"two clusters named prod in different folders don't share a branch")
 
-	// One run, as AddCommitAndPushChanges does it : a plain push, and on a rerun the branch is
-	// replaced only when it holds clusteraid's commits alone.
-	run := func(values string) (plumbing.Hash, []string) {
+	// One run, as AddCommitAndPushChanges does it.
+	run := func(values string) (plumbing.Hash, error) {
 		CreateAndCheckoutToBranch(ctx, repo, branch, workTree, nil)
 		path := filepath.Join(clone, "k8s", "test", "values.yaml")
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
@@ -54,18 +54,7 @@ func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 		author, message := OperatorAttribution("(cluster/test) : created / updated KubeAid config files")
 		hash, err := workTree.Commit(message, &goGit.CommitOptions{Author: author})
 		require.NoError(t, err)
-
-		err = pushBranch(ctx, repo, branch, nil, false)
-		if !nonFastForward(err) {
-			require.NoError(t, err)
-			return hash, nil
-		}
-		others, err := commitsNotByClusteraid(ctx, repo, branch, "master", nil)
-		require.NoError(t, err)
-		if len(others) == 0 {
-			require.NoError(t, pushBranch(ctx, repo, branch, nil, true))
-		}
-		return hash, others
+		return hash, pushPRBranch(ctx, repo, branch, nil, hash)
 	}
 
 	originRepo, err := goGit.PlainOpen(origin)
@@ -76,9 +65,10 @@ func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 		return ref.Hash()
 	}
 
-	first, _ := run("one\n")
-	rerun, others := run("two\n")
-	assert.Empty(t, others)
+	first, err := run("one\n")
+	require.NoError(t, err)
+	rerun, err := run("two\n")
+	require.NoError(t, err)
 	assert.Equal(t, rerun, remoteTip(), "the rerun's commit replaced the branch")
 	commit, err := originRepo.CommitObject(rerun)
 	require.NoError(t, err)
@@ -97,9 +87,43 @@ func TestPRBranchRerunReplacesTheBranch(t *testing.T) {
 	fixup := commitAll(t, reviewerTree)
 	require.NoError(t, reviewerRepo.Push(&goGit.PushOptions{RemoteName: "origin"}))
 
-	_, others = run("three\n")
-	assert.Equal(t, []string{fixup.String()[:8]}, others)
+	_, err = run("three\n")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is at "+fixup.String()[:8]+", not the commit this clone last pushed there")
+	assert.Contains(t, err.Error(), "Delete the branch on the config repo")
 	assert.Equal(t, fixup, remoteTip(), "the reviewer's commit is still there")
+
+	// Deleting the branch, as the message says, lets the next rerun go on.
+	require.NoError(t, originRepo.Storer.RemoveReference(plumbing.NewBranchReferenceName(branch)))
+	fresh, err := run("four\n")
+	require.NoError(t, err)
+	assert.Equal(t, fresh, remoteTip())
+
+	// Amending clusteraid's own commit keeps its author and message : still someone else's push.
+	amender := t.TempDir()
+	amenderRepo, err := goGit.PlainClone(amender, false, &goGit.CloneOptions{
+		URL: "file://" + origin, ReferenceName: plumbing.NewBranchReferenceName(branch),
+	})
+	require.NoError(t, err)
+	amenderTree, err := amenderRepo.Worktree()
+	require.NoError(t, err)
+	ours, err := amenderRepo.CommitObject(fresh)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(amender, "k8s", "test", "values.yaml"), []byte("amended\n"), 0o600))
+	require.NoError(t, amenderTree.AddGlob("."))
+	amended, err := amenderTree.Commit(ours.Message, &goGit.CommitOptions{Author: &ours.Author, Amend: true})
+	require.NoError(t, err)
+	require.NoError(t, amenderRepo.Push(&goGit.PushOptions{
+		RemoteName: "origin",
+		RefSpecs:   []goGitConfig.RefSpec{goGitConfig.RefSpec("+refs/heads/" + branch + ":refs/heads/" + branch)},
+	}))
+	_, err = run("five\n")
+	require.Error(t, err, "an amend of clusteraid's commit isn't the commit it pushed")
+	assert.Equal(t, amended, remoteTip())
+
+	// A lease on a commit the branch has moved on from overwrites nothing.
+	require.Error(t, pushBranch(ctx, repo, branch, nil, &goGit.ForceWithLease{Hash: fresh}))
+	assert.Equal(t, amended, remoteTip())
 
 	defaultBranch, err := originRepo.Reference(plumbing.Master, true)
 	require.NoError(t, err)
@@ -135,4 +159,14 @@ func seedOrigin(t *testing.T, origin string) plumbing.Hash {
 	require.NoError(t, err)
 	require.NoError(t, repo.Push(&goGit.PushOptions{RemoteName: "origin"}))
 	return hash
+}
+
+// Folder names git refuses in a branch name still give a valid one.
+func TestRefSafe(t *testing.T) {
+	for _, directory := range []string{"prod", "prod eu", "a..b", "x~y^z:w?*[", "eu/prod", ".hidden", "lock.lock", "ünïcode"} {
+		branch := PRBranch(directory, "setup")
+		require.NoError(t, plumbing.NewBranchReferenceName(branch).Validate(), "%q gives %q", directory, branch)
+	}
+	assert.Equal(t, "kubeaid-prod-eu-setup", PRBranch("prod eu", "setup"))
+	assert.Equal(t, "kubeaid-prod-setup", PRBranch("prod", "setup"), "a plain folder name is kept as it is")
 }
