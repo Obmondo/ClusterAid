@@ -303,6 +303,16 @@ func (c *console) acceptDefault() {
 	time.Sleep(100 * time.Millisecond) // let grouped forms advance before the next scripted input
 }
 
+// bootstrapLater answers config generate's last question, "Bootstrap the cluster now?", with Later:
+// the next steps follow.
+func (c *console) bootstrapLater() {
+	c.t.Helper()
+	c.expectString("Bootstrap the cluster now?")
+	time.Sleep(300 * time.Millisecond)
+	c.send("n")
+	c.expectString("Next steps")
+}
+
 // abort presses Ctrl+C once the form reads keys; before that, the terminal sends SIGINT instead.
 func (c *console) abort() {
 	c.t.Helper()

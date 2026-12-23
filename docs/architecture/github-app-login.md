@@ -26,8 +26,9 @@ On GitHub:
 1. Login. clusteraid logs in (see [Login](#login)). It keeps no login
    between runs. `config generate` ends by offering to bootstrap the
    cluster now, which reuses the login; `cluster bootstrap` run later asks
-   again. Now is preselected only on Local: elsewhere bootstrap creates paid
-   servers, so it starts on Later.
+   again. Now is preselected only for local-k3d, a cluster in Docker:
+   elsewhere bootstrap creates paid servers, or installs k0s as root on this
+   machine, so it starts on Later.
 2. Pick the repository. The list has the repositories the user reaches
    through the app, sorted so the likely one comes first: `kubeaid` in the
    name, then `config`, then empty repositories, then the most recently

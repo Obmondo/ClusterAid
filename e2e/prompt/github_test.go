@@ -171,6 +171,7 @@ func TestLocal_PromptFlow_GitHub(t *testing.T) {
 	c.expectString("Looks good?")
 	c.acceptDefault()
 	c.expectString("Deploy keys on e2e/kubeaid-config:")
+	c.bootstrapLater()
 
 	require.NoError(t, cmd.Wait(), "binary must exit cleanly")
 
@@ -228,6 +229,7 @@ func TestLocal_PromptFlow_GitHubAppOtherServer(t *testing.T) {
 
 	require.NoError(t, cmd.Wait(), "binary must exit cleanly")
 	assert.NotContains(t, c.output(), "WDJB-MJHT", "no GitHub login for another server")
+	assert.NotContains(t, c.output(), "Bootstrap the cluster now?", "the deploy keys come before bootstrap")
 }
 
 // Pushing with the SSH agent: a key on the GitHub account can push already, so only ArgoCD's key goes
@@ -268,6 +270,10 @@ func TestLocal_PromptFlow_GitHubAgent(t *testing.T) {
 			c.expectString("Push key:      SSH agent: cardno:e2e")
 			c.acceptDefault()
 			c.expectString("Deploy keys on e2e/kubeaid-config:")
+			// Ctrl+C at the last question is Later : the next steps, and a clean exit.
+			c.expectString("Bootstrap the cluster now?")
+			c.abort()
+			c.expectString("Next steps")
 
 			require.NoError(t, cmd.Wait(), "binary must exit cleanly")
 
@@ -328,8 +334,13 @@ func TestLocal_PromptFlow_GitHubNewUser(t *testing.T) {
 	c.expectString("Looks good?")
 	c.acceptDefault()
 	c.expectString("Deploy keys on e2e/kubeaid-config:")
+	// Bootstrap is next, and a cluster in Docker costs nothing : Bootstrap now is preselected.
+	c.expectString("Bootstrap the cluster now?")
+	c.acceptDefault()
+	c.expectString("Bootstrapping now")
 
 	require.NoError(t, cmd.Wait(), "binary must exit cleanly")
+	assert.NotContains(t, c.output(), "Next steps", "bootstrap now replaces them")
 	general := readGeneratedFile(t, outputDir, "general.yaml")
 	assert.Contains(t, general, "url: git@github.com:e2e/kubeaid-config.git")
 	assert.Len(t, fake.keys(), 2)
@@ -368,6 +379,7 @@ func TestLocal_PromptFlow_GitHubManyRepos(t *testing.T) {
 	c.expectString("Looks good?")
 	c.acceptDefault()
 	c.expectString("Deploy keys on e2e/infra:")
+	c.bootstrapLater()
 	require.NoError(t, cmd.Wait(), "binary must exit cleanly")
 
 	general := readGeneratedFile(t, outputDir, "general.yaml")

@@ -89,9 +89,12 @@ func TestBootstrapNow(t *testing.T) {
 	assert.True(t, BootstrapNow(PromptResult{GitHubApp: true}))
 	assert.Equal(t, 1, asked)
 
-	// No terminal to ask on, like in CI: later.
+	// No terminal to ask on, like in CI: later, without opening a form.
+	origTerminal := stdinIsTerminal
+	t.Cleanup(func() { stdinIsTerminal = origTerminal })
+	stdinIsTerminal = func() bool { return false }
 	confirmBootstrapNow = promptBootstrapNow
-	assert.False(t, BootstrapNow(PromptResult{ConfigsDirectory: "/tmp/kubeaid-demo"}))
+	assert.False(t, BootstrapNow(PromptResult{ConfigsDirectory: "/tmp/kubeaid-demo", LocalK3d: true}))
 }
 
 func boolPointer(b bool) *bool { return &b }

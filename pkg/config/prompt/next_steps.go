@@ -4,10 +4,13 @@
 package prompt
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/term"
 
 	"github.com/Obmondo/clusteraid/pkg/config/clusterdir"
 	"github.com/Obmondo/clusteraid/pkg/utils/githubapp"
@@ -74,8 +77,22 @@ func NextSteps(written PromptResult) string {
 	return ui.RenderSteps(steps)
 }
 
+// Finish is config generate's closing screen: the files written, then either the question whether to
+// bootstrap now, or the next steps. It returns whether to bootstrap now.
+func Finish(written PromptResult) bool {
+	fmt.Fprint(os.Stderr, ConfigWritten(written)+"\n\n")
+	if BootstrapNow(written) {
+		return true
+	}
+	fmt.Fprint(os.Stderr, NextSteps(written))
+	return false
+}
+
 // Indirected so BootstrapNow is testable: huh needs a TTY.
 var confirmBootstrapNow = promptBootstrapNow
+
+// stdinIsTerminal is false in CI and when input is piped: there's nobody to ask. Tests replace it.
+var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) } //nolint:gosec // fd fits an int
 
 // BootstrapNow asks whether to bootstrap the cluster now, when that's the next step: not when deploy
 // keys or NetBird need setting up first. Bootstrapping in this run reuses its GitHub login.
@@ -88,6 +105,9 @@ func BootstrapNow(written PromptResult) bool {
 
 // promptBootstrapNow is false on Ctrl+C, or without a terminal to ask on.
 func promptBootstrapNow(written PromptResult) bool {
+	if !stdinIsTerminal() {
+		return false
+	}
 	command := func(name string) string {
 		return "  " + clusterdir.Command(name, written.ConfigsDirectory, written.ClusterName)
 	}
@@ -96,8 +116,9 @@ func promptBootstrapNow(written PromptResult) bool {
 	if written.GitHubApp {
 		description = "Now reuses your GitHub login, later asks for it again.\n" + description
 	}
-	// Bootstrap creates paid servers on every provider but Local, so Enter alone doesn't start it.
-	now := written.Local
+	// Only a cluster in Docker costs nothing and leaves this machine alone. Elsewhere bootstrap
+	// creates paid servers, or installs k0s as root here, so Enter alone doesn't start it.
+	now := written.LocalK3d
 	err := ui.NewForm(
 		huh.NewGroup(
 			ui.NewConfirm().
