@@ -180,52 +180,17 @@ cloud:
 {{- else }}
       privateKeyFilePath: {{ .HetznerSSHKeyPath }}
 {{- end }}
-{{- if eq .HetznerMode "hcloud" }}
     hcloud:
-      zone: {{ .HetznerHCloudZone }}
+      zone: {{ or .HetznerHCloudZone "eu-central" }}
       imageName: ubuntu-26.04
+      # SSH jump host into the nodes. allowSshFrom restricts who can SSH to it
+      # (empty = from anywhere, IPv4/CIDR only).
+      bastion:
+        allowSshFrom: []
       hetznerNetwork:
         cidr: "10.0.0.0/16"
         hcloudServersSubnetCIDR: "10.0.0.0/24"
-    controlPlane:
-      hcloud:
-        machineType: {{ .HetznerCPMachineType }}
-        replicas: {{ .HetznerCPReplicas }}
-        loadBalancer:
-          enabled: true
-          region: {{ .HetznerLBRegion }}
-{{- if eq .ClusterType "vpn" }}
-          endpoint: {{ .ControlPlaneEndpoint }}
-{{- else }}
-          endpoint:
-{{- end }}
-      regions:
-        - {{ .HetznerRegion }}
-    nodeGroups:
-{{- if .HetznerNodeGroups }}
-      hcloud:
-{{- range .HetznerNodeGroups }}
-        - name: {{ .Name }}
-          labels:
-            node-role.kubernetes.io/{{ .Name }}: ""
-            node.cluster.x-k8s.io/nodegroup: {{ .Name }}
-          machineType: {{ .MachineType }}
-          minSize: {{ .MinSize }}
-          maxSize: {{ .MaxSize }}
-          cpu: {{ .CPU }}
-          memory: {{ .Memory }}
-{{- end }}
-{{- else }}
-      hcloud: []
-{{- end }}
-{{- end }}
-{{- if eq .HetznerMode "hybrid" }}
-    hcloud:
-      zone: {{ .HetznerHCloudZone }}
-      imageName: ubuntu-26.04
-      hetznerNetwork:
-        cidr: "10.0.0.0/16"
-        hcloudServersSubnetCIDR: "10.0.0.0/24"
+{{- if ne .HetznerMode "hcloud" }}
     bareMetal:
       wipeDisks: false
       installImage:
@@ -238,83 +203,18 @@ cloud:
         vlanID: {{ .HetznerVSwitchVLANID }}
         subnetCIDRBlock: "{{ .HetznerVSwitchSubnetCIDR }}"
       # Cilium host firewall (CiliumClusterwideNetworkPolicy) on each node's
-      # public NIC. enabled gates whether the policy is rendered; allowSshFrom
-      # restricts SSH (empty = from anywhere, IPv4/CIDR only). 80/443 are
+      # public NIC. enabled gates whether the policy is rendered. SSH only works
+      # through the bastion host. 80/443 are
       # world-public; 6443 is reachable only from the node public IPs, not the
       # world. allowPublic is a legacy no-op (ignored, warns if set) — set extra
       # world ports via the cilium chart's hostNetworkPolicy.publicPorts. See
       # docs/architecture/hetzner-bare-metal-network-surface.md.
       firewall:
         enabled: true
-        allowSshFrom: []
         allowPublic: []
+{{- end }}
     controlPlane:
-      hcloud:
-        machineType: {{ .HetznerCPMachineType }}
-        replicas: {{ .HetznerCPReplicas }}
-        loadBalancer:
-          enabled: true
-          region: {{ .HetznerLBRegion }}
-{{- if eq .ClusterType "vpn" }}
-          endpoint: {{ .ControlPlaneEndpoint }}
-{{- else }}
-          endpoint:
-{{- end }}
-      regions:
-        - {{ .HetznerRegion }}
-    nodeGroups:
-{{- if .HetznerNodeGroups }}
-      hcloud:
-{{- range .HetznerNodeGroups }}
-        - name: {{ .Name }}
-          labels:
-            node-role.kubernetes.io/{{ .Name }}: ""
-            node.cluster.x-k8s.io/nodegroup: {{ .Name }}
-          machineType: {{ .MachineType }}
-          minSize: {{ .MinSize }}
-          maxSize: {{ .MaxSize }}
-          cpu: {{ .CPU }}
-          memory: {{ .Memory }}
-{{- end }}
-{{- else }}
-      hcloud: []
-{{- end }}
-      bareMetal:
-        - name: {{ .HetznerBMNodeGroupName }}
-          labels:
-            node-role.kubernetes.io/{{ .HetznerBMNodeGroupName }}: ""
-            node.cluster.x-k8s.io/nodegroup: {{ .HetznerBMNodeGroupName }}
-          bareMetalHosts:
-{{- range $i, $id := .HetznerBMNodeGroupServerIDs }}
-            # Robot main IP: {{ index $.HetznerBMServerPublicIPs $id }}
-            - serverID: "{{ $id }}"
-              privateIP: {{ index $.HetznerBMNodeGroupPrivateIPs $i }}
-{{- end }}
-{{- end }}
 {{- if eq .HetznerMode "bare-metal" }}
-    bareMetal:
-      wipeDisks: false
-      installImage:
-        imagePath: /root/.oldroot/nfs/images/Ubuntu-2604-resolute-amd64-base.tar.zst
-        vg0:
-          size: 80
-          rootVolumeSize: 50
-      vSwitch:
-        name: {{ .HetznerVSwitchName }}
-        vlanID: {{ .HetznerVSwitchVLANID }}
-        subnetCIDRBlock: "{{ .HetznerVSwitchSubnetCIDR }}"
-      # Cilium host firewall (CiliumClusterwideNetworkPolicy) on each node's
-      # public NIC. enabled gates whether the policy is rendered; allowSshFrom
-      # restricts SSH (empty = from anywhere, IPv4/CIDR only). 80/443 are
-      # world-public; 6443 is reachable only from the node public IPs, not the
-      # world. allowPublic is a legacy no-op (ignored, warns if set) — set extra
-      # world ports via the cilium chart's hostNetworkPolicy.publicPorts. See
-      # docs/architecture/hetzner-bare-metal-network-surface.md.
-      firewall:
-        enabled: true
-        allowSshFrom: []
-        allowPublic: []
-    controlPlane:
       bareMetal:
         endpoint:
           isFailoverIP: {{ .HetznerBMEndpointIsFailoverIP }}
@@ -329,7 +229,41 @@ cloud:
 {{- range .HetznerBMCPRegions }}
         - {{ . }}
 {{- end }}
+{{- else }}
+      hcloud:
+        machineType: {{ .HetznerCPMachineType }}
+        replicas: {{ .HetznerCPReplicas }}
+        loadBalancer:
+          enabled: true
+          region: {{ .HetznerLBRegion }}
+{{- if eq .ClusterType "vpn" }}
+          endpoint: {{ .ControlPlaneEndpoint }}
+{{- else }}
+          endpoint:
+{{- end }}
+      regions:
+        - {{ .HetznerRegion }}
+{{- end }}
     nodeGroups:
+{{- if ne .HetznerMode "bare-metal" }}
+{{- if .HetznerNodeGroups }}
+      hcloud:
+{{- range .HetznerNodeGroups }}
+        - name: {{ .Name }}
+          labels:
+            node-role.kubernetes.io/{{ .Name }}: ""
+            node.cluster.x-k8s.io/nodegroup: {{ .Name }}
+          machineType: {{ .MachineType }}
+          minSize: {{ .MinSize }}
+          maxSize: {{ .MaxSize }}
+          cpu: {{ .CPU }}
+          memory: {{ .Memory }}
+{{- end }}
+{{- else }}
+      hcloud: []
+{{- end }}
+{{- end }}
+{{- if ne .HetznerMode "hcloud" }}
       bareMetal:
         - name: {{ .HetznerBMNodeGroupName }}
           labels:

@@ -114,11 +114,6 @@ type TemplateValues struct {
 	// so each control-plane node binds them via netplan. Empty otherwise.
 	CoturnFloatingIPs []string
 
-	// HCloudSingleNodePublic mirrors config.HCloudSingleNodePublic. Gates the
-	// single-node chart values: network.type=public, CCM networking off,
-	// apiserver endpoint from the operator's api DNS name.
-	HCloudSingleNodePublic bool
-
 	// ControlPlaneExtraCertSANs are operator-supplied extra DNS names rendered
 	// into the chart's values so kubeadm includes them in the apiserver TLS
 	// cert SAN list alongside the primary endpoint.host. Sourced from
@@ -227,11 +222,13 @@ type TemplateValues struct {
 	// binary that matches the clusteraid release that bootstrapped it.
 	KubeaidStoragectlVersion string
 
-	// HetznerBareMetalFirewallEnabled is true when the cluster is a Hetzner
-	// bare-metal deployment and firewall.enabled is not explicitly false.
-	// Computed at render time so the cilium values template can gate the
-	// hostNetworkPolicy block without dereferencing the *bool inline.
-	HetznerBareMetalFirewallEnabled bool
+	// HetznerHostFirewallEnabled mirrors config.HetznerHostFirewallEnabled. Gates
+	// the hostNetworkPolicy block in the cilium values.
+	HetznerHostFirewallEnabled bool
+
+	// HetznerNetworkGatewayIP is the first IP of the Hetzner Network : its gateway,
+	// and the DHCP server that HCloud nodes get their private IP from.
+	HetznerNetworkGatewayIP string
 }
 
 // operatorStoragectlVersionOverride returns the operator-set value of
@@ -300,9 +297,8 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 		VeleroUAMIClientID:           globals.VeleroUAMIClientID,
 		AzureStorageAccountAccessKey: globals.AzureStorageAccountAccessKey,
 
-		HetznerConfig:          sanitizedHetznerConfigForChart(config.ParsedGeneralConfig.Cloud.Hetzner),
-		HetznerCredentials:     config.ParsedSecretsConfig.Hetzner,
-		HCloudSingleNodePublic: config.HCloudSingleNodePublic(),
+		HetznerConfig:      sanitizedHetznerConfigForChart(config.ParsedGeneralConfig.Cloud.Hetzner),
+		HetznerCredentials: config.ParsedSecretsConfig.Hetzner,
 
 		BareMetalConfig: config.ParsedGeneralConfig.Cloud.BareMetal,
 		LocalK0s:        config.LocalK0sEnabled(),
@@ -331,7 +327,7 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 			globals.KubeaidCLIVersion,
 		),
 
-		HetznerBareMetalFirewallEnabled: hetznerBareMetalFirewallEnabled(),
+		HetznerHostFirewallEnabled: config.HetznerHostFirewallEnabled(),
 	}
 
 	// Populate Hetzner bare-metal host public IPs via Robot API for the
@@ -339,6 +335,10 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 	// or non-bare-metal setups (the values template guards on the map
 	// being non-empty before rendering its per-host /32 entries).
 	if globals.CloudProviderName == constants.CloudProviderHetzner {
+		gatewayIP, err := hetzner.FirstIP(config.ParsedGeneralConfig.Cloud.Hetzner.HCloud.HetznerNetwork.CIDR)
+		assert.AssertErrNil(ctx, err, "Failed getting the Hetzner Network's gateway IP")
+		templateValues.HetznerNetworkGatewayIP = gatewayIP.String()
+
 		if hetznerProvider, ok := globals.CloudProvider.(*hetzner.Hetzner); ok {
 			publicIPs, err := hetznerProvider.GetHetznerBareMetalHostPublicIPs(ctx)
 			assert.AssertErrNil(ctx, err,
@@ -461,11 +461,6 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 		// Hetzner Bare Metal cluster; the user specifies it.
 		case hetznerConfig.Mode == constants.HetznerModeBareMetal:
 			templateValues.ControlPlaneEndpoint = hetznerConfig.ControlPlane.BareMetal.Endpoint.Host
-
-		// Single-node public control-plane: no LB — the endpoint is the
-		// operator's api DNS name (validated non-empty).
-		case config.HCloudSingleNodePublic():
-			templateValues.ControlPlaneEndpoint = config.ParsedGeneralConfig.Cloud.Hetzner.ControlPlane.HCloud.LoadBalancer.Endpoint
 
 		// HCloud / Hetzner hybrid clusters where clusteraid pre-
 		// provisions the control-plane LB. Endpoint is the hostname
@@ -786,22 +781,6 @@ func cloudflareAPIToken() string {
 		return ""
 	}
 	return creds.CloudflareAPIToken
-}
-
-// hetznerBareMetalFirewallEnabled reports whether the Cilium host-firewall
-// hostNetworkPolicy block should be rendered in the cilium values overlay.
-// True when all of:
-//   - cloud provider is Hetzner bare-metal (HetznerConfig.BareMetal non-nil)
-//   - firewall.enabled is nil (default true) or explicitly true
-//
-// Nil-safe: returns false for any non-Hetzner-bare-metal configuration.
-func hetznerBareMetalFirewallEnabled() bool {
-	h := config.ParsedGeneralConfig.Cloud.Hetzner
-	if h == nil || h.BareMetal == nil {
-		return false
-	}
-	enabled := h.BareMetal.Firewall.Enabled
-	return enabled == nil || *enabled
 }
 
 // hcloudControlPlaneEndpointSet reports whether clusteraid should

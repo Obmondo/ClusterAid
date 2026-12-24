@@ -1,5 +1,10 @@
 # Hetzner bare-metal cluster — network surface
 
+All the servers of a Hetzner cluster share one Hetzner Network, whichever
+`cloud.hetzner.mode` is used. HCloud servers are attached to it directly, and
+bare-metal servers through the vSwitch. Every server also has a public IPv4, for
+reaching the internet. You SSH to the nodes through the cluster's bastion host.
+
 How a bare-metal kubeaid cluster's traffic divides between the Hetzner
 vSwitch (private) and the public IP, and how the Cilium host firewall
 (`CiliumClusterwideNetworkPolicy`) locks the public side down.
@@ -75,8 +80,8 @@ internal cluster traffic to 6443.
 
 ### Stays on vSwitch — never touches the public IP
 
-The Hetzner vSwitch is an L2 segment between the bare-metal nodes (and
-to the HCloud network for hybrid mode). Traffic on it never leaves
+The Hetzner vSwitch is an L2 segment between the bare-metal nodes, connected
+to the Hetzner Network. Traffic on it never leaves
 Hetzner's datacenter network. Blocking the public IP doesn't affect
 anything in this table.
 
@@ -101,8 +106,10 @@ anything in this table.
 The kubeaid chart (`argocd-helm-charts/cilium`) ships a
 `CiliumClusterwideNetworkPolicy` named `kubeaid-host-firewall`, gated on
 `hostNetworkPolicy.enabled: true` in the chart values. clusteraid renders
-this block automatically for Hetzner bare-metal clusters when
-`firewall.enabled` is not explicitly `false`.
+this block automatically for Hetzner clusters when `firewall.enabled` is not
+explicitly `false`. VPN clusters with only HCloud nodes are the exception:
+Coturn needs UDP ports open to the internet, and the policy's `publicPorts` are
+TCP only.
 
 ### Ingress rule order (first-match semantics)
 
@@ -112,13 +119,12 @@ this block automatically for Hetzner bare-metal clusters when
    health checks, and localhost. **This rule comes first** to prevent
    cluster-internal lockout.
 
-2. **SSH from specific CIDRs** (rendered when `allowSshFrom` is non-empty)
-   — `fromCIDR` rule accepting port 22/TCP from the listed sources. Bare IPs
-   are normalised to `/32` at render time.
+2. **SSH from specific CIDRs** — `fromCIDR` rule accepting port 22/TCP from the
+   Hetzner Network, where the bastion host is. Nothing else can SSH to the nodes.
+   Bare IPs are normalised to `/32` at render time.
 
 3. **World ingress** — `fromEntities: [world]` accepting the ports in
-   `publicPorts` (default: `80`, `443`) plus port `22/TCP` only when
-   `allowSshFrom` is empty (empty list = SSH open to world). Also includes
+   `publicPorts` (default: `80`, `443`) never port `22`. Also includes
    ICMP echo (`type 8, family IPv4`) for operational ping.
 
 ### Why 6443 is restricted to `apiserverSourceCIDRs`, not world-public
@@ -144,7 +150,6 @@ These live under `cloud.hetzner.bareMetal.firewall`.
 | Key | Default | Purpose |
 |-----|---------|---------|
 | `firewall.enabled` | `true` | set `false` to opt out — the Cilium CCNP will not be rendered; the cluster relies on an upstream L3 firewall or cloud-provider security groups |
-| `firewall.allowSshFrom` | `[]` | restrict inbound SSH (`22`) to these sources on every node; empty = allow from all. Each entry is an IPv4 address or CIDR (bare address ⇒ `/32`); hostnames are not accepted |
 
 The `firewall.allowPublic` field is not rendered into the Cilium CCNP — `publicPorts`
 is fixed at `[80, 443]` in the chart defaults. To expose additional ports

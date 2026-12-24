@@ -42,8 +42,8 @@ type CreateVSwitchResponseBody struct {
 	Cancelled bool `json:"cancelled"`
 }
 
-// A VSwitch is used to establish private connectivity between Hetzner Bare Metal servers (and a
-// Hetzner Network, when spinning up a Hetzner hybrid cluster).
+// A VSwitch is used to connect Hetzner Bare Metal servers with each other, and with the Hetzner
+// Network.
 // This function is responsible for creating that VSwitch, if it doesn't already exist.
 // The VSwitch ID gets returned.
 func (h *Hetzner) CreateVSwitch(ctx context.Context) (int, error) {
@@ -231,6 +231,31 @@ func (h *Hetzner) AttachServersToVSwitch(ctx context.Context, serverIDs []string
 		)
 		h.sleepFunc(constants.HBMSVSwitchAttachPollInterval)
 	}
+}
+
+// existingVSwitchServers returns the servers (server ID → attachment status) on the
+// cluster's vSwitch, or an empty map when the vSwitch doesn't exist yet.
+func (h *Hetzner) existingVSwitchServers() (map[string]string, error) {
+	response, err := h.robotClient.NewRequest().Get("/vswitch")
+	if err != nil {
+		return nil, fmt.Errorf("listing VSwitches: %w", err)
+	}
+	if response.StatusCode() != http.StatusOK {
+		return nil, fmt.Errorf("listing VSwitches: unexpected status code %d", response.StatusCode())
+	}
+
+	var vSwitches ListVSwitchResponseBody
+	if err := json.Unmarshal(response.Body(), &vSwitches); err != nil {
+		return nil, fmt.Errorf("unmarshalling list VSwitch response body: %w", err)
+	}
+
+	vSwitchConfig := config.ParsedGeneralConfig.Cloud.Hetzner.BareMetal.VSwitch
+	for _, vSwitch := range vSwitches {
+		if vSwitch.VLANID == vSwitchConfig.VLANID && vSwitch.Name == vSwitchConfig.Name && !vSwitch.Cancelled {
+			return h.vSwitchServerStatuses(vSwitch.ID)
+		}
+	}
+	return map[string]string{}, nil
 }
 
 // postServersToVSwitch issues the batch POST that enqueues the given

@@ -585,8 +585,10 @@ type (
 		// if it / they doesn't already exist.
 		SSHKeyPair HetznerSSHKeyPair `yaml:"sshKeyPair" validate:"required"`
 
-		// HCloud specific details.
-		HCloud *HCloudConfig `yaml:"hcloud"`
+		// HCloud specific details. Every mode uses them : bare-metal servers join
+		// the same Hetzner Network (through the VSwitch) and sit behind the same
+		// bastion host.
+		HCloud *HCloudConfig `yaml:"hcloud" validate:"required"`
 
 		// Hetzner bare-metal specific details.
 		BareMetal *HetznerBareMetalConfig `yaml:"bareMetal"`
@@ -611,15 +613,25 @@ type (
 		Zone      string `yaml:"zone"      validate:"notblank"`
 		ImageName string `yaml:"imageName" validate:"notblank" default:"ubuntu-26.04"`
 
-		// BastionServerType is the HCloud server type for the bastion host : the
-		// SSH jump host into the cluster's nodes. cpx22 is a small,
-		// cost-optimised x86 box — ample for SSH. Override it if cpx22 is out
-		// of stock / not offered in your locations
-		// (`hcloud server-type list` shows what's available).
-		BastionServerType string `yaml:"bastionServerType" validate:"notblank" default:"cpx22"`
+		// Bastion is the SSH jump host into the cluster's nodes.
+		Bastion BastionConfig `yaml:"bastion"`
 
 		// Hetzner Network specific details.
 		HetznerNetwork HetznerNetworkConfig `yaml:"hetznerNetwork" validate:"required"`
+	}
+
+	BastionConfig struct {
+		// ServerType is the HCloud server type for the bastion host. cpx22 is a
+		// small, cost-optimised x86 box — ample for SSH. Override it if cpx22 is
+		// out of stock / not offered in your locations
+		// (`hcloud server-type list` shows what's available).
+		ServerType string `yaml:"serverType" validate:"notblank" default:"cpx22"`
+
+		// AllowSSHFrom restricts SSH (22/tcp) to the bastion host to these sources,
+		// using an HCloud Firewall. Each entry is an IPv4 address or CIDR (e.g.
+		// "203.0.113.4" or "203.0.113.0/24"). Empty (the default) allows SSH from
+		// anywhere.
+		AllowSSHFrom []string `yaml:"allowSshFrom" validate:"omitempty,dive,ipv4|cidrv4"`
 	}
 
 	HetznerNetworkConfig struct {
@@ -633,8 +645,7 @@ type (
 
 		// Firewall configures the Cilium host-firewall policy (CiliumClusterwideNetworkPolicy)
 		// that locks down each bare-metal node's public NIC. Enabled controls whether
-		// clusteraid renders the policy at all; AllowSSHFrom feeds the per-CIDR SSH ingress
-		// rule. See docs/architecture/hetzner-bare-metal-network-surface.md.
+		// clusteraid renders the policy at all. See docs/architecture/hetzner-bare-metal-network-surface.md.
 		Firewall FirewallConfig `yaml:"firewall"`
 
 		// ZFS specific configuration.
@@ -677,7 +688,7 @@ type (
 	}
 
 	// FirewallConfig drives the Cilium host-firewall policy rendered by clusteraid
-	// for Hetzner bare-metal clusters. The resulting CiliumClusterwideNetworkPolicy
+	// for Hetzner clusters. The resulting CiliumClusterwideNetworkPolicy
 	// selects every node and locks down the public NIC via eBPF host-endpoint rules.
 	// See docs/architecture/hetzner-bare-metal-network-surface.md.
 	FirewallConfig struct {
@@ -687,14 +698,6 @@ type (
 		// the cluster. A pointer so an explicit "enabled: false" is distinguishable
 		// from unset and honoured.
 		Enabled *bool `yaml:"enabled"`
-
-		// AllowSSHFrom restricts inbound SSH (22/tcp) on every bare-metal node to
-		// these sources. Rendered as a fromCIDR rule in the CCNP. Empty (the
-		// default) allows SSH from anywhere — matching the bare-metal posture where
-		// nodes are not NetBird peers and have no mesh fallback path. Each entry is
-		// an IPv4 address or CIDR (e.g. "203.0.113.4" or "203.0.113.0/24"); a bare
-		// address is treated as /32.
-		AllowSSHFrom []string `yaml:"allowSshFrom" validate:"omitempty,dive,ipv4|cidrv4"`
 
 		// AllowPublic is a legacy field from the (removed) Hetzner Robot firewall.
 		// It is parsed and validated but NOT rendered into the Cilium host-firewall

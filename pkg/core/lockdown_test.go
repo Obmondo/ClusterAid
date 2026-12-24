@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
 // ---- helpers -----------------------------------------------------------
@@ -48,47 +49,6 @@ func makeNode(name, externalIP string, isCP bool) *coreV1.Node {
 		n.Labels = map[string]string{"node-role.kubernetes.io/control-plane": ""}
 	}
 	return n
-}
-
-// ---- warnIfSSHWorldOpen ------------------------------------------------
-
-func TestWarnIfSSHWorldOpen(t *testing.T) {
-	// The function only emits a warning — verify it doesn't panic on any
-	// combination of nil/non-nil config.
-	tests := []struct {
-		name    string
-		hetzner *config.HetznerConfig
-	}{
-		{name: "nil hetzner config", hetzner: nil},
-		{name: "no bareMetal block", hetzner: &config.HetznerConfig{}},
-		{
-			name: "bareMetal with empty allowSshFrom",
-			hetzner: &config.HetznerConfig{
-				BareMetal: &config.HetznerBareMetalConfig{},
-			},
-		},
-		{
-			name: "bareMetal with allowSshFrom set",
-			hetzner: &config.HetznerConfig{
-				BareMetal: &config.HetznerBareMetalConfig{
-					Firewall: config.FirewallConfig{
-						AllowSSHFrom: []string{"192.0.2.0/24"},
-					},
-				},
-			},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			withFreshGeneralConfig(t, func() {
-				config.ParsedGeneralConfig.Cloud.Hetzner = tc.hetzner
-				assert.NotPanics(t, func() {
-					warnIfSSHWorldOpen(context.Background())
-				})
-			})
-		})
-	}
 }
 
 // ---- checkNodeIPsPresent -----------------------------------------------
@@ -239,69 +199,6 @@ hostNetworkPolicy:
 	assert.Contains(t, gotStr, "allowSshFrom: []")
 	assert.Contains(t, gotStr, "192.0.2.1/32")
 	assert.Contains(t, gotStr, "k8sServiceHost: cp.acme.com")
-}
-
-// ---- readAllowSshFrom --------------------------------------------------
-
-func TestReadAllowSshFrom(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string // empty = file does not exist
-		wantStr string // substring expected in the return value
-		noFile  bool
-	}{
-		{
-			name:    "file does not exist",
-			noFile:  true,
-			wantStr: "unreadable",
-		},
-		{
-			name:    "malformed YAML",
-			content: "hostNetworkPolicy: :\n  :",
-			wantStr: "unreadable",
-		},
-		{
-			name: "allowSshFrom not set",
-			content: `hostNetworkPolicy:
-  enabled: false
-`,
-			wantStr: "not set",
-		},
-		{
-			name: "allowSshFrom empty list",
-			content: `hostNetworkPolicy:
-  allowSshFrom: []
-`,
-			wantStr: "not set",
-		},
-		{
-			name: "allowSshFrom populated",
-			content: `hostNetworkPolicy:
-  allowSshFrom:
-    - 192.0.2.0/24
-    - 198.51.100.5
-`,
-			wantStr: "restricted to",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var path string
-			if tc.noFile {
-				path = "/tmp/nonexistent-values-cilium-test.yaml"
-			} else {
-				f, err := os.CreateTemp(t.TempDir(), "values-cilium-*.yaml")
-				require.NoError(t, err)
-				_, err = f.WriteString(tc.content)
-				require.NoError(t, err)
-				require.NoError(t, f.Close())
-				path = f.Name()
-			}
-			got := readAllowSshFrom(path)
-			assert.Contains(t, got, tc.wantStr)
-		})
-	}
 }
 
 // ---- extractCCNPFromManifest -------------------------------------------
@@ -535,6 +432,15 @@ func TestLockdownDecision(t *testing.T) {
 
 // ---- firstCPNodeIP -----------------------------------------------------
 
+// makePrivateNode is makeNode, with an InternalIP instead of an ExternalIP.
+func makePrivateNode(name, internalIP string, isCP bool) *coreV1.Node {
+	node := makeNode(name, internalIP, isCP)
+	for i := range node.Status.Addresses {
+		node.Status.Addresses[i].Type = coreV1.NodeInternalIP
+	}
+	return node
+}
+
 func TestFirstCPNodeIP(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -542,13 +448,13 @@ func TestFirstCPNodeIP(t *testing.T) {
 		wantIP string
 	}{
 		{
-			name: "returns a control-plane node's ExternalIP (sorted)",
+			name: "returns a control-plane node's InternalIP (sorted)",
 			nodes: []client.Object{
-				makeNode("cp-b", "198.51.100.2", true),
-				makeNode("cp-a", "192.0.2.1", true),
-				makeNode("worker", "203.0.113.9", false),
+				makePrivateNode("cp-b", "198.51.100.2", true),
+				makePrivateNode("cp-a", "192.0.2.1", true),
+				makePrivateNode("worker", "203.0.113.9", false),
 			},
-			// sorted CP ExternalIPs: 192.0.2.1 < 198.51.100.2; worker excluded
+			// sorted CP InternalIPs: 192.0.2.1 < 198.51.100.2; worker excluded
 			wantIP: "192.0.2.1",
 		},
 		{
@@ -557,13 +463,13 @@ func TestFirstCPNodeIP(t *testing.T) {
 			wantIP: "<cp-node-ip>",
 		},
 		{
-			name:   "only workers have an ExternalIP: placeholder",
-			nodes:  []client.Object{makeNode("worker", "203.0.113.9", false)},
+			name:   "only workers have an InternalIP: placeholder",
+			nodes:  []client.Object{makePrivateNode("worker", "203.0.113.9", false)},
 			wantIP: "<cp-node-ip>",
 		},
 		{
-			name:   "CP node without ExternalIP: placeholder",
-			nodes:  []client.Object{makeNode("cp-a", "", true)},
+			name:   "CP node without InternalIP: placeholder",
+			nodes:  []client.Object{makePrivateNode("cp-a", "", true)},
 			wantIP: "<cp-node-ip>",
 		},
 	}
@@ -573,6 +479,25 @@ func TestFirstCPNodeIP(t *testing.T) {
 			c := buildFakeClient(t, tc.nodes...)
 			got := firstCPNodeIP(context.Background(), c)
 			assert.Equal(t, tc.wantIP, got)
+		})
+	}
+}
+
+// ---- kubectlAccessLine -------------------------------------------------
+
+// The same in every mode : through the bastion host, to the node's private IP.
+func TestKubectlAccessLine(t *testing.T) {
+	for _, mode := range []string{
+		constants.HetznerModeHCloud, constants.HetznerModeHybrid, constants.HetznerModeBareMetal,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			withFreshGeneralConfig(t, func() {
+				config.ParsedGeneralConfig.Cluster.Name = "demo"
+				config.ParsedGeneralConfig.Cloud.Hetzner = &config.HetznerConfig{Mode: mode}
+				c := buildFakeClient(t, makePrivateNode("cp-a", "10.0.1.2", true))
+				assert.Contains(t, kubectlAccessLine(context.Background(), c),
+					"ssh -L 6443:127.0.0.1:6443 -J root@<public IP of demo-bastion> root@10.0.1.2")
+			})
 		})
 	}
 }

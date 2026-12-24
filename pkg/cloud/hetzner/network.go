@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/hetznercloud/hcloud-go/hcloud"
@@ -75,6 +76,38 @@ func (h *Hetzner) CreateNetwork(ctx context.Context) (*hcloud.Network, error) {
 	slog.InfoContext(ctx, "Created Hetzner Network")
 
 	return network, nil
+}
+
+// DeleteNetwork deletes the Hetzner Network, if it exists. Only needed when the
+// control-plane is in Hetzner Bare Metal : otherwise CAPH deletes it.
+func (h *Hetzner) DeleteNetwork(ctx context.Context) error {
+	clusterName := config.ParsedGeneralConfig.Cluster.Name
+
+	network, _, err := h.networkClient.Get(ctx, clusterName)
+	if err != nil {
+		return fmt.Errorf("searching for Hetzner Network %q: %w", clusterName, err)
+	}
+	// Get also looks up by ID, and the project may have a network we didn't create.
+	if network == nil || network.Name != clusterName ||
+		network.Labels[fmt.Sprintf("caph-cluster-%s", clusterName)] != "owned" {
+		return nil
+	}
+
+	if _, err := h.networkClient.Delete(ctx, network); err != nil {
+		return fmt.Errorf("deleting Hetzner Network %q: %w", clusterName, err)
+	}
+	slog.InfoContext(ctx, "Deleted Hetzner Network")
+	return nil
+}
+
+// FirstIP returns the first IP after the network address of the given CIDR. In a
+// Hetzner Network and each of its subnets, it's reserved for the gateway.
+func FirstIP(cidr string) (netip.Addr, error) {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("parsing CIDR %q: %w", cidr, err)
+	}
+	return prefix.Masked().Addr().Next(), nil
 }
 
 // AttachHCloudServerToNetwork attaches the given HCloud server to the given Hetzner Network.

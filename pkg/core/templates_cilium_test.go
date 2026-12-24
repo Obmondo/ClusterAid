@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
 // renderCiliumValuesTemplate executes values-cilium.yaml.tmpl against the
@@ -47,11 +48,12 @@ func renderCiliumValuesTemplate(values TemplateValues) (string, error) {
 
 func boolPtr(v bool) *bool { return &v }
 
-func TestHetznerBareMetalFirewallEnabled(t *testing.T) {
+func TestHetznerHostFirewallEnabled(t *testing.T) {
 	tests := []struct {
-		name    string
-		hetzner *config.HetznerConfig
-		want    bool
+		name        string
+		clusterType string
+		hetzner     *config.HetznerConfig
+		want        bool
 	}{
 		{
 			name:    "nil hetzner config: false",
@@ -59,9 +61,21 @@ func TestHetznerBareMetalFirewallEnabled(t *testing.T) {
 			want:    false,
 		},
 		{
-			name:    "hetzner config without BareMetal block: false",
-			hetzner: &config.HetznerConfig{},
-			want:    false,
+			name:    "HCloud nodes only: true",
+			hetzner: &config.HetznerConfig{Mode: constants.HetznerModeHCloud},
+			want:    true,
+		},
+		{
+			name:        "VPN cluster with HCloud nodes only: false, Coturn needs public UDP",
+			clusterType: constants.ClusterTypeVPN,
+			hetzner:     &config.HetznerConfig{Mode: constants.HetznerModeHCloud},
+			want:        false,
+		},
+		{
+			name:        "VPN cluster with bare-metal nodes: true",
+			clusterType: constants.ClusterTypeVPN,
+			hetzner:     &config.HetznerConfig{Mode: constants.HetznerModeHybrid},
+			want:        true,
 		},
 		{
 			name: "BareMetal block with Firewall.Enabled nil (default true): true",
@@ -93,10 +107,17 @@ func TestHetznerBareMetalFirewallEnabled(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			withFreshGeneralConfig(t, func() {
+				config.ParsedGeneralConfig.Cluster.Type = tc.clusterType
 				config.ParsedGeneralConfig.Cloud.Hetzner = tc.hetzner
-				assert.Equal(t, tc.want, hetznerBareMetalFirewallEnabled())
+				assert.Equal(t, tc.want, config.HetznerHostFirewallEnabled())
 			})
 		})
+	}
+}
+
+func ciliumTestHCloud() *config.HCloudConfig {
+	return &config.HCloudConfig{
+		HetznerNetwork: config.HetznerNetworkConfig{CIDR: "10.0.0.0/16"},
 	}
 }
 
@@ -112,79 +133,79 @@ func TestCiliumValuesTemplateHostNetworkPolicy(t *testing.T) {
 		wantErr         bool
 	}{
 		{
-			name: "firewall enabled with allowSshFrom set: renders allowSshFrom entries",
+			name: "bare-metal mode: SSH only from the Hetzner Network",
 			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: true,
+				HetznerHostFirewallEnabled: true,
 				HetznerConfig: &config.HetznerConfig{
-					BareMetal: &config.HetznerBareMetalConfig{
-						Firewall: config.FirewallConfig{
-							AllowSSHFrom: []string{"192.0.2.1", "198.51.100.0/24"},
-						},
-					},
-				},
-			},
-			wantContains: []string{
-				"hostNetworkPolicy:",
-				"enabled: false",
-				"allowSshFrom:",
-				"- 192.0.2.1",
-				"- 198.51.100.0/24",
-				// hostFirewall must be enabled alongside the policy.
-				"hostFirewall:",
-			},
-		},
-		{
-			name: "firewall enabled with empty allowSshFrom: no allowSshFrom key",
-			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: true,
-				HetznerConfig: &config.HetznerConfig{
+					Mode:      constants.HetznerModeBareMetal,
+					HCloud:    ciliumTestHCloud(),
 					BareMetal: &config.HetznerBareMetalConfig{},
 				},
 			},
 			wantContains: []string{
 				"hostNetworkPolicy:",
 				"enabled: false",
+				"  allowSshFrom:\n    - 10.0.0.0/16\n",
 				"hostFirewall:",
 			},
-			wantNotContains: []string{"allowSshFrom:"},
+		},
+		{
+			name: "HCloud nodes only: SSH only from the Hetzner Network",
+			tmplValues: TemplateValues{
+				HetznerHostFirewallEnabled: true,
+				HetznerNetworkGatewayIP:    "10.0.0.1",
+				HetznerConfig: &config.HetznerConfig{
+					Mode:   constants.HetznerModeHCloud,
+					HCloud: ciliumTestHCloud(),
+				},
+			},
+			wantContains: []string{
+				"  allowSshFrom:\n    - 10.0.0.0/16\n",
+				"  privateCIDRs:\n    - 10.0.0.0/16\n",
+				"  dhcpServerCIDRs:\n    - 10.0.0.1/32\n",
+				"hostFirewall:",
+			},
+			wantNotContains: []string{"apiserverSourceCIDRs:"},
 		},
 		{
 			name: "firewall disabled: no hostNetworkPolicy or hostFirewall block",
 			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: false,
+				HetznerHostFirewallEnabled: false,
 			},
 			wantNotContains: []string{"hostNetworkPolicy:", "hostFirewall:"},
 		},
 		{
 			name: "non-bare-metal (HetznerConfig nil, flag false): no hostNetworkPolicy block",
 			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: false,
-				HetznerConfig:                   nil,
+				HetznerHostFirewallEnabled: false,
+				HetznerConfig:              nil,
 			},
 			wantNotContains: []string{"hostNetworkPolicy:"},
 		},
 		{
 			// Defensive: flag set to true but HetznerConfig is nil. This cannot
-			// happen via getTemplateValues (hetznerBareMetalFirewallEnabled
+			// happen via getTemplateValues (config.HetznerHostFirewallEnabled
 			// returns false when HetznerConfig is nil), but the template guard
-			// {{- if and .HetznerBareMetalFirewallEnabled .HetznerConfig .HetznerConfig.BareMetal }}
-			// must short-circuit safely before accessing BareMetal.
+			// {{- if and .HetznerHostFirewallEnabled .HetznerConfig .HetznerConfig.HCloud }}
+			// must short-circuit safely before accessing HCloud.
 			name: "flag true but HetznerConfig nil: no hostNetworkPolicy block (nil-safe guard)",
 			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: true,
-				HetznerConfig:                   nil,
+				HetznerHostFirewallEnabled: true,
+				HetznerConfig:              nil,
 			},
 			wantNotContains: []string{"hostNetworkPolicy:"},
 		},
 		{
 			// Both the cilium block (gated on ControlPlaneEndpoint) and the
-			// hostNetworkPolicy + hostFirewall blocks (gated on HetznerBareMetalFirewallEnabled)
+			// hostNetworkPolicy + hostFirewall blocks (gated on HetznerHostFirewallEnabled)
 			// must coexist in the same rendered output without YAML errors.
 			name: "both cilium kube-proxy and hostFirewall blocks render together",
 			tmplValues: TemplateValues{
-				ControlPlaneEndpoint:            "cp.acme.com",
-				HetznerBareMetalFirewallEnabled: true,
+				ControlPlaneEndpoint:       "cp.acme.com",
+				HetznerHostFirewallEnabled: true,
 				HetznerConfig: &config.HetznerConfig{
+					Mode:      constants.HetznerModeBareMetal,
+					HCloud:    ciliumTestHCloud(),
 					BareMetal: &config.HetznerBareMetalConfig{},
 				},
 			},
@@ -196,7 +217,6 @@ func TestCiliumValuesTemplateHostNetworkPolicy(t *testing.T) {
 				"hostNetworkPolicy:",
 				"enabled: false",
 			},
-			wantNotContains: []string{"allowSshFrom:"},
 		},
 		{
 			// Paired-artifact check: when the firewall flag is true but no
@@ -204,9 +224,11 @@ func TestCiliumValuesTemplateHostNetworkPolicy(t *testing.T) {
 			// still be rendered inside cilium: so the CCNP is actually enforced.
 			name: "firewall enabled without ControlPlaneEndpoint: hostFirewall still rendered",
 			tmplValues: TemplateValues{
-				ControlPlaneEndpoint:            "",
-				HetznerBareMetalFirewallEnabled: true,
+				ControlPlaneEndpoint:       "",
+				HetznerHostFirewallEnabled: true,
 				HetznerConfig: &config.HetznerConfig{
+					Mode:      constants.HetznerModeBareMetal,
+					HCloud:    ciliumTestHCloud(),
 					BareMetal: &config.HetznerBareMetalConfig{},
 				},
 			},
@@ -219,29 +241,12 @@ func TestCiliumValuesTemplateHostNetworkPolicy(t *testing.T) {
 			wantNotContains: []string{"k8sServiceHost:"},
 		},
 		{
-			name: "single allowSshFrom entry: renders exactly one CIDR line",
-			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: true,
-				HetznerConfig: &config.HetznerConfig{
-					BareMetal: &config.HetznerBareMetalConfig{
-						Firewall: config.FirewallConfig{
-							AllowSSHFrom: []string{"192.0.2.1"},
-						},
-					},
-				},
-			},
-			wantContains: []string{
-				"allowSshFrom:",
-				"- 192.0.2.1",
-			},
-			// A second entry must not appear.
-			wantNotContains: []string{"198.51.100.0"},
-		},
-		{
 			name: "HetznerBareMetalHostPublicIPs set: renders apiserverSourceCIDRs",
 			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: true,
+				HetznerHostFirewallEnabled: true,
 				HetznerConfig: &config.HetznerConfig{
+					Mode:      constants.HetznerModeBareMetal,
+					HCloud:    ciliumTestHCloud(),
 					BareMetal: &config.HetznerBareMetalConfig{},
 				},
 				HetznerBareMetalHostPublicIPs: map[string]string{
@@ -259,8 +264,10 @@ func TestCiliumValuesTemplateHostNetworkPolicy(t *testing.T) {
 		{
 			name: "HetznerBareMetalHostPublicIPs empty: no apiserverSourceCIDRs key",
 			tmplValues: TemplateValues{
-				HetznerBareMetalFirewallEnabled: true,
+				HetznerHostFirewallEnabled: true,
 				HetznerConfig: &config.HetznerConfig{
+					Mode:      constants.HetznerModeBareMetal,
+					HCloud:    ciliumTestHCloud(),
 					BareMetal: &config.HetznerBareMetalConfig{},
 				},
 				HetznerBareMetalHostPublicIPs: nil,

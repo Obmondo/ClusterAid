@@ -69,7 +69,8 @@ The VPN cluster relies on several infrastructural elements. These elements are o
 
 ### B. Bastion Host
 * **Purpose**: An SSH jump host into the cluster's nodes, over the private network: `ssh -J root@<bastion-public-ip> root@<node-private-ip>`. No cluster traffic goes through it.
-* **Code Reference (clusteraid)**: `pkg/cloud/hetzner/server.go` -> `CreateBastionHost()`. Provisions a small `cpx22` VM named `<cluster-name>-bastion` (configurable via `cloud.hetzner.hcloud.bastionServerType`), attached to the Hetzner Network. Skipped when the only node is a public control-plane node (one replica, no HCloud node-groups, no `hcloudVPNCluster`), as that node isn't on the private network.
+* **Code Reference (clusteraid)**: `pkg/cloud/hetzner/bastion.go` -> `CreateBastionHost()`. Provisions a small `cpx22` VM named `<cluster-name>-bastion` (configurable via `cloud.hetzner.hcloud.bastion.serverType`), attached to the Hetzner Network. Every Hetzner cluster gets one, whatever its size.
+* **Who can SSH to it**: An HCloud Firewall only lets SSH in, from `cloud.hetzner.hcloud.bastion.allowSshFrom` (anywhere, when that's empty).
 * **Internet egress**: Every HCloud node has its own public IPv4 and uses it for outbound internet access (e.g., pulling container images). This needs KubeAid 38.0.1 or newer; with older versions, nodes expect a NAT gateway, which clusteraid no longer creates.
 * **Helm Reference**: `argocd-helm-charts/capi-cluster/charts/hetzner/templates/HCloudMachineTemplate.yaml` (`publicNetwork.enableIPv4: true`).
 

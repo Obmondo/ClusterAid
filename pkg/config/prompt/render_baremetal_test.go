@@ -51,7 +51,7 @@ func TestRenderHetznerBareMetalWorkload(t *testing.T) {
 		HetznerVSwitchSubnetCIDR: "10.0.1.0/24",
 
 		HetznerBMCPServerIDs:          []string{"1234567", "1234568", "1234569"},
-		HetznerBMCPPrivateIPs:         []string{"10.0.1.1", "10.0.1.2", "10.0.1.3"},
+		HetznerBMCPPrivateIPs:         []string{"10.0.1.2", "10.0.1.3", "10.0.1.4"},
 		HetznerBMCPRegions:            []string{"fsn1"},
 		HetznerBMNodeGroupName:        "workers",
 		HetznerBMNodeGroupServerIDs:   []string{"1234570"},
@@ -115,13 +115,12 @@ func TestRenderHetznerBareMetalWorkload(t *testing.T) {
 	assert.NotContains(t, general, "keycloak:")
 
 	// Cilium host-firewall block rendered with its defaults (enabled, empty
-	// allowSshFrom + allowPublic) so prompt-generated configs document the
+	// allowPublic) so prompt-generated configs document the
 	// public-NIC lockdown knobs; see docs/architecture/hetzner-bare-metal-network-surface.md.
 	// Note: allowPublic is not rendered into the CCNP (publicPorts is fixed
 	// in the chart) — the field is preserved for operators to migrate to the
 	// chart overlay; clusteraid warns at parse time if it is non-empty.
 	assert.Contains(t, general, "firewall:")
-	assert.Contains(t, general, "allowSshFrom: []")
 	assert.Contains(t, general, "allowPublic: []")
 
 	// Bare-metal node group.

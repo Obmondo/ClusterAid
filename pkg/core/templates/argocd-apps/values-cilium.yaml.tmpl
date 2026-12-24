@@ -1,5 +1,5 @@
 ---
-{{- if or .ControlPlaneEndpoint .HetznerBareMetalFirewallEnabled }}
+{{- if or .ControlPlaneEndpoint .HetznerHostFirewallEnabled }}
 cilium:
   {{- if .ControlPlaneEndpoint }}
   kubeProxyReplacement: "true"
@@ -7,7 +7,7 @@ cilium:
   k8sServicePort: {{ .ControlPlaneEndpointPort }}
   {{- end }}
 
-  {{- if .HetznerBareMetalFirewallEnabled }}
+  {{- if .HetznerHostFirewallEnabled }}
   # Enable the eBPF host-endpoint datapath so CiliumClusterwideNetworkPolicy
   # rules on the host endpoint are enforced. Paired with hostNetworkPolicy below.
   hostFirewall:
@@ -37,15 +37,18 @@ cilium:
     - "--devices=vswitch+,eth+,enp+,eno+"
   {{- end }}
 {{- end }}
-{{- if and .HetznerBareMetalFirewallEnabled .HetznerConfig .HetznerConfig.BareMetal }}
+{{- if and .HetznerHostFirewallEnabled .HetznerConfig .HetznerConfig.HCloud }}
 hostNetworkPolicy:
   enabled: false
-  {{- with .HetznerConfig.BareMetal.Firewall.AllowSSHFrom }}
+  # SSH is only accepted from within the Hetzner Network, i.e. through the bastion host.
   allowSshFrom:
-    {{- range . }}
-    - {{ . }}
-    {{- end }}
-  {{- end }}
+    - {{ .HetznerConfig.HCloud.HetznerNetwork.CIDR }}
+  # Node to node traffic, and the control-plane LB's.
+  privateCIDRs:
+    - {{ .HetznerConfig.HCloud.HetznerNetwork.CIDR }}
+  # HCloud nodes get their private IP by DHCP, from the network's gateway.
+  dhcpServerCIDRs:
+    - {{ .HetznerNetworkGatewayIP }}/32
   {{- if .HetznerBareMetalHostPublicIPs }}
   apiserverSourceCIDRs:
     {{- range .HetznerBareMetalHostPublicIPs }}

@@ -433,7 +433,7 @@ func (s *promptSession) runPromptSteps() error {
 	}
 
 	// Runs after provider credentials so cfg.HetznerMode is known — lockdown
-	// only applies to Hetzner bare-metal / hybrid workload clusters.
+	// only applies to Hetzner workload clusters.
 	if err := s.collectWorkloadLockdownIfNeeded(); err != nil {
 		return err
 	}
@@ -578,9 +578,8 @@ func (s *promptSession) collectVPNConfigIfNeeded() error {
 	return nil
 }
 
-// collectWorkloadLockdownIfNeeded asks workload Hetzner bare-metal / hybrid
-// clusters that joined a NetBird mesh whether to apply the Host Firewall (CCNP)
-// at bootstrap. The Mgmt DNS + API key were already collected by the NetBird
+// collectWorkloadLockdownIfNeeded asks workload Hetzner clusters that joined a
+// NetBird mesh whether to apply the Host Firewall (CCNP) at bootstrap. The Mgmt DNS + API key were already collected by the NetBird
 // join form. Clusters not on a mesh, or on other providers, skip lockdown.
 func (s *promptSession) collectWorkloadLockdownIfNeeded() error {
 	if s.cfg.ClusterType != constants.ClusterTypeWorkload {
@@ -596,7 +595,7 @@ func (s *promptSession) collectWorkloadLockdownIfNeeded() error {
 		s.state.WorkloadLockdown = true
 		return nil
 	}
-	if !hetznerUsesBareMetal(s.cfg.HetznerMode) {
+	if s.cfg.CloudProvider != constants.CloudProviderHetzner {
 		s.state.WorkloadLockdown = true
 		return nil
 	}

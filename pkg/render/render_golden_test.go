@@ -344,7 +344,7 @@ func goldenCases() []goldenCase {
 				HetznerVSwitchSubnetCIDR: "10.0.1.0/24",
 
 				HetznerBMCPServerIDs:          []string{"1234567", "1234568", "1234569"},
-				HetznerBMCPPrivateIPs:         []string{"10.0.1.1", "10.0.1.2", "10.0.1.3"},
+				HetznerBMCPPrivateIPs:         []string{"10.0.1.2", "10.0.1.3", "10.0.1.4"},
 				HetznerBMCPRegions:            []string{"fsn1"},
 				HetznerBMNodeGroupName:        "workers",
 				HetznerBMNodeGroupServerIDs:   []string{"1234570"},
