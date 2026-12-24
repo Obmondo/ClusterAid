@@ -229,12 +229,18 @@ type (
 	}
 
 	ArgoCDConfig struct {
+		// DeployKeys are the keys ArgoCD reads the Git repositories with. They're only used
+		// for Git, never to SSH into servers. They're sealed into the cluster, so each must
+		// be a private key file : an SSH agent can't be used.
 		DeployKeys DeployKeysConfig `yaml:"deployKeys" validate:"required"`
 	}
 
 	DeployKeysConfig struct {
-		Kubeaid       *SSHKeyPairConfig `yaml:"kubeaid"`
-		KubeaidConfig SSHKeyPairConfig  `yaml:"kubeaidConfig" validate:"required"`
+		// Kubeaid is the deploy key of your KubeAid repository.
+		Kubeaid *SSHKeyPairConfig `yaml:"kubeaid"`
+
+		// KubeaidConfig is the deploy key of your kubeaid-config repository.
+		KubeaidConfig SSHKeyPairConfig `yaml:"kubeaidConfig" validate:"required"`
 	}
 
 	// REFER : https://github.com/kubernetes-sigs/cluster-api/blob/main/controlplane/kubeadm/config/crd/bases/controlplane.cluster.x-k8s.io_kubeadmcontrolplanes.yaml.
@@ -453,22 +459,14 @@ type (
 	}
 
 	SSHKeyPairConfig struct {
-		// PrivateKeyFilePath is the on-disk SSH private key
-		// clusteraid reads to derive PublicKey + Fingerprint and
-		// (for SSH connections, like those to Hetzner bare-metal
-		// servers) to authenticate the SSH session. Required
-		// when UseSSHAgent is false, and asked for on a terminal if
-		// empty; ignored when UseSSHAgent is true (the agent owns
-		// the private key — yubikey case — so there's nothing on
-		// disk to point at).
+		// PrivateKeyFilePath is the path to the private key file. The public key is
+		// derived from it. Required unless UseSSHAgent is true, and asked for on a
+		// terminal if empty.
 		PrivateKeyFilePath string `yaml:"privateKeyFilePath"`
 
-		// UseSSHAgent flips the SSH key sourcing from "read a file
-		// from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-		// the agent for its loaded identities". The first identity
-		// supplies PublicKey + Fingerprint; the SSH client (kubeone)
-		// signs through the agent socket so yubikey-resident
-		// private keys never need to be exported.
+		// UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+		// instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+		// exported. Not supported for ArgoCD's deploy keys.
 		UseSSHAgent bool `yaml:"useSSHAgent"`
 
 		//nolint:gosec // This struct intentionally stores hydrated SSH key material.

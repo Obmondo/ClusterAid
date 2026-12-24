@@ -10,21 +10,13 @@ git:
   # deploy keys and merge the pull requests yourself. config generate sets it when you pick
   # another Git server, or GitHub can't be reached in the Git step.
   disableGitHubApp:
-  # PrivateKeyFilePath is the on-disk SSH private key
-  # clusteraid reads to derive PublicKey + Fingerprint and
-  # (for SSH connections, like those to Hetzner bare-metal
-  # servers) to authenticate the SSH session. Required
-  # when UseSSHAgent is false, and asked for on a terminal if
-  # empty; ignored when UseSSHAgent is true (the agent owns
-  # the private key — yubikey case — so there's nothing on
-  # disk to point at).
+  # PrivateKeyFilePath is the path to the private key file. The public key is
+  # derived from it. Required unless UseSSHAgent is true, and asked for on a
+  # terminal if empty.
   privateKeyFilePath:
-  # UseSSHAgent flips the SSH key sourcing from "read a file
-  # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-  # the agent for its loaded identities". The first identity
-  # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-  # signs through the agent socket so yubikey-resident
-  # private keys never need to be exported.
+  # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+  # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+  # exported. Not supported for ArgoCD's deploy keys.
   useSSHAgent:
 # The KubeAid repo clusteraid installs from, and your kubeaid-config repo.
 forkURLs:
@@ -179,40 +171,29 @@ cluster:
   additionalUsers:
   # ArgoCD specific details.
   argoCD:
+    # DeployKeys are the keys ArgoCD reads the Git repositories with. They're only used
+    # for Git, never to SSH into servers. They're sealed into the cluster, so each must
+    # be a private key file : an SSH agent can't be used.
     deployKeys:
+      # Kubeaid is the deploy key of your KubeAid repository.
       kubeaid:
-        # PrivateKeyFilePath is the on-disk SSH private key
-        # clusteraid reads to derive PublicKey + Fingerprint and
-        # (for SSH connections, like those to Hetzner bare-metal
-        # servers) to authenticate the SSH session. Required
-        # when UseSSHAgent is false, and asked for on a terminal if
-        # empty; ignored when UseSSHAgent is true (the agent owns
-        # the private key — yubikey case — so there's nothing on
-        # disk to point at).
+        # PrivateKeyFilePath is the path to the private key file. The public key is
+        # derived from it. Required unless UseSSHAgent is true, and asked for on a
+        # terminal if empty.
         privateKeyFilePath:
-        # UseSSHAgent flips the SSH key sourcing from "read a file
-        # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-        # the agent for its loaded identities". The first identity
-        # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-        # signs through the agent socket so yubikey-resident
-        # private keys never need to be exported.
+        # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+        # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+        # exported. Not supported for ArgoCD's deploy keys.
         useSSHAgent:
+      # KubeaidConfig is the deploy key of your kubeaid-config repository.
       kubeaidConfig:
-        # PrivateKeyFilePath is the on-disk SSH private key
-        # clusteraid reads to derive PublicKey + Fingerprint and
-        # (for SSH connections, like those to Hetzner bare-metal
-        # servers) to authenticate the SSH session. Required
-        # when UseSSHAgent is false, and asked for on a terminal if
-        # empty; ignored when UseSSHAgent is true (the agent owns
-        # the private key — yubikey case — so there's nothing on
-        # disk to point at).
+        # PrivateKeyFilePath is the path to the private key file. The public key is
+        # derived from it. Required unless UseSSHAgent is true, and asked for on a
+        # terminal if empty.
         privateKeyFilePath:
-        # UseSSHAgent flips the SSH key sourcing from "read a file
-        # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-        # the agent for its loaded identities". The first identity
-        # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-        # signs through the agent socket so yubikey-resident
-        # private keys never need to be exported.
+        # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+        # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+        # exported. Not supported for ArgoCD's deploy keys.
         useSSHAgent:
 # Cloud provider specific details.
 cloud:
@@ -257,21 +238,13 @@ cloud:
     workloadIdentity:
       openIDProviderSSHKeyPair:
         publicKeyFilePath:
-        # PrivateKeyFilePath is the on-disk SSH private key
-        # clusteraid reads to derive PublicKey + Fingerprint and
-        # (for SSH connections, like those to Hetzner bare-metal
-        # servers) to authenticate the SSH session. Required
-        # when UseSSHAgent is false, and asked for on a terminal if
-        # empty; ignored when UseSSHAgent is true (the agent owns
-        # the private key — yubikey case — so there's nothing on
-        # disk to point at).
+        # PrivateKeyFilePath is the path to the private key file. The public key is
+        # derived from it. Required unless UseSSHAgent is true, and asked for on a
+        # terminal if empty.
         privateKeyFilePath:
-        # UseSSHAgent flips the SSH key sourcing from "read a file
-        # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-        # the agent for its loaded identities". The first identity
-        # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-        # signs through the agent socket so yubikey-resident
-        # private keys never need to be exported.
+        # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+        # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+        # exported. Not supported for ArgoCD's deploy keys.
         useSSHAgent:
     sshPublicKey:
     canonicalUbuntuImage:
@@ -302,21 +275,13 @@ cloud:
     # if it / they doesn't already exist.
     sshKeyPair:
       name:
-      # PrivateKeyFilePath is the on-disk SSH private key
-      # clusteraid reads to derive PublicKey + Fingerprint and
-      # (for SSH connections, like those to Hetzner bare-metal
-      # servers) to authenticate the SSH session. Required
-      # when UseSSHAgent is false, and asked for on a terminal if
-      # empty; ignored when UseSSHAgent is true (the agent owns
-      # the private key — yubikey case — so there's nothing on
-      # disk to point at).
+      # PrivateKeyFilePath is the path to the private key file. The public key is
+      # derived from it. Required unless UseSSHAgent is true, and asked for on a
+      # terminal if empty.
       privateKeyFilePath:
-      # UseSSHAgent flips the SSH key sourcing from "read a file
-      # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-      # the agent for its loaded identities". The first identity
-      # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-      # signs through the agent socket so yubikey-resident
-      # private keys never need to be exported.
+      # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+      # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+      # exported. Not supported for ArgoCD's deploy keys.
       useSSHAgent:
     # HCloud specific details. Every mode uses them : bare-metal servers join
     # the same Hetzner Network (through the VSwitch) and sit behind the same
@@ -443,21 +408,13 @@ cloud:
   bare-metal:
     ssh:
       port: 22
-      # PrivateKeyFilePath is the on-disk SSH private key
-      # clusteraid reads to derive PublicKey + Fingerprint and
-      # (for SSH connections, like those to Hetzner bare-metal
-      # servers) to authenticate the SSH session. Required
-      # when UseSSHAgent is false, and asked for on a terminal if
-      # empty; ignored when UseSSHAgent is true (the agent owns
-      # the private key — yubikey case — so there's nothing on
-      # disk to point at).
+      # PrivateKeyFilePath is the path to the private key file. The public key is
+      # derived from it. Required unless UseSSHAgent is true, and asked for on a
+      # terminal if empty.
       privateKeyFilePath:
-      # UseSSHAgent flips the SSH key sourcing from "read a file
-      # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-      # the agent for its loaded identities". The first identity
-      # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-      # signs through the agent socket so yubikey-resident
-      # private keys never need to be exported.
+      # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+      # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+      # exported. Not supported for ArgoCD's deploy keys.
       useSSHAgent:
     # Kubelet tuning applied to every host (control-plane and workers).
     kubelet:
@@ -475,21 +432,13 @@ cloud:
     # SSH settings for reaching the hosts as root. Each host can override them.
     ssh:
       port: 22
-      # PrivateKeyFilePath is the on-disk SSH private key
-      # clusteraid reads to derive PublicKey + Fingerprint and
-      # (for SSH connections, like those to Hetzner bare-metal
-      # servers) to authenticate the SSH session. Required
-      # when UseSSHAgent is false, and asked for on a terminal if
-      # empty; ignored when UseSSHAgent is true (the agent owns
-      # the private key — yubikey case — so there's nothing on
-      # disk to point at).
+      # PrivateKeyFilePath is the path to the private key file. The public key is
+      # derived from it. Required unless UseSSHAgent is true, and asked for on a
+      # terminal if empty.
       privateKeyFilePath:
-      # UseSSHAgent flips the SSH key sourcing from "read a file
-      # from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-      # the agent for its loaded identities". The first identity
-      # supplies PublicKey + Fingerprint; the SSH client (kubeone)
-      # signs through the agent socket so yubikey-resident
-      # private keys never need to be exported.
+      # UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+      # instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+      # exported. Not supported for ArgoCD's deploy keys.
       useSSHAgent:
     # How the hosts reach the management cluster's Kubernetes API. The BYOH agent on every
     # host talks to it until clusterctl move, or for as long as the cluster exists with
