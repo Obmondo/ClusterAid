@@ -83,7 +83,10 @@ func TestRenderHetznerBareMetalWorkload(t *testing.T) {
 	// passing validation).
 	assert.NotContains(t, general, "machineType:", "hcloud machineType leaked into bare-metal render")
 	assert.NotContains(t, general, "loadBalancer:", "hcloud loadBalancer block leaked into bare-metal render")
-	assert.NotContains(t, general, "hcloudServersSubnetCIDR", "hcloud subnet leaked into bare-metal render")
+
+	// The Hetzner Network and the bastion host are there in every mode.
+	assert.Contains(t, general, "bastion:")
+	assert.Contains(t, general, `hcloudServersSubnetCIDR: "10.0.0.0/24"`)
 
 	// Bare-metal control plane.
 	assert.Contains(t, general, "bareMetal:")

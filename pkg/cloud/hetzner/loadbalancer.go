@@ -47,7 +47,7 @@ func (h *Hetzner) CreateLB(ctx context.Context,
 		Network:         network,
 		Labels: map[string]string{
 			// REFER : https://github.com/syself/cluster-api-provider-hetzner/issues/762#issuecomment-2887786636.
-			controlPlaneLBOwnershipLabel(clusterName): "owned",
+			controlPlaneLBOwnershipLabel(clusterName): ownedLabelValue,
 		},
 	})
 	if err != nil {
@@ -359,10 +359,10 @@ func (h *Hetzner) ensureExistingControlPlaneLB(ctx context.Context,
 	network *hcloud.Network,
 ) (*hcloud.LoadBalancer, error) {
 	ownershipLabel := controlPlaneLBOwnershipLabel(clusterName)
-	if loadBalancer.Labels[ownershipLabel] != "owned" {
+	if loadBalancer.Labels[ownershipLabel] != ownedLabelValue {
 		labels := map[string]string{}
 		maps.Copy(labels, loadBalancer.Labels)
-		labels[ownershipLabel] = "owned"
+		labels[ownershipLabel] = ownedLabelValue
 
 		updated, response, err := h.loadBalancerClient.Update(ctx, loadBalancer,
 			hcloud.LoadBalancerUpdateOpts{Labels: labels},

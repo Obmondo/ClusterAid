@@ -18,6 +18,9 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 )
 
+// ownedLabelValue is the value of the caph-cluster-<name> label on what belongs to a cluster.
+const ownedLabelValue = "owned"
+
 // CreateNetwork creates the Hetzner Network, if it doesn't already exist.
 func (h *Hetzner) CreateNetwork(ctx context.Context) (*hcloud.Network, error) {
 	clusterName := config.ParsedGeneralConfig.Cluster.Name
@@ -52,7 +55,7 @@ func (h *Hetzner) CreateNetwork(ctx context.Context) (*hcloud.Network, error) {
 
 		Labels: map[string]string{
 			// REFER : https://github.com/syself/cluster-api-provider-hetzner/issues/762#issuecomment-2887786636.
-			fmt.Sprintf("caph-cluster-%s", clusterName): "owned",
+			fmt.Sprintf("caph-cluster-%s", clusterName): ownedLabelValue,
 		},
 
 		IPRange: parsedHetznerNetworkCIDR,
@@ -89,7 +92,7 @@ func (h *Hetzner) DeleteNetwork(ctx context.Context) error {
 	}
 	// Get also looks up by ID, and the project may have a network we didn't create.
 	if network == nil || network.Name != clusterName ||
-		network.Labels[fmt.Sprintf("caph-cluster-%s", clusterName)] != "owned" {
+		network.Labels[fmt.Sprintf("caph-cluster-%s", clusterName)] != ownedLabelValue {
 		return nil
 	}
 

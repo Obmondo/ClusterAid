@@ -100,7 +100,7 @@ func (h *Hetzner) ensureBastionFirewall(ctx context.Context) (*hcloud.Firewall, 
 
 	result, _, err := h.firewallClient.Create(ctx, hcloud.FirewallCreateOpts{
 		Name:   name,
-		Labels: map[string]string{fmt.Sprintf("caph-cluster-%s", clusterName): "owned"},
+		Labels: map[string]string{fmt.Sprintf("caph-cluster-%s", clusterName): ownedLabelValue},
 		Rules:  rules,
 	})
 	if err != nil {
@@ -175,7 +175,7 @@ func (h *Hetzner) findOrCreateBastionServer(ctx context.Context, networkID int, 
 			EnableIPv6: false,
 		},
 		Labels: map[string]string{
-			fmt.Sprintf("caph-cluster-%s", clusterName): "owned",
+			fmt.Sprintf("caph-cluster-%s", clusterName): ownedLabelValue,
 		},
 		StartAfterCreate: ptr.To(true),
 	}
