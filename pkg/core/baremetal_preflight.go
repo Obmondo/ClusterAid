@@ -5,7 +5,10 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"k8c.io/kubeone/pkg/executor"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/kernel"
 )
 
 // kubeAPIServerLocalPort is kubeadm's local bind port for the kube-apiserver. The cluster
@@ -61,11 +65,46 @@ Clean the host and rerun :
 	}
 }
 
-// assertBareMetalHostsPackageStateHealthy SSHes into every Bare Metal host and fails fast
-// when the package manager state is broken ('apt-get check' fails) - an interrupted install
-// leaves unmet dependencies, and KubeOne's very first 'apt-get install' would die with
-// 'E: Unmet dependencies' minutes in. Non-Debian hosts (no apt-get) are skipped.
-func assertBareMetalHostsPackageStateHealthy(ctx context.Context) {
+// nodeReadyCommand runs kernel.NodeReadyFunc as root : it reads the kubelet's key.
+var nodeReadyCommand = "echo " + base64.StdEncoding.EncodeToString([]byte(kernel.NodeReadyFunc+"\nnode_ready\n")) +
+	" | base64 -d | sudo -n sh"
+
+// hostKernel is what the host checks found about a host's kernel and node.
+type hostKernel struct {
+	address string
+	// staleKernel is the running kernel when its modules are gone, else "".
+	staleKernel string
+	nodeReady   bool
+}
+
+// staleKernelVerdict decides what a kernel whose modules are gone does to the run. A host whose node
+// isn't Ready, new or not, would never get Ready : it stops the run. One whose node is Ready keeps
+// the modules it has loaded, so it only warns, except in an upgrade where no Ready node has a kernel
+// with its modules, as on a single node : the upgrade restarts the network, which may need a module
+// the node can't load, and would take the cluster down.
+func staleKernelVerdict(hosts []hostKernel, upgrading bool) (warnings []string, problem string) {
+	healthyReadyNode := slices.ContainsFunc(hosts, func(h hostKernel) bool { return h.staleKernel == "" && h.nodeReady })
+	for _, h := range hosts {
+		switch {
+		case h.staleKernel == "":
+		case !h.nodeReady:
+			return nil, "Host " + h.address + " " + kernel.StaleProblem(h.staleKernel)
+		case upgrading && !healthyReadyNode:
+			return nil, "Host " + h.address + " " + kernel.StaleUpgradeProblem(h.staleKernel)
+		default:
+			warnings = append(warnings, "Host "+h.address+" "+kernel.StaleWarning(h.staleKernel))
+		}
+	}
+	return warnings, ""
+}
+
+// assertBareMetalHostsHealthy SSHes into every Bare Metal host and fails fast when :
+//   - the running kernel's modules are gone (see kernel.StaleCheck), as staleKernelVerdict decides
+//     for the hosts together. upgrading is set for 'cluster upgrade'.
+//   - the package manager state is broken ('apt-get check' fails) - an interrupted install
+//     leaves unmet dependencies, and KubeOne's very first 'apt-get install' would die with
+//     'E: Unmet dependencies' minutes in. Non-Debian hosts (no apt-get) are skipped.
+func assertBareMetalHostsHealthy(ctx context.Context, upgrading bool) {
 	bareMetalConfig := config.ParsedGeneralConfig.Cloud.BareMetal
 	connector := kubeonessh.NewConnector(ctx)
 
@@ -75,15 +114,24 @@ func assertBareMetalHostsPackageStateHealthy(ctx context.Context) {
 		hosts = append(hosts, nodeGroup.Hosts...)
 	}
 
+	kernels := make([]hostKernel, 0, len(hosts))
 	for _, host := range hosts {
 		connection := sshIntoBareMetalHost(ctx, host, connector)
 
 		_, stderr, _, err := connection.Exec(
 			"! command -v apt-get >/dev/null 2>&1 || sudo apt-get check -qq",
 		)
+		staleKernel, _, _, _ := connection.Exec(kernel.StaleCheck)
+		hostAddress := bareMetalHostAddress(host)
+		checked := hostKernel{address: hostAddress, staleKernel: strings.TrimSpace(staleKernel)}
+		// Only a stale kernel, or an upgrade that counts the Ready nodes, needs to know.
+		if checked.staleKernel != "" || upgrading {
+			_, _, _, readyErr := connection.Exec(nodeReadyCommand)
+			checked.nodeReady = readyErr == nil
+		}
+		kernels = append(kernels, checked)
 		connection.Close()
 
-		hostAddress := bareMetalHostAddress(host)
 		assert.Assert(ctx, err == nil, fmt.Sprintf(
 			`Package manager state on host %s is broken ('apt-get check' failed) - an interrupted install left unmet dependencies, and KubeOne's package installation would die on it.
 
@@ -96,6 +144,12 @@ Fix the host and rerun :
 %s`,
 			hostAddress, hostAddress, stderr,
 		))
+	}
+
+	warnings, problem := staleKernelVerdict(kernels, upgrading)
+	assert.Assert(ctx, problem == "", problem)
+	for _, warning := range warnings {
+		printWarning(ctx, warning, "")
 	}
 }
 

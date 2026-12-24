@@ -5,7 +5,6 @@ package hetzner
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -207,6 +206,8 @@ func (h *Hetzner) noRetryRobotClient() *resty.Client {
 	return h.robotClient
 }
 
+// SetupDisasterRecovery has nothing to provision: the backup buckets are the operator's own,
+// on any S3 store, and the apps that write to them sync with the rest.
 func (*Hetzner) SetupDisasterRecovery(_ context.Context) error {
-	return fmt.Errorf("setup disaster recovery is not implemented for Hetzner")
+	return nil
 }

@@ -1,0 +1,158 @@
+name: E2E local
+
+# Installs local k0s and local K3D clusters on the runner with the clusteraid binary, against the
+# Gitea and RustFS from e2e/compose: daily, on every release tag, and on pull requests touching the
+# code they cover. The runner is a throwaway VM with systemd and passwordless sudo, which k0s needs; the
+# tests break it on purpose, like hiding the kernel's modules.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  # Every release, like release.yaml.
+  push:
+    tags:
+      - "*"
+  pull_request:
+    paths:
+      - "pkg/core/**"
+      - "pkg/utils/kubernetes/**"
+      - "pkg/utils/kernel/**"
+      - "e2e/local/**"
+      - "e2e/compose/**"
+      - ".github/workflows/e2e-local.yaml"
+      - ".github/scripts/e2e-local-issue.sh"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-local-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-local:
+    name: e2e-local (${{ matrix.distribution }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [k0s, k3d]
+        arch: [amd64, arm64]
+        include:
+          - distribution: k0s
+            test: TestLocalK0s
+          - distribution: k3d
+            test: TestLocalK3D
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build clusteraid
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/clusteraid" ./cmd/clusteraid
+          echo "E2E_CLUSTERAID=$RUNNER_TEMP/clusteraid" >> "$GITHUB_ENV"
+
+      - name: Start Gitea and RustFS
+        working-directory: e2e/compose
+        run: docker compose up -d --wait --wait-timeout 300
+
+      - name: Pick the Git host and the KubeAid release
+        run: |
+          # The runner's own address : clusteraid and the cluster's pods reach Gitea on it.
+          echo "E2E_GIT_HOST=$(hostname -I | awk '{print $1}')" >> "$GITHUB_ENV"
+          version=$(git ls-remote --tags --refs https://github.com/Obmondo/kubeaid.git \
+            | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "KubeAid $version"
+          echo "E2E_KUBEAID_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Run the ${{ matrix.distribution }} tests
+        run: |
+          # The tee must not hide the tests' exit status.
+          set -o pipefail
+          go test -tags e2e_local -run '^(TestLocalS3Store|${{ matrix.test }})$' -count=1 -timeout 140m -v ./e2e/local/ \
+            2>&1 | tee "$RUNNER_TEMP/e2e.log"
+
+      - name: Show k0s, Gitea and RustFS logs
+        if: failure()
+        run: |
+          sudo journalctl -u k0scontroller --no-pager -n 300 || true
+          docker compose -f e2e/compose/docker-compose.yaml logs --tail 200 || true
+
+      # The report job below turns this into an issue: this job runs outside code (k0s, KubeAid's
+      # charts, container images) with sudo, so it gets no token that can write anything.
+      - name: Save the result for the report job
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          echo "${{ job.status }}" > "$RUNNER_TEMP/e2e.status"
+          echo "${E2E_KUBEAID_VERSION:-}" > "$RUNNER_TEMP/e2e.kubeaid"
+          touch "$RUNNER_TEMP/e2e.log"
+
+      - name: Upload the result
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-result-${{ matrix.distribution }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/e2e.status
+            ${{ runner.temp }}/e2e.kubeaid
+            ${{ runner.temp }}/e2e.log
+          retention-days: 7
+
+  # A pull request shows its failure in its checks; a run nobody watches gets an issue instead. The
+  # only job with a token that can write issues, and it runs nothing but the repository's script.
+  report:
+    name: report (${{ matrix.distribution }}, ${{ matrix.arch }})
+    needs: [e2e-local]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        distribution: [k0s, k3d]
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the result
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-result-${{ matrix.distribution }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/result
+
+      - name: Open or close the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISTRIBUTION: ${{ matrix.distribution }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          result="$RUNNER_TEMP/result"
+          # No result at all: the job died before saving one, so count it as a failure.
+          status=$(cat "$result/e2e.status" 2>/dev/null || echo failure)
+          if [ "$status" != success ] && [ "$status" != failure ]; then
+            echo "The ${DISTRIBUTION} ${ARCH} job was ${status}: no issue change."
+            exit 0
+          fi
+          E2E_KUBEAID_VERSION=$(cat "$result/e2e.kubeaid" 2>/dev/null || true)
+          export E2E_KUBEAID_VERSION
+          .github/scripts/e2e-local-issue.sh "$DISTRIBUTION" "$ARCH" "$status" "$result/e2e.log"

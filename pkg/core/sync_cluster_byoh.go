@@ -95,9 +95,10 @@ func SyncClusterUsingBYOH(ctx context.Context, args SyncBYOHClusterArgs) {
 	bar.Substep(fmt.Sprintf("Cluster is at Kubernetes %s", currentVersion))
 
 	release := bar.InProgress("Checking the BYOH hosts")
-	err := provider.CheckHosts(ctx, target.APIServer, false)
+	warnings, err := provider.CheckHosts(ctx, target.APIServer, false)
 	release()
 	assert.AssertErrNil(ctx, err, "The BYOH hosts aren't ready")
+	printHostWarnings(ctx, warnings)
 
 	// (2) Plan, and ask before touching anything.
 

@@ -11,6 +11,12 @@ Pick it for a cluster you keep, like a home server or a Raspberry Pi. Pick
 The CLI installs k0s itself, with [k0sctl](https://github.com/k0sproject/k0sctl)
 built in. You don't install `k0s` or `k0sctl`.
 
+Run clusteraid on the machine that becomes the cluster. For a machine you
+reach over the network, SSH into it first, with `ssh -A` so clusteraid can use
+your SSH agent there. To build a cluster on other machines from where you are,
+use [bare metal](../architecture/bare-metal-provisioning.md) or
+[BYOH](../architecture/byoh-provisioning.md) instead.
+
 ## Before you start
 
 - 64-bit Linux on amd64 or arm64. k0s is tested on Ubuntu, Debian, RHEL,
@@ -47,7 +53,7 @@ except for these:
 |---|---|
 | K8s version profile | Keep the default. See [Kubernetes versions](#kubernetes-versions) |
 | Cloud provider | `local-k0s (k0s on this Linux machine)` |
-| Who gets a kubeconfig for the cluster? | See [Reach the cluster from your LAN](#reach-the-cluster-from-your-lan) |
+| Who should reach the cluster's API? | See [Reach the cluster from your LAN](#reach-the-cluster-from-your-lan). k0s listens on every interface, so this picks who gets a kubeconfig |
 
 Unlike K3D, which is for throwaway clusters, k0s is also asked what the cloud
 providers are, since it's a cluster you keep: whether it joins a NetBird mesh,
@@ -164,8 +170,10 @@ The Argo CD dashboard is as for K3D: see [5. Use the cluster](local-k3d.md#5-use
 ### Reach the cluster from your LAN
 
 The API listens on port 6443 on every interface of this machine, as on any
-Kubernetes node. Only clients with a kubeconfig get in. If this machine faces
-the internet, close port 6443 in its firewall.
+Kubernetes node. Only clients with a kubeconfig get in. k0s also listens on
+9443 for nodes joining, 8132 for konnectivity and 10250 for the kubelet, all
+with their own authentication. If this machine faces the internet, close ports
+6443, 9443, 8132 and 10250 in its firewall.
 
 To use the cluster from other machines, answer **This machine and others on
 the LAN** and give the address they reach this machine on. The address goes
@@ -199,9 +207,9 @@ clusteraid cluster delete main --configs-directory "$DEMO_DIR"
 ```
 
 `clusteraid` asks before it removes k0s from this machine, with the cluster's
-data under `/var/lib/k0s`, then asks again before it deletes the kubeconfigs
-and `k0sctl.yaml`. Add `--yes` to delete without asking. `cluster delete
-management`, as for K3D, does the same.
+data under `/var/lib/k0s`, then asks again before it deletes the kubeconfigs,
+`k0sctl.yaml` and the cluster's CA, `k0s-ca.crt`. Add `--yes` to delete without
+asking. `cluster delete management`, as for K3D, does the same.
 
 These stay, and the closing panel lists them: volumes under
 `/var/openebs/local`, the inotify limits in
@@ -220,7 +228,10 @@ The config repository, the deploy keys and `$DEMO_DIR` stay, as for K3D: see
 | `sudo needs your password, but there's no terminal to ask on` | Run the CLI in a terminal, or let your user run sudo without a password |
 | `port 6443 is taken, probably by another Kubernetes` | Another Kubernetes (k3s, microk8s, kind) runs on this machine. `sudo ss -ltnp sport = :6443` shows which. Stop it, or use [K3D](local-k3d.md) |
 | `k0s on this machine wasn't installed by this config` | It's another clusteraid config's cluster, or one installed by hand. Delete it with `clusteraid cluster delete main` and that config's `--configs-directory`, or `sudo k0s reset` |
+| `k0s on this machine isn't the cluster this config installed` | This config's cluster was reset, and another clusteraid config, or a hand install, put k0s here since: its CA isn't the one this config kept in `k0s-ca.crt`. Delete that cluster as above, or use the config that installed it |
 | `no node registered within 10m` | k0s's kubelet didn't start. `sudo journalctl -u k0scontroller` says why. `too many open files` there means the inotify limits are too low: `sudo sysctl -w fs.inotify.max_user_instances=8192` |
+| `its modules are gone from /lib/modules` | A kernel update replaced them and the machine wasn't rebooted. Reboot, then run it again. Once the node is Ready, a rerun at the same version only warns |
+| `A kernel update is waiting for a reboot` | Only a warning: k0s installs, but reboot first if you can |
 | The node never gets Ready on a Raspberry Pi | The memory cgroup is off. Add `cgroup_enable=memory cgroup_memory=1` to `/boot/firmware/cmdline.txt` and reboot |
 | `k0s releases each minor version from .1` | `cluster.k8sVersion` is a `.0` patch. Set it to the `.1` patch the error names, or later |
 | `k0s hasn't released … yet` | k0s releases each Kubernetes patch a few days after upstream. Set `cluster.k8sVersion` to an earlier patch, or wait |

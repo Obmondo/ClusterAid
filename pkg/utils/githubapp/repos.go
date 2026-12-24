@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-github/v88/github"
@@ -99,6 +100,45 @@ func accountOf(installation *github.Installation) Account {
 		AllRepos:    installation.GetRepositorySelection() == "all",
 		SettingsURL: settingsURL,
 	}
+}
+
+// AppSettingsURL is the page where the user removes the app from the owner of repoURL, or limits it
+// to fewer repos, and org is the owner when it's an organization : only its owners can open that
+// page. It's "" when this run didn't log in to GitHub: it never asks for a login. It's for a closing
+// screen, so a slow GitHub gives "" instead of a wait.
+func AppSettingsURL(ctx context.Context, repoURL string) (settingsURL, org string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	repo, err := parseRepo(repoURL)
+	if err != nil {
+		return "", ""
+	}
+	tokenMu.Lock()
+	token := current
+	tokenMu.Unlock()
+	if token == nil {
+		return "", ""
+	}
+
+	client, err := clientWith(token.AccessToken)
+	if err != nil {
+		return "", ""
+	}
+	installations, err := allPages(func(opts *github.ListOptions) ([]*github.Installation, *github.Response, error) {
+		return client.Apps.ListUserInstallations(ctx, opts)
+	})
+	if err != nil {
+		return "", ""
+	}
+	for _, installation := range installations {
+		if strings.EqualFold(installation.GetAccount().GetLogin(), repo.owner) {
+			if installation.GetAccount().GetType() == "Organization" {
+				org = installation.GetAccount().GetLogin()
+			}
+			return accountOf(installation).SettingsURL, org
+		}
+	}
+	return "", ""
 }
 
 // allPages calls list for every page, 100 items at a time.

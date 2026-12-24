@@ -155,6 +155,9 @@ func validateConfigFields(
 		func() error { return validateKnownHostsEntries(ctx, generalConfig.Git.KnownHosts) },
 		func() error { return validateObmondoMonitoring(generalConfig.Obmondo, stat) },
 		func() error { return validateACMEDNS01(generalConfig.Cluster, secretsConfig.ACME) },
+		func() error {
+			return validateBackupBucketKeys(generalConfig.Cloud.DisasterRecovery, secretsConfig.DisasterRecovery)
+		},
 	}
 
 	for _, validator := range validators {
@@ -220,6 +223,42 @@ func validateACMEDNS01(cluster config.ClusterConfig, acmeCreds *config.ACMECrede
 	}
 
 	return nil
+}
+
+// validateBackupBucketKeys checks that each backup bucket and its keys come together, since
+// ClusterAid seals the keys for the jobs that write the backups.
+func validateBackupBucketKeys(
+	disasterRecovery *config.DisasterRecoveryConfig,
+	credentials *config.DisasterRecoveryCredentials,
+) error {
+	if credentials == nil {
+		credentials = &config.DisasterRecoveryCredentials{}
+	}
+
+	if disasterRecovery != nil && disasterRecovery.DatabaseBackups != nil && !hasS3Keys(credentials.DatabaseBackups) {
+		return errors.New(
+			"secrets.yaml: disasterRecovery.databaseBackups.accessKeyID and secretAccessKey are required when cloud.disasterRecovery.databaseBackups is set — the database backups write with them",
+		)
+	}
+
+	if credentials.SealedSecretsBackups == nil {
+		return nil
+	}
+	if !hasS3Keys(credentials.SealedSecretsBackups) {
+		return errors.New(
+			"secrets.yaml: disasterRecovery.sealedSecretsBackups needs both accessKeyID and secretAccessKey",
+		)
+	}
+	if disasterRecovery == nil || disasterRecovery.SealedSecretsBackupsBucketName == "" {
+		return errors.New(
+			"cloud.disasterRecovery.sealedSecretsBackupsBucketName is required when secrets.yaml has disasterRecovery.sealedSecretsBackups — the key backup writes to that bucket",
+		)
+	}
+	return nil
+}
+
+func hasS3Keys(keys *config.S3Credentials) bool {
+	return keys != nil && keys.AccessKeyID != "" && keys.SecretAccessKey != ""
 }
 
 // validateClusterName rejects dots — the name is spliced into DNS labels

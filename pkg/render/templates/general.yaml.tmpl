@@ -4,6 +4,9 @@ git:
 {{- if not .UseSSHAgent }}
   privateKeyFilePath: {{ .SSHKeyPath }}
 {{- end }}
+{{- if .KeysByHand }}
+  disableGitHubApp: true
+{{- end }}
 {{- if .GitKnownHosts }}
   knownHosts:
 {{- range .GitKnownHosts }}
@@ -345,6 +348,37 @@ cloud:
 {{- end }}
 {{- else }}
   local: {}
+{{- end }}
+{{- end }}
+{{- with .DisasterRecovery }}
+  disasterRecovery:
+{{- if .VeleroBackupsBucketName }}
+    veleroBackupsBucketName: {{ printf "%q" .VeleroBackupsBucketName }}
+{{- end }}
+{{- if .SealedSecretsBackupsBucketName }}
+    sealedSecretsBackupsBucketName: {{ printf "%q" .SealedSecretsBackupsBucketName }}
+{{- end }}
+{{- if .SealedSecretsBackupsEndpoint }}
+    sealedSecretsBackupsEndpoint: {{ printf "%q" .SealedSecretsBackupsEndpoint }}
+{{- end }}
+{{- if .SealedSecretsBackupsRegion }}
+    sealedSecretsBackupsRegion: {{ printf "%q" .SealedSecretsBackupsRegion }}
+{{- end }}
+{{- with .DatabaseBackups }}
+    databaseBackups:
+{{- if .Endpoint }}
+      endpoint: {{ printf "%q" .Endpoint }}
+{{- end }}
+      bucketName: {{ printf "%q" .BucketName }}
+{{- if .Region }}
+      region: {{ printf "%q" .Region }}
+{{- end }}
+{{- if .Revisions }}
+      revisions:
+{{- range $instance, $revision := .Revisions }}
+        {{ $instance }}: {{ $revision }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{ if .Obmondo }}

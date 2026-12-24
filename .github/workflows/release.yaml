@@ -7,7 +7,7 @@ on:
       - "*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   scan_sourcecode:
@@ -15,15 +15,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Create outputs directory
         run: mkdir -p /tmp/trivy
 
       - name: Run Trivy security scan against the sourcecode
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -45,46 +46,63 @@ jobs:
   create-release:
     name: Create release
     runs-on: ubuntu-latest
+    permissions:
+      # Creates the GitHub release.
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install Cocogito
-        uses: cocogitto/cocogitto-action@v4
+        uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.2.0
         with:
           command: get-version
 
+      # One list per section with no stray blank lines; a release after release candidates gets
+      # their changes under the same headings.
       - name: Generate Changelog
-        run: cog changelog --at ${{ github.ref_name }} -t full_hash > GITHUB_CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -o pipefail
+          cog changelog --at "$TAG" -t full_hash | .github/scripts/release-notes.awk > GITHUB_CHANGELOG.md
 
       - name: Upload github release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           body_path: GITHUB_CHANGELOG.md
           tag_name: ${{ github.ref_name }}
+          # A tag with a suffix, like vX.Y.Z-rc.N : never "Latest", so install.sh keeps giving the last release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   build_and_publish_clusteraid_binaries:
     name: Build and publish ClusterAid binaries
     runs-on: ubuntu-latest
+    permissions:
+      # Uploads the binaries to the release.
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          # An exact version: a new GoReleaser release doesn't run in a release unreviewed.
+          version: v2.20.7
           args: release --clean --parallelism 1 -f .goreleaser-github.yaml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

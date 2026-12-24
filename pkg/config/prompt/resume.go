@@ -167,6 +167,7 @@ func applyGeneralConfigToPromptedConfig(general *config.GeneralConfig, cfg *Prom
 		cfg.UseSSHAgent = general.Git.UseSSHAgent
 		cfg.SSHKeyPath = firstNonEmpty(general.Git.PrivateKeyFilePath, cfg.SSHKeyPath)
 	}
+	cfg.KeysByHand = general.Git.DisableGitHubApp
 	if len(general.Git.KnownHosts) > 0 {
 		cfg.GitKnownHosts = append([]string(nil), general.Git.KnownHosts...)
 	}
@@ -293,6 +294,8 @@ func applyCloudConfigToPromptedConfig(cloud *config.CloudConfig, cfg *PromptedCo
 		cfg.LocalDistribution = cloud.Local.Distribution
 		cfg.LocalLANAddress = cloud.Local.LANAddress
 	}
+
+	cfg.DisasterRecovery = disasterRecoveryFromConfig(cloud.DisasterRecovery)
 }
 
 func byohHostAddresses(hosts []*config.BYOHHost) []string {
@@ -437,6 +440,7 @@ func applySecretsConfigToPromptedConfig(secrets *config.SecretsConfig, cfg *Prom
 			cfg.NetBirdBackendClientSecret,
 		)
 	}
+	applyBackupKeys(secrets.DisasterRecovery, cfg)
 }
 
 func completedPromptStateFromValues(cfg *PromptedConfig) promptState {
@@ -447,8 +451,10 @@ func completedPromptStateFromValues(cfg *PromptedConfig) promptState {
 		VPNEndpoints:        cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNEndpoints(cfg),
 		WorkloadLockdown:    cfg.ClusterType == constants.ClusterTypeVPN || cfg.Lockdown != nil,
 		Security:            cfg.VulnerabilityScanning != nil || cfg.RuntimeDetection != nil,
+		Backups:             !backupsAsked(cfg) || cfg.DisasterRecovery != nil,
 		ProviderCredentials: !missingProviderPromptConfig(cfg),
 		GitSSH:              !missingGitSSH(cfg),
+		KeysByHand:          cfg.KeysByHand,
 		ObmondoSupport:      !missingObmondoSupportConfig(cfg),
 		NetBirdDNSZone:      netBirdStepDone(cfg),
 	}

@@ -14,9 +14,10 @@ whatever your account lets it.
 ## On GitHub
 
 `config generate` asks for the Git host. Pick **GitHub**, for an existing
-repository or a new one. The first time on a machine, it shows a short code:
-enter it at `github.com/login/device` on any machine. On a desktop it opens
-that page for you.
+repository or a new one. It shows a short code: enter it at
+`github.com/login/device` on any machine. On a desktop it opens that page for
+you. clusteraid keeps the login only while it runs: say yes to **Bootstrap
+the cluster now?** at the end to reuse it, or bootstrap later and log in again.
 
 Then pick the repository from the list. `/` filters it, and with many
 repositories, **Search all N repos…** finds one by part of its name. **Create a new private
@@ -50,6 +51,10 @@ it. A build without the GitHub App asks this way for a GitHub repository too.
 There, the deploy key page is a 404 until the repository exists, so
 `config generate` also prints a link to GitHub's new repository page with the
 owner and name filled in.
+
+`config generate` writes `disableGitHubApp: true` under `git:` in
+`general.yaml`, so bootstrap doesn't log in to GitHub either: you add the keys
+and merge its pull requests yourself.
 
 `config generate` asks for the repository's SSH URL, like
 `git@gitlab.example.com:you/kubeaid-config.git`. For a GitHub repository you

@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,23 +19,23 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// useTestApp points the package at a temp token file and resets the token, and undoes it after the test.
+// useTestApp points the package at a temp folder for an older version's token file and resets the
+// login, and undoes it after the test.
 func useTestApp(t *testing.T) {
 	t.Helper()
-	oldID, oldWebURL, oldOpen, oldFile, oldTerminal := ClientID, webURL, openBrowser, tokenFile, hasTerminal
+	oldID, oldWebURL, oldOpen, oldTerminal := ClientID, webURL, openBrowser, hasTerminal
 	oldBase, oldPoll, oldWait := apiBaseURL, pollInterval, waitTimeout
 	t.Cleanup(func() {
-		ClientID, webURL, openBrowser, tokenFile, hasTerminal = oldID, oldWebURL, oldOpen, oldFile, oldTerminal
+		ClientID, webURL, openBrowser, hasTerminal = oldID, oldWebURL, oldOpen, oldTerminal
 		apiBaseURL, pollInterval, waitTimeout = oldBase, oldPoll, oldWait
 		current, noLogin, notInstalled = nil, false, map[repoRef]bool{}
+		disabled.Store(false)
 	})
 
 	ClientID = "test-client"
 	openBrowser = func(string) error { return nil }
 	hasTerminal = func() bool { return true }
 	notInstalled = map[repoRef]bool{}
-	path := filepath.Join(t.TempDir(), "github-token.json")
-	tokenFile = func() (string, error) { return path, nil }
 	pollInterval = time.Millisecond
 	current, noLogin = nil, false
 	// A desktop session, not SSH: links open in the browser.
@@ -85,12 +83,17 @@ func TestDeviceLogin(t *testing.T) {
 	assert.Equal(t, "user-token", token)
 	assert.Equal(t, "https://github.com/login/device", opened, "the code page opens in a browser here")
 
-	// The next run reads the saved token instead of logging in.
-	current = nil
+	// The rest of the run uses the same login.
 	token, err = Token(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "user-token", token)
-	assert.Equal(t, int32(1), codes.Load(), "the saved token is used, no second login")
+	assert.Equal(t, int32(1), codes.Load(), "one login per run")
+
+	// Nothing is saved, so the next run, with no login in memory, logs in again.
+	current = nil
+	_, err = Token(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), codes.Load())
 }
 
 // Without a terminal, like in CI, nobody can enter the code, so there's no login and no wait.
@@ -110,6 +113,19 @@ func TestTokenWithoutApp(t *testing.T) {
 
 	_, err := Token(context.Background())
 	assert.ErrorIs(t, err, ErrNotConfigured)
+}
+
+func TestDisable(t *testing.T) {
+	useTestApp(t)
+	codes := fakeDeviceLogin(t, `{"access_token":"user-token","token_type":"bearer"}`)
+	require.True(t, Enabled(repoURL))
+
+	Disable()
+
+	assert.False(t, Enabled(repoURL))
+	_, err := Token(context.Background())
+	assert.ErrorIs(t, err, ErrNotConfigured, "callers fall back to the manual steps")
+	assert.Equal(t, int32(0), codes.Load(), "no login code was asked for")
 }
 
 // fakeAPI serves GitHub's REST API from handlers keyed by "METHOD /path", and fails on anything else.
@@ -178,6 +194,14 @@ func TestOpenAndMergePR(t *testing.T) {
 			mergeBody:   `{"message":"Pull Request is not mergeable"}`,
 			wantErr:     "GitHub didn't merge the pull request: Pull Request is not mergeable",
 			wantCalls:   mergeAttempts,
+		},
+		{
+			// The last attempt finds merge commits refused: its squash merge is the last try.
+			name: "squash merge still not mergeable on the last attempt", squashed: true, states: []string{"unknown", "unknown"},
+			mergeStatus: http.StatusMethodNotAllowed,
+			mergeBody:   `{"message":"Pull Request is not mergeable"}`,
+			wantErr:     "GitHub didn't merge the pull request: Pull Request is not mergeable",
+			wantCalls:   2,
 		},
 	}
 	for _, tt := range tests {
@@ -570,15 +594,27 @@ func TestOpenPRFindsTheOpenOne(t *testing.T) {
 	assert.Equal(t, "https://github.com/acme/kubeaid-config/pull/3", prURL)
 }
 
-// A token file left readable by others gets 0600 when it's written again.
-func TestWriteTokenFixesTheMode(t *testing.T) {
+// The settings page of the repo owner's installation, and nothing when the run didn't log in.
+func TestAppSettingsURL(t *testing.T) {
 	useTestApp(t)
-	path, err := tokenFile()
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o644)) //nolint:gosec // the test makes it readable on purpose.
+	settingsURL, _ := AppSettingsURL(context.Background(), repoURL)
+	assert.Empty(t, settingsURL, "no login in this run, and it doesn't ask for one")
 
-	require.NoError(t, writeToken(&oauth2.Token{AccessToken: "t"}))
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	fakeAPI(t, map[string]http.HandlerFunc{
+		"GET /user/installations": reply(http.StatusOK, `{"installations":[
+			{"id":11,"account":{"login":"shivam","type":"User"}},
+			{"id":22,"account":{"login":"Acme","type":"Organization"}}]}`),
+	})
+	settingsURL, org := AppSettingsURL(context.Background(), repoURL)
+	assert.Equal(t, webURL+"/organizations/Acme/settings/installations/22", settingsURL)
+	assert.Equal(t, "Acme", org, "only its owners can open the org's page")
+
+	settingsURL, org = AppSettingsURL(context.Background(), "git@github.com:shivam/kubeaid-config.git")
+	assert.Equal(t, webURL+"/settings/installations/11", settingsURL)
+	assert.Empty(t, org)
+
+	for _, other := range []string{"git@github.com:someone-else/repo.git", "ssh://git@gitea.acme.com/ops/repo.git"} {
+		settingsURL, _ = AppSettingsURL(context.Background(), other)
+		assert.Empty(t, settingsURL, other)
+	}
 }

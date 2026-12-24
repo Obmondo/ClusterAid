@@ -324,6 +324,15 @@ metadata: {name: skipped}`),
 			wantNot: []string{"skipped"},
 		},
 		{
+			name: "CRDs in the release are left out, as in Argo CD's chart",
+			release: releaseWithManifest(`
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: applications.argoproj.io}`, testDeploymentManifest),
+			want:    []string{"Deployment argocd/server doesn't exist."},
+			wantNot: []string{"applications.argoproj.io"},
+		},
+		{
 			name:    "resource that doesn't exist",
 			release: releaseWithManifest(testDeploymentManifest),
 			want:    []string{"Deployment argocd/server doesn't exist."},

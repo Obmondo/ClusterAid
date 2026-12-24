@@ -324,3 +324,22 @@ func TestRenderSecretsAWSProfile(t *testing.T) {
 		})
 	}
 }
+
+// Keys added by hand keep bootstrap off GitHub too: general.yaml says so, and a re-run keeps it.
+func TestRenderDisableGitHubApp(t *testing.T) {
+	for _, keysByHand := range []bool{false, true} {
+		dir := t.TempDir()
+		require.NoError(t, writeConfigFiles(dir, &PromptedConfig{CloudProvider: "local", KeysByHand: keysByHand}))
+
+		generalBody, err := os.ReadFile(filepath.Join(dir, "general.yaml"))
+		require.NoError(t, err)
+		parsed := &config.GeneralConfig{}
+		require.NoError(t, yaml.Unmarshal(generalBody, parsed)) //nolint:musttag
+		assert.Equal(t, keysByHand, parsed.Git.DisableGitHubApp)
+
+		loaded := &PromptedConfig{}
+		require.NoError(t, loadExistingPromptedConfig(dir, loaded))
+		assert.Equal(t, keysByHand, loaded.KeysByHand)
+		assert.Equal(t, keysByHand, completedPromptStateFromValues(loaded).KeysByHand)
+	}
+}

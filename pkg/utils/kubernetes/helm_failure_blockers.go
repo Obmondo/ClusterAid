@@ -18,6 +18,8 @@ import (
 	appsV1 "k8s.io/api/apps/v1"
 	batchV1 "k8s.io/api/batch/v1"
 	coreV1 "k8s.io/api/core/v1"
+	apiextV1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextV1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	k8sAPIErrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metaV1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -220,6 +222,13 @@ func decodeChartResource(manifest, defaultNamespace string) (*chartResource, err
 func checkReadiness(
 	ctx context.Context, clientset k8sclientset.Interface, toCheck *chartResource,
 ) (string, error) {
+	// Helm's checker fetches a CRD through the client of a resource.Info, which a failure report
+	// doesn't have, and a CRD isn't what keeps a release from finishing anyway.
+	switch toCheck.object.(type) {
+	case *apiextV1.CustomResourceDefinition, *apiextV1beta1.CustomResourceDefinition:
+		return "", nil
+	}
+
 	var helmMessage string
 	readyChecker := kube.NewReadyChecker(clientset, func(format string, args ...any) {
 		helmMessage = fmt.Sprintf(format, args...)

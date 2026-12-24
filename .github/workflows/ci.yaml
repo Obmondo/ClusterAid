@@ -7,16 +7,121 @@ permissions:
   contents: read
 
 jobs:
+  # Decides which checks a pull request needs from the files it changes. Each output is
+  # "true" or "false"; outside a pull request, when a workflow file changes, or when the
+  # filter itself fails, every output is "true" so nothing is skipped by mistake. Gated jobs
+  # test for != 'false', so they also run if this job doesn't produce its outputs at all.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      go: ${{ steps.result.outputs.go }}
+      markdown: ${{ steps.result.outputs.markdown }}
+      yaml: ${{ steps.result.outputs.yaml }}
+    steps:
+      - name: Find the changed files
+        id: filter
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            workflows:
+              - '.github/workflows/**'
+            # Anything that can change what the Go jobs build, test, lint or generate: the
+            # sources, the files they embed (templates, YAML, JSON) and read in tests
+            # (testdata, golden files), the tool configs, and the generated config reference
+            # that check-generated-fresh compares.
+            go:
+              - '**/*.go'
+              - '**/go.mod'
+              - '**/go.sum'
+              - '**/*.tmpl'
+              - 'Makefile'
+              - '.golangci*'
+              - 'testcoverage.yaml'
+              - 'cmd/**'
+              - 'internal/**'
+              - 'pkg/**'
+              - 'tools/**'
+              - 'third_party/**'
+              - 'e2e/**'
+              - 'testdata/**'
+              - 'docs/reference/config-reference.md'
+            markdown:
+              - '**/*.md'
+              - '.markdownlint-cli2.yaml'
+            yaml:
+              - '**/*.yaml'
+              - '**/*.yml'
+
+      - name: Decide which checks to run
+        id: result
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FILTER_OUTCOME: ${{ steps.filter.outcome }}
+          WORKFLOWS: ${{ steps.filter.outputs.workflows }}
+          GO: ${{ steps.filter.outputs.go }}
+          MARKDOWN: ${{ steps.filter.outputs.markdown }}
+          YAML: ${{ steps.filter.outputs.yaml }}
+        run: |
+          set -euo pipefail
+
+          if [ "${EVENT_NAME}" != "pull_request" ] || [ "${FILTER_OUTCOME}" != "success" ] || [ "${WORKFLOWS}" = "true" ]; then
+            GO=true MARKDOWN=true YAML=true
+          fi
+
+          {
+            echo "go=${GO}"
+            echo "markdown=${MARKDOWN}"
+            echo "yaml=${YAML}"
+          } | tee -a "${GITHUB_OUTPUT}"
+
+  markdown-lint:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.markdown != 'false' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Uses the rules and ignores in .markdownlint-cli2.yaml.
+      - name: Lint Markdown
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+        with:
+          globs: "**/*.md"
+
+  yaml-lint:
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.yaml != 'false' }}
+    env:
+      YAMLLINT_VERSION: "1.38.0"
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Uses the rules and ignores in .yamllint.yaml.
+      - name: Lint YAML
+        run: pipx run --spec "yamllint==${YAMLLINT_VERSION}" yamllint --strict --format github .
+
   commit-message-check:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install Cocogitto
-        uses: cocogitto/cocogitto-action@v4
+        uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.2.0
         with:
           command: --version
 
@@ -40,8 +145,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       # Betterleaks is the successor to gitleaks, from the same maintainers;
@@ -79,13 +185,15 @@ jobs:
       GOMODCACHE: /go/pkg/mod
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Trust checkout directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore Go cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /go/pkg/mod
@@ -93,7 +201,7 @@ jobs:
           key: go-Linux-1.26.12-${{ hashFiles('go.sum') }}
 
       - name: Golang CI lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.11.4
           args: --timeout=10m --config=.golangci.yaml
@@ -108,13 +216,15 @@ jobs:
       GOMODCACHE: /go/pkg/mod
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Trust checkout directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore Go cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /go/pkg/mod
@@ -135,6 +245,8 @@ jobs:
 
   go-build:
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
     container:
       image: golang:1.26.12-bookworm
     env:
@@ -142,13 +254,15 @@ jobs:
       GOMODCACHE: /go/pkg/mod
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Trust checkout directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore Go cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /go/pkg/mod
@@ -171,13 +285,15 @@ jobs:
       GOMODCACHE: /go/pkg/mod
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Trust checkout directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Restore Go cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             /go/pkg/mod
@@ -191,30 +307,40 @@ jobs:
         run: make license-report > dependency-licenses.csv
 
       - name: Upload dependency license report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-licenses
           path: dependency-licenses.csv
           if-no-files-found: error
 
+  # Goes stale as upstream releases, not because of the change under test, so it's advisory
+  # (continue-on-error) and only runs alongside the Go jobs that build the data into the binary.
   check-k8s-eol-fresh:
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
     continue-on-error: true
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify embedded K8s EOL snapshot
         run: make check-k8s-eol
 
   check-generated-fresh:
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -223,6 +349,8 @@ jobs:
 
   govulncheck:
     runs-on: ubuntu-latest
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.go != 'false' }}
     strategy:
       fail-fast: false
       # The platforms .goreleaser-github.yaml releases, as listed in tools/govulncheck/check.sh.
@@ -230,10 +358,12 @@ jobs:
         platform: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 

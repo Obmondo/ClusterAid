@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  {{- /* Nightly dumps: kubeaid-addons' logical-backup CronJob reads this Secret. */}}
+  name: keycloak-postgres-pod-env
+  namespace: keycloakx
+  labels:
+    kubeaid.io/managed-by: kubeaid
+type: Opaque
+stringData:
+  AWS_ACCESS_KEY_ID: {{ .KeycloakDatabaseBackup.AccessKeyID | quote }}
+  AWS_SECRET_ACCESS_KEY: {{ .KeycloakDatabaseBackup.SecretAccessKey | quote }}

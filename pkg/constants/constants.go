@@ -40,7 +40,22 @@ const (
 	EnvNameRobotPassword = "ROBOT_PASSWORD"
 
 	EnvNameKubeconfig = "KUBECONFIG"
+
+	// EnvNameTestAllowLocalRecover, set to "true", lets `cluster recover` run on the Local
+	// provider, which it refuses for users. Only for testing recover end to end on K3D:
+	// operators never set it, and the docs don't mention it.
+	EnvNameTestAllowLocalRecover = "CLUSTERAID_TEST_ALLOW_LOCAL_RECOVER"
 )
+
+// OldestSupportedKubeAidVersion is the oldest KubeAid release ClusterAid works with: the first
+// whose velero chart loads the Velero plugins its storage locations name, since ClusterAid no
+// longer writes plugin images. Raise it whenever ClusterAid starts relying on a newer chart.
+const OldestSupportedKubeAidVersion = "41.1.0"
+
+// OldestDatabaseRecoveryKubeAidVersion is the first KubeAid release whose kubeaid-addons
+// recovers a Postgres database to a point in time (recover.targetTime), and gives the restored
+// database the owner and app Secret its app logs in with.
+const OldestDatabaseRecoveryKubeAidVersion = "42.1.0"
 
 // CLI flags.
 const (
@@ -78,6 +93,8 @@ const (
 	FlagNameSkipPRWorkflow      = "skip-pr-workflow"
 	FlagNameSkipClusterctlMove  = "skip-clusterctl-move"
 	FlagNameYes                 = "yes"
+	FlagNameKubeAidConfigURL    = "kubeaid-config-url"
+	FlagNameKubeAidConfigFolder = "kubeaid-config-folder"
 
 	// FlagNameToken takes the short-lived bootstrap token the Obmondo
 	// portal's add-cluster flow issues, and fetches that cluster's rendered
@@ -238,6 +255,9 @@ var (
 
 	// The k0sctl config a Local k0s cluster is installed and upgraded with.
 	OutputPathLocalK0sctlConfig = path.Join(OutputsDirectory, "k0sctl.yaml")
+	// The CA of the k0s cluster this config installed : it tells that cluster from one installed
+	// after it, by another config or by hand.
+	OutputPathLocalK0sCA = path.Join(OutputsDirectory, "k0s-ca.crt")
 
 	OutputPathManagementClusterHostKubeconfig = path.Join(
 		OutputsDirectory,
@@ -284,6 +304,7 @@ func UseOutputsHome(home string) {
 	OutputLogsDirectory = path.Join(home, "logs")
 	OutputPathManagementClusterK3DConfig = path.Join(home, "k3d.config.yaml")
 	OutputPathLocalK0sctlConfig = path.Join(home, "k0sctl.yaml")
+	OutputPathLocalK0sCA = path.Join(home, "k0s-ca.crt")
 	OutputPathManagementClusterHostKubeconfig = path.Join(
 		home,
 		"kubeconfigs/management/host.yaml",
@@ -342,6 +363,21 @@ const (
 	SealedSecretsControllerName = ReleaseNameSealedSecrets + "-controller"
 
 	CRONJobNameBackupSealedSecrets = "backup-sealed-secrets"
+)
+
+// DefaultS3Region is AWS's first region: a bucket there takes no location constraint, and most
+// S3 stores other than AWS accept it as their region.
+const DefaultS3Region = "us-east-1"
+
+// The Postgres databases ClusterAid sets up, by their kubeaid-addons instance name. CNPG
+// names each database's Cluster <instance>-pgsql.
+const (
+	PostgresInstanceKeycloak = "keycloak"
+	PostgresInstanceNetBird  = "netbird"
+
+	// DefaultDatabaseBackupRevision is the point-in-time folder, revision-N, a database
+	// archives into when general.yaml names none.
+	DefaultDatabaseBackupRevision = 1
 )
 
 // Azure

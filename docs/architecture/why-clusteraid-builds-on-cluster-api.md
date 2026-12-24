@@ -53,6 +53,13 @@ For Cluster API providers, bootstrap works like this:
 After the move, the target runs the CAPI controllers. The local K3D management
 cluster can be removed.
 
+`clusterctl move` also works in the other direction. ClusterAid uses this in
+`clusteraid cluster delete main`: it moves the CAPI resources back into K3D,
+and the K3D CAPI controllers then delete the target cluster. An operator can do
+the same with `clusterctl move` to manage a cluster from a K3D management
+cluster again, for example to recover or upgrade a cluster whose own CAPI
+controllers are not healthy. ClusterAid has no separate command for that.
+
 ## Why this stays outside `clusterctl`
 
 `clusterctl` needs to work for Cluster API users in general. ClusterAid makes
@@ -76,22 +83,25 @@ it also solves a problem for Cluster API users who do not use ClusterAid.
 
 ## Worker capacity is configured by ClusterAid
 
-For example, a pure HCloud configuration could render a control plane with no
-HCloud worker group. Cluster API reconciled what it was given. With no worker
-`MachineDeployment` to create, the cluster had no declared worker capacity.
+Cluster API creates the worker capacity it is given. It does not decide whether
+a cluster needs workers. ClusterAid declares that capacity in `general.yaml`.
+For Hetzner, each entry in `nodeGroups.hcloud` is one HCloud worker group, and
+the KubeAid `capi-cluster` chart renders one `MachineDeployment` per entry.
 
-The required changes were in ClusterAid:
+ClusterAid fills in the HCloud worker groups like this:
 
-- a new pure-HCloud configuration adds a default worker group only when no
-  HCloud group is configured;
-- a hybrid configuration still has no default HCloud worker group because its
-  workers are bare metal; and
-- a resumed configuration restores every saved HCloud worker group before it
-  is rendered again.
+- a new pure-HCloud configuration gets a default worker group when no HCloud
+  group is configured, so the cluster has workers and not only a control
+  plane;
+- a hybrid configuration gets no default HCloud worker group, because its
+  workers are the bare-metal node group; and
+- a resumed configuration keeps every HCloud worker group saved in
+  `general.yaml`, so rendering it again does not drop any of them.
 
-Prompt and render tests cover the HCloud worker configuration, hybrid
-configuration, and restoring saved HCloud worker groups. Cluster API still owns
-the later step: reconciling the rendered `MachineDeployment` resources.
+Render tests pin the `nodeGroups.hcloud` output with no group and with several
+groups. Resume tests cover the hybrid topology and restoring saved HCloud
+worker groups. Cluster API owns the next step: reconciling the rendered
+`MachineDeployment` resources.
 
 ## Upstream work
 
@@ -117,6 +127,8 @@ configuration, GitOps layout, or chart composition, it belongs in ClusterAid.
 - [`pkg/core/create_dev_env.go`](../../pkg/core/create_dev_env.go)
 - [`pkg/core/setup_cluster.go`](../../pkg/core/setup_cluster.go)
 - [`pkg/core/pivot.go`](../../pkg/core/pivot.go)
+- [`pkg/core/delete_cluster.go`](../../pkg/core/delete_cluster.go)
+- [Recovering from a `clusterctl move` that didn't finish](../operations/clusterctl-move-recovery.md)
 - [`pkg/config/prompt/provider_hetzner.go`](../../pkg/config/prompt/provider_hetzner.go)
 - [`pkg/config/prompt/resume.go`](../../pkg/config/prompt/resume.go)
 - [`pkg/config/prompt/resume_test.go`](../../pkg/config/prompt/resume_test.go)

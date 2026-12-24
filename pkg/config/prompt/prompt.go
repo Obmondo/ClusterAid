@@ -137,6 +137,9 @@ type PromptResult struct {
 	NetBirdStep *ui.Step
 	// GitHubApp is set when clusteraid adds the deploy keys and merges its pull requests on GitHub.
 	GitHubApp bool
+	// LocalK3d is set for a Local cluster in Docker : bootstrapping it costs nothing and installs
+	// nothing on this machine, so config generate preselects doing it now.
+	LocalK3d bool
 	// KeysOnRepo lists the deploy keys config generate put on the repo, or found there already.
 	KeysOnRepo []string
 	// RepoName is the kubeaid-config repo as owner/repo.
@@ -252,6 +255,7 @@ func ConfigFromPrompt(configsDirectory, clusterName string, dockerErr error) (re
 		return PromptResult{}, fmt.Errorf("removing prompt state: %w", err)
 	}
 
+	target.LocalK3d = isLocalK3d(cfg)
 	// With the GitHub App, the keys go on the repo now, so bootstrap finds them there.
 	target.GitHubApp = githubapp.Enabled(cfg.KubeaidConfigForkURL) && !cfg.KeysByHand
 	if target.GitHubApp {
@@ -383,6 +387,7 @@ func (s *promptSession) runPromptLoop() error {
 		if err := s.runPromptSteps(); err != nil {
 			return err
 		}
+		s.endStep()
 		printSummary(s.cfg, s.state)
 
 		confirmed, err := runConfirm()
@@ -393,6 +398,7 @@ func (s *promptSession) runPromptLoop() error {
 			if err := s.collectObmondoSupportIfNeeded(); err != nil {
 				return err
 			}
+			s.endStep()
 			return nil
 		}
 
@@ -400,7 +406,6 @@ func (s *promptSession) runPromptLoop() error {
 		// last-entered values so the form reopens pre-filled.
 		*s.state = promptState{}
 		s.askClusterName = true
-		s.lastStep = ""
 	}
 }
 
@@ -418,6 +423,8 @@ func (s *promptSession) runPromptSteps() error {
 			return err
 		}
 	}
+	// The basics' answers first, then what the version picked means for Local.
+	s.endStep()
 	s.adjustLocalK8sVersion()
 	if err := s.collectClusterAuthIfNeeded(); err != nil {
 		return err
@@ -439,6 +446,10 @@ func (s *promptSession) runPromptSteps() error {
 	}
 
 	if err := s.collectSecurityIfNeeded(); err != nil {
+		return err
+	}
+
+	if err := s.collectBackupsIfNeeded(); err != nil {
 		return err
 	}
 
@@ -1444,34 +1455,12 @@ func isLocalK3d(cfg *PromptedConfig) bool {
 	return isLocal(cfg) && !isLocalK0s(cfg)
 }
 
-const docsBaseURL = "https://github.com/Obmondo/clusteraid/blob/main/docs/"
+const docsBaseURL = "https://github.com/Obmondo/ClusterAid/blob/main/docs/"
 
-// docsPages names each docs page the questions link to, so the link reads as a title, not a URL.
-var docsPages = map[string]string{
-	"setup/README.md":       "Setup guide",
-	"setup/git-ssh-keys.md": "Git and SSH keys",
-	"setup/local-k3d.md#reach-the-cluster-from-your-lan": "Reach the cluster from your LAN",
-	"reference/kubernetes-version-support.md":            "Kubernetes versions",
-	"reference/config-reference.md#awsconfig":            "AWS settings",
-	"reference/config-reference.md#azureconfig":          "Azure settings",
-	"reference/config-reference.md#hetznerconfig":        "Hetzner settings",
-	"reference/config-reference.md#securityconfig":       "Security settings",
-	"reference/config-reference.md#clusterconfig":        "Cluster settings",
-	"reference/config-reference.md#generalconfig":        "Config reference",
-	"architecture/keycloak-bootstrap.md":                 "Keycloak setup",
-	"architecture/hetzner-hcloud-vpn-cluster.md":         "VPN cluster on Hetzner",
-	"architecture/netbird-vpn-architecture.md":           "NetBird and VPN clusters",
-	"setup/local-k0s.md#reach-the-cluster-from-your-lan": "Reach the cluster from your LAN",
-}
-
-// docsLink goes in a question group's description: the page's title, as a link terminals open on
-// Ctrl/Cmd+click. A terminal without link support shows just the title.
+// docsLink goes in a question group's description: the page's address, which terminals open on
+// click, and which stays readable where they don't.
 func docsLink(path string) string {
-	title, ok := docsPages[path]
-	if !ok {
-		title = path
-	}
-	return "Docs: " + ui.Link(docsBaseURL+path, title+" ↗")
+	return "Docs: " + ui.Link(docsBaseURL+path)
 }
 
 const (
@@ -1518,6 +1507,9 @@ func promptSteps(cfg *PromptedConfig) []string {
 	if !isLocalK3d(cfg) {
 		steps = append(steps, stepSecurity)
 	}
+	if backupsAsked(cfg) {
+		steps = append(steps, stepBackups)
+	}
 	steps = append(steps, stepGit)
 	if !isLocalK3d(cfg) {
 		steps = append(steps, stepObmondo)
@@ -1544,7 +1536,18 @@ func (s *promptSession) beginStep(step string) {
 	if step == s.lastStep {
 		return
 	}
+	s.endStep()
 	s.lastStep = step
 	fmt.Println()
 	fmt.Println(stepHeader(s.cfg, step))
+}
+
+// endStep shows what the step that's open came to, under its header: its forms cleared themselves
+// when answered.
+func (s *promptSession) endStep() {
+	width := ui.BoxContentWidth()
+	for _, row := range stepSummary(s.cfg, s.lastStep) {
+		fmt.Println(fitSummaryLine(strings.TrimPrefix(row, "  "), width))
+	}
+	s.lastStep = ""
 }

@@ -86,6 +86,11 @@ type (
 		// Additional SSH known hosts.
 		// Merged with known hosts of common Git repo hosting providers (like Azure DevOps, GitLab etc.)
 		KnownHosts []string `yaml:"knownHosts"`
+
+		// DisableGitHubApp stops clusteraid from logging in to GitHub for this repo: you add the
+		// deploy keys and merge the pull requests yourself. config generate sets it when you pick
+		// another Git server, or GitHub can't be reached in the Git step.
+		DisableGitHubApp bool `yaml:"disableGitHubApp"`
 	}
 
 	// The KubeAid repo clusteraid installs from, and your kubeaid-config repo.
@@ -413,6 +418,38 @@ type (
 	DisasterRecoveryConfig struct {
 		VeleroBackupsBucketName        string `yaml:"veleroBackupsBucketName"`
 		SealedSecretsBackupsBucketName string `yaml:"sealedSecretsBackupsBucketName"`
+
+		// SealedSecretsBackupsEndpoint is the URL of the S3 store holding the sealed-secrets
+		// bucket, such as https://s3.example.com. Empty means AWS. Its keys are in secrets.yaml,
+		// under disasterRecovery.sealedSecretsBackups.
+		SealedSecretsBackupsEndpoint string `yaml:"sealedSecretsBackupsEndpoint" validate:"omitempty,url"`
+
+		// SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means
+		// us-east-1, which most S3 stores other than AWS accept.
+		SealedSecretsBackupsRegion string `yaml:"sealedSecretsBackupsRegion"`
+
+		// DatabaseBackups is where the Postgres databases ClusterAid sets up, Keycloak's and
+		// NetBird's, keep their backups. Its keys are in secrets.yaml, under
+		// disasterRecovery.databaseBackups.
+		DatabaseBackups *DatabaseBackupsConfig `yaml:"databaseBackups"`
+	}
+
+	// DatabaseBackupsConfig is the bucket each database backs up to, in its own folder
+	// cnpg/<instance>/: point-in-time backups (base backups and WAL) in revision-N/, and
+	// nightly dumps in logical_backups/.
+	DatabaseBackupsConfig struct {
+		// Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.
+		Endpoint string `yaml:"endpoint" validate:"omitempty,url"`
+
+		BucketName string `yaml:"bucketName" validate:"required"`
+
+		// Region is the bucket's region. Empty means us-east-1.
+		Region string `yaml:"region"`
+
+		// Revisions is the point-in-time folder, revision-N, each database archives into,
+		// by instance name (keycloak, netbird). A database missing here uses 1. Recovery
+		// raises it, because a new database refuses to archive into a folder that holds backups.
+		Revisions map[string]int `yaml:"revisions" validate:"dive,gte=0"`
 	}
 
 	SSHKeyPairConfig struct {

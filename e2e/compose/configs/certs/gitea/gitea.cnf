@@ -4,5 +4,6 @@ keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
 subjectAltName = @alt_names
 
 [alt_names]
-DNS.1 = enableitdk-gitea
+DNS.1 = gitea
 DNS.2 = localhost
+IP.1 = 127.0.0.1

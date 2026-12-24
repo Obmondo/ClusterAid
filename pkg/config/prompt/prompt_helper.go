@@ -25,68 +25,34 @@ import (
 
 // printSummary renders the configuration summary box, in sections, before "Looks good?".
 func printSummary(cfg *PromptedConfig, state *promptState) {
-	provider := cfg.CloudProvider
-	switch {
-	case isLocalK0s(cfg):
-		provider = constants.CloudProviderLocalK0sLabel + " (" + constants.CloudProviderLocalK0sDescription + ")"
-	case isLocal(cfg):
-		provider = constants.CloudProviderLocalLabel + " (" + constants.CloudProviderLocalDescription + ")"
-	}
-	name := cfg.ClusterName
-	if cfg.ClusterType == constants.ClusterTypeVPN {
-		name += " (VPN cluster)"
-	}
-
-	lines := []string{
-		summarySection("Cluster"),
-		summaryRow("Name", name),
-		summaryRow("Provider", provider),
-	}
-	lines = append(lines, indentLines(prompterForProvider(cfg.CloudProvider).SummaryLines(cfg))...)
+	lines := []string{summarySection("Cluster")}
+	lines = append(lines, clusterRows(cfg)...)
+	lines = append(lines, providerRows(cfg)...)
 	lines = append(lines,
 		summaryRow("Kubernetes", cfg.K8sVersion),
 		summaryRow("KubeAid", kubeAidSummary(cfg)),
 	)
 	if state != nil && state.ObmondoSupport {
-		lines = append(lines, summaryRow("Obmondo", yesNo(obmondoSupportEnabled(cfg))))
+		lines = append(lines, obmondoRow(cfg))
 	}
 
-	var network []string
-	switch cfg.ClusterType {
-	case constants.ClusterTypeVPN:
-		network = []string{
-			fmt.Sprintf("  Keycloak DNS:  %s", cfg.KeycloakDNS),
-			fmt.Sprintf("  NetBird DNS:   %s", cfg.NetBirdDNS),
-			fmt.Sprintf("  CP endpoint:   %s", cfg.ControlPlaneEndpoint),
-			fmt.Sprintf("  ACME email:    %s", cfg.ACMEEmail),
-		}
-	case constants.ClusterTypeWorkload:
-		network = workloadNetBirdSummaryLines(cfg)
-	}
-	if len(network) > 0 {
+	if network := append(networkRows(cfg), lockdownRows(cfg)...); len(network) > 0 {
 		lines = append(lines, "", summarySection("Network"))
-		lines = append(lines, indentLines(network)...)
+		lines = append(lines, network...)
 	}
 
-	if cfg.VulnerabilityScanning != nil && cfg.RuntimeDetection != nil {
-		lines = append(lines, "", summarySection("Security"),
-			summaryRow("Risk scans", yesNo(*cfg.VulnerabilityScanning)),
-			summaryRow("Tetragon", yesNo(*cfg.RuntimeDetection)),
-		)
+	if security := securityRows(cfg); len(security) > 0 {
+		lines = append(lines, "", summarySection("Security"))
+		lines = append(lines, security...)
 	}
 
-	pushKey := cfg.SSHKeyPath
-	switch {
-	case cfg.UseSSHAgent && cfg.AgentPushKey != "":
-		pushKey = "SSH agent: " + keyLabel(cfg.AgentPushKey)
-	case cfg.UseSSHAgent:
-		pushKey = "SSH agent"
+	if backupsAsked(cfg) {
+		lines = append(lines, "", summarySection("Backups"))
+		lines = append(lines, backupsRows(cfg)...)
 	}
-	lines = append(lines, "", summarySection("Git"),
-		summaryRow("Config repo", cfg.KubeaidConfigForkURL),
-		summaryRow("ArgoCD key", cfg.KubeaidConfigDeployKeyPath),
-		summaryRow("Push key", pushKey),
-	)
+
+	lines = append(lines, "", summarySection("Git"))
+	lines = append(lines, gitRows(cfg)...)
 
 	// A mesh set in general.yaml shows under Network, so the hint is only for a cluster without one.
 	if isLocalK3d(cfg) && !cfg.NetBirdBlockEnabled() {
@@ -99,6 +65,93 @@ func printSummary(cfg *PromptedConfig, state *promptState) {
 	}
 	fmt.Println()
 	fmt.Println(ui.RenderBox(lipgloss.NewStyle().Bold(true).Render("Review your config"), ui.Accent, lines...))
+}
+
+// stepSummary is what a step's answers came to, in the review box's words. It's printed under the
+// step's header once the step is done, since a form clears itself when answered.
+func stepSummary(cfg *PromptedConfig, step string) []string {
+	if title := providerStepTitle(cfg.CloudProvider); title != "" && step == title {
+		return providerRows(cfg)
+	}
+	switch step {
+	case stepBasics:
+		return clusterRows(cfg)
+	case stepVPN, stepNetBird:
+		return networkRows(cfg)
+	case stepSecurity:
+		// Lockdown is asked in this step, though the review box lists it with the mesh.
+		return append(lockdownRows(cfg), securityRows(cfg)...)
+	case stepBackups:
+		return backupsRows(cfg)
+	case stepGit:
+		return gitRows(cfg)
+	case stepObmondo:
+		return []string{obmondoRow(cfg)}
+	}
+	return nil
+}
+
+func clusterRows(cfg *PromptedConfig) []string {
+	provider := cfg.CloudProvider
+	switch {
+	case isLocalK0s(cfg):
+		provider = constants.CloudProviderLocalK0sLabel + " (" + constants.CloudProviderLocalK0sDescription + ")"
+	case isLocal(cfg):
+		provider = constants.CloudProviderLocalLabel + " (" + constants.CloudProviderLocalDescription + ")"
+	}
+	name := cfg.ClusterName
+	if cfg.ClusterType == constants.ClusterTypeVPN {
+		name += " (VPN cluster)"
+	}
+	return []string{summaryRow("Name", name), summaryRow("Provider", provider)}
+}
+
+func providerRows(cfg *PromptedConfig) []string {
+	return indentLines(prompterForProvider(cfg.CloudProvider).SummaryLines(cfg))
+}
+
+func networkRows(cfg *PromptedConfig) []string {
+	switch cfg.ClusterType {
+	case constants.ClusterTypeVPN:
+		return indentLines([]string{
+			fmt.Sprintf("  Keycloak DNS:  %s", cfg.KeycloakDNS),
+			fmt.Sprintf("  NetBird DNS:   %s", cfg.NetBirdDNS),
+			fmt.Sprintf("  CP endpoint:   %s", cfg.ControlPlaneEndpoint),
+			fmt.Sprintf("  ACME email:    %s", cfg.ACMEEmail),
+		})
+	case constants.ClusterTypeWorkload:
+		return indentLines(workloadNetBirdSummaryLines(cfg))
+	}
+	return nil
+}
+
+func securityRows(cfg *PromptedConfig) []string {
+	if cfg.VulnerabilityScanning == nil || cfg.RuntimeDetection == nil {
+		return nil
+	}
+	return []string{
+		summaryRow("Risk scans", yesNo(*cfg.VulnerabilityScanning)),
+		summaryRow("Tetragon", yesNo(*cfg.RuntimeDetection)),
+	}
+}
+
+func gitRows(cfg *PromptedConfig) []string {
+	pushKey := cfg.SSHKeyPath
+	switch {
+	case cfg.UseSSHAgent && cfg.AgentPushKey != "":
+		pushKey = "SSH agent: " + keyLabel(cfg.AgentPushKey)
+	case cfg.UseSSHAgent:
+		pushKey = "SSH agent"
+	}
+	return []string{
+		summaryRow("Config repo", cfg.KubeaidConfigForkURL),
+		summaryRow("ArgoCD key", cfg.KubeaidConfigDeployKeyPath),
+		summaryRow("Push key", pushKey),
+	}
+}
+
+func obmondoRow(cfg *PromptedConfig) string {
+	return summaryRow("Obmondo", yesNo(obmondoSupportEnabled(cfg)))
 }
 
 // summaryRow lines its value up with the providers' SummaryLines, once those are indented.
@@ -163,15 +216,23 @@ func workloadNetBirdSummaryLines(cfg *PromptedConfig) []string {
 		fmt.Sprintf("  Mesh domain:   %s", cfg.NetBirdDNSZone),
 		fmt.Sprintf("  NetBird key:   %s", netbirdKey),
 	}
-	if cfg.LockdownSet() {
-		lockdown := "no"
-		if cfg.LockdownValue() {
-			lockdown = "yes — Host Firewall (CCNP) after bootstrap"
-		}
-		lines = append(lines, fmt.Sprintf("  Lockdown:      %s", lockdown))
-	}
-
 	return lines
+}
+
+// lockdownRows is the Lockdown answer, for a workload cluster in the mesh : without the mesh it isn't
+// asked, and a value left from an earlier pass doesn't apply.
+func lockdownRows(cfg *PromptedConfig) []string {
+	if cfg.ClusterType != constants.ClusterTypeWorkload || !cfg.NetBirdBlockEnabled() || !cfg.LockdownSet() {
+		return nil
+	}
+	return []string{summaryRow("Lockdown", lockdownSummary(cfg))}
+}
+
+func lockdownSummary(cfg *PromptedConfig) string {
+	if cfg.LockdownValue() {
+		return "yes — Host Firewall (CCNP) after bootstrap"
+	}
+	return "no"
 }
 
 // configuredSSHKeyPath reports whether general.yaml already answers a key path

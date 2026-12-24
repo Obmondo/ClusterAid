@@ -6,6 +6,7 @@
 package k0s
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"gopkg.in/yaml.v2"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdAPI "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
@@ -52,10 +54,13 @@ type k0sctlConfigValues struct {
 
 // k0s's default service and pod CIDRs come first. When this machine's addresses are inside one,
 // the kubelet's serving certificate is never approved, and logs, exec and port-forward fail : the
-// next free one is used instead.
+// next free one is used instead. Only the networks there are now count, so the others are outside
+// the pools Docker takes its networks from later, 172.17.0.0/16 to 172.31.0.0/16 and
+// 192.168.0.0/16 : 198.18.0.0/15 is reserved for network tests, and the last ones are in the
+// 192.168.240.0/20 Docker takes last.
 var (
-	serviceCIDRs = []string{"10.96.0.0/12", "172.31.0.0/16", "192.168.252.0/22"}
-	podCIDRs     = []string{"10.244.0.0/16", "172.30.0.0/16", "192.168.248.0/22"}
+	serviceCIDRs = []string{"10.96.0.0/12", "198.18.0.0/16", "192.168.252.0/22"}
+	podCIDRs     = []string{"10.244.0.0/16", "198.19.0.0/16", "192.168.248.0/22"}
 )
 
 // hostNetworksFn returns the networks of this machine's addresses. Tests replace it.
@@ -99,10 +104,24 @@ var releaseURL = "https://github.com/k0sproject/k0s/releases/tag/"
 // Release returns the k0s version for cluster.k8sVersion: its newest k0s build, as k0s rebuilds a
 // patch as +k0s.1, +k0s.2 for fixes of its own. k0s releases every Kubernetes patch, a few days
 // after upstream : a patch it hasn't released yet is an error naming it. Config validation already
-// refused a .0, which k0s doesn't release. When GitHub can't
-// be reached, k0sctl's download says what's wrong.
-func Release(ctx context.Context) (string, error) {
+// refused a .0, which k0s doesn't release. When GitHub can't be reached, k0sctl's download says
+// what's wrong.
+//
+// installed is the k0s version on this machine, or "". When it's a later build of the same patch
+// than GitHub showed, as when GitHub couldn't be reached, it's kept : k0sctl refuses a downgrade.
+func Release(ctx context.Context, installed string) (string, error) {
 	k8sVersion := config.ParsedGeneralConfig.Cluster.K8sVersion
+	k0sVersion, err := newestBuild(ctx, k8sVersion)
+	if err != nil {
+		return "", err
+	}
+	if build(installed, k8sVersion) > build(k0sVersion, k8sVersion) {
+		return installed, nil
+	}
+	return k0sVersion, nil
+}
+
+func newestBuild(ctx context.Context, k8sVersion string) (string, error) {
 	k0sVersion := k8sVersion + "+k0s.0"
 
 	found, err := released(ctx, k0sVersion)
@@ -123,6 +142,20 @@ func Release(ctx context.Context) (string, error) {
 		}
 		k0sVersion = next
 	}
+}
+
+// build is the k0s build of k0sVersion, the 1 of v1.36.8+k0s.1, or -1 when k0sVersion isn't a
+// build of k8sVersion.
+func build(k0sVersion, k8sVersion string) int {
+	number, found := strings.CutPrefix(k0sVersion, k8sVersion+"+k0s.")
+	if !found {
+		return -1
+	}
+	parsed, err := strconv.Atoi(number)
+	if err != nil {
+		return -1
+	}
+	return parsed
 }
 
 // NewestReleasedPatch returns k8sVersion when k0s has released it, else the newest patch of its
@@ -262,6 +295,9 @@ func WriteKubeconfigs(kubeconfig []byte) error {
 	if err := clientcmd.WriteToFile(*kubeConfig, hostPath); err != nil {
 		return fmt.Errorf("writing k0s kubeconfig to %s: %w", hostPath, err)
 	}
+	if err := recordCA(kubeConfig); err != nil {
+		return err
+	}
 
 	lanPath := constants.OutputPathManagementClusterLANKubeconfig
 	lanAddress := config.ParsedGeneralConfig.Cloud.Local.LANAddress
@@ -334,6 +370,71 @@ func EnsureInotifyLimits(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("writing %s: %w", SysctlConfPath, err)
 	}
 	return true, nil
+}
+
+// CAPath is the CA of the k0s cluster on this machine. Every k0s install makes a new one.
+const CAPath = "/var/lib/k0s/pki/ca.crt"
+
+// recordCA keeps the cluster's CA, from the kubeconfig k0sctl fetched, for IsInstalledCluster.
+func recordCA(kubeConfig *clientcmdAPI.Config) error {
+	for _, cluster := range kubeConfig.Clusters {
+		if len(cluster.CertificateAuthorityData) == 0 {
+			continue
+		}
+		//nolint:gosec // a CA certificate isn't secret
+		if err := os.WriteFile(constants.OutputPathLocalK0sCA, cluster.CertificateAuthorityData, 0o644); err != nil {
+			return fmt.Errorf("writing k0s CA to %s: %w", constants.OutputPathLocalK0sCA, err)
+		}
+		return nil
+	}
+	// A CA kept for an earlier cluster would tell this one apart from itself.
+	if err := os.Remove(constants.OutputPathLocalK0sCA); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing old k0s CA %s: %w", constants.OutputPathLocalK0sCA, err)
+	}
+	return nil
+}
+
+// Tests replace it.
+var machineCAFn = machineCA
+
+// machineCA reads CAPath, as root when this user can't, or returns nil when there's none.
+func machineCA(ctx context.Context) ([]byte, error) {
+	ca, err := os.ReadFile(CAPath)
+	switch {
+	case err == nil:
+		return ca, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case !errors.Is(err, fs.ErrPermission):
+		return nil, fmt.Errorf("reading k0s CA %s: %w", CAPath, err)
+	}
+	if err := EnsureSudo(ctx); err != nil {
+		return nil, err
+	}
+	command := exec.CommandContext(ctx, "sudo", "-n", "cat", CAPath)
+	ca, err = command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("reading k0s CA %s as root: %w", CAPath, err)
+	}
+	return ca, nil
+}
+
+// IsInstalledCluster tells whether the k0s cluster on this machine is the one this config
+// installed, by its CA. With no CA kept, as for a cluster installed before clusteraid kept it, or
+// none on this machine, it can't tell, and says so with known false.
+func IsInstalledCluster(ctx context.Context) (same, known bool, err error) {
+	kept, err := os.ReadFile(constants.OutputPathLocalK0sCA)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("reading k0s CA %s: %w", constants.OutputPathLocalK0sCA, err)
+	}
+	onMachine, err := machineCAFn(ctx)
+	if err != nil || onMachine == nil {
+		return false, false, err
+	}
+	return bytes.Equal(bytes.TrimSpace(kept), bytes.TrimSpace(onMachine)), true, nil
 }
 
 // asRoot runs a command as root, with stdin as its input : directly as root, else with sudo,

@@ -243,7 +243,8 @@ func TestLocalK0s_PromptFlow(t *testing.T) {
 	c.acceptDefault()
 
 	c.expectString("[4/7]")
-	c.expectString("Who gets a kubeconfig for the cluster?")
+	c.expectString("Who should reach the cluster's API?")
+	c.expectString("this picks who gets a kubeconfig")
 	c.acceptDefault()
 
 	c.expectString("[5/7]")
@@ -724,7 +725,7 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 	// NetBird mesh: workload clusters choose whether to join. Yes →
 	// collect the Management URL, mesh domain and operator service-user token.
 
-	c.expectString("[3/7]")
+	c.expectString("[3/8]")
 	c.expectString("joining a NetBird mesh")
 	c.send("y\r")
 	c.expectString("NetBird Management URL")
@@ -758,8 +759,21 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 	c.expectString("Enable runtime detection (Tetragon)?")
 	c.acceptDefault()
 
+	// Backups: a workload cluster has no databases, so only the sealed-secrets bucket.
+	c.expectString("[6/8]")
+	c.expectString("Set up backups now?")
+	c.send("y\r")
+	c.expectString("Sealed-secrets bucket")
+	c.sendLine("http://192.168.0.10:9000")
+	c.expectString("Bucket")
+	c.sendLine("e2e-sealed-secrets")
+	c.expectString("Access key ID")
+	c.sendLine("e2e-key-id")
+	c.expectString("Secret access key")
+	c.sendLine("e2e-key-secret")
+
 	// Git/SSH.
-	c.expectString("[6/7]")
+	c.expectString("[7/8]")
 	c.expectString("Your kubeaid-config repo")
 	c.sendLine("git@github.com:e2e/kubeaid-config.git")
 
@@ -775,7 +789,7 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 	c.expectString("Looks good?")
 	c.acceptDefault()
 
-	c.expectString("[7/7]")
+	c.expectString("[8/8]")
 	c.expectString("Do you want Obmondo support?")
 	c.send("y\r")
 	c.expectString("Obmondo mTLS cert path:")
@@ -797,6 +811,13 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 	assert.Contains(t, general, "monitoring: true")
 	assert.Contains(t, general, "certPath: "+certPath)
 	assert.Contains(t, general, "keyPath: "+keyPath)
+
+	// Backups.
+	assert.Contains(t, general, `sealedSecretsBackupsBucketName: "e2e-sealed-secrets"`)
+	assert.Contains(t, general, `sealedSecretsBackupsEndpoint: "http://192.168.0.10:9000"`)
+	assert.NotContains(t, general, "databaseBackups", "a workload cluster isn't asked for the databases' bucket")
+	assert.Contains(t, secrets, `accessKeyID: "e2e-key-id"`)
+	assert.Contains(t, secrets, `secretAccessKey: "e2e-key-secret"`)
 
 	// Git / forks.
 	assert.Contains(t, general, "sshUsername: git")

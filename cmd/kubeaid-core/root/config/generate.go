@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/huh"
 	"github.com/spf13/cobra"
 
+	"github.com/Obmondo/clusteraid/cmd/kubeaid-core/root/cluster"
 	"github.com/Obmondo/clusteraid/pkg/config/clusterdir"
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/config/prompt"
@@ -40,8 +41,9 @@ var GenerateCmd = &cobra.Command{
 hosts when applicable, Git / KubeAid fork URLs, etc.) and writes the
 resulting general.yaml and secrets.yaml under --configs-directory.
 
-cluster bootstrap consumes the files produced here; run config generate
-first, review the output, then bootstrap.`,
+cluster bootstrap consumes the files produced here. At the end, config
+generate offers to bootstrap straight away, which reuses its GitHub login;
+pick Later to review the files, run config check, then bootstrap.`,
 
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -78,7 +80,9 @@ first, review the output, then bootstrap.`,
 		// the cluster and a replaced name moves the files.
 		setup.RelocateLogFile(ctx, clusterdir.LogsDirForConfigs(written.ConfigsDirectory))
 
-		fmt.Fprint(os.Stderr, prompt.NextSteps(written)) //nolint:forbidigo
+		if prompt.Finish(written) {
+			return cluster.Bootstrap(ctx, written.ConfigsDirectory, written.ClusterName)
+		}
 		return nil
 	},
 }

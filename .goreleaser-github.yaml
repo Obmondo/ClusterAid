@@ -104,3 +104,7 @@ nfpms:
     license: Apache-2.0
     formats: ["deb", "rpm", "apk", "archlinux"]
     mtime: "{{ .CommitDate }}"
+
+release:
+  # Marks a tag with a suffix, like vX.Y.Z-rc.N, as a pre-release, as the create-release job does.
+  prerelease: auto

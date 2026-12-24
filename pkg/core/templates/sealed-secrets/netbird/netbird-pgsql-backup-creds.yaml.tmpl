@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  {{- /* Point-in-time backups: kubeaid-addons' ObjectStore reads this Secret. */}}
+  name: netbird-pgsql-backup-creds
+  namespace: netbird
+  labels:
+    kubeaid.io/managed-by: kubeaid
+type: Opaque
+stringData:
+  ACCESS_KEY_ID: {{ .NetBirdDatabaseBackup.AccessKeyID | quote }}
+  ACCESS_SECRET_KEY: {{ .NetBirdDatabaseBackup.SecretAccessKey | quote }}

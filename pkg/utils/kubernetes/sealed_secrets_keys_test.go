@@ -5,8 +5,7 @@ package kubernetes
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,23 +163,29 @@ const sealedSecretsKeysBackup = `{"apiVersion":"v1","data":{"tls.crt":"ZHVtbXktY
 {"apiVersion":"v1","data":{"tls.crt":"ZHVtbXktY2VydA==","tls.key":"ZHVtbXkta2V5"},"kind":"Secret","metadata":{"creationTimestamp":"2026-12-01T00:00:00Z","labels":{"sealedsecrets.bitnami.com/sealed-secrets-key":"active"},"name":"sealed-secrets-keyfghij","namespace":"sealed-secrets","resourceVersion":"1002","uid":"00000000-0000-0000-0000-000000000002"},"type":"kubernetes.io/tls"}
 `
 
-func TestRestoreSealedSecretsKeysFromDir(t *testing.T) {
+func TestRestoreSealedSecretsKeys(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		fileName string
+		name    string
+		backups []SealedSecretsKeyBackup
 	}{
-		{name: "S3 download: gunzipped, still named .gz", fileName: "20261201.gz"},
-		{name: "Azure download: .gz swapped for .yaml", fileName: "20261201.yaml"},
+		{
+			name:    "one backup, two keys",
+			backups: []SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte(sealedSecretsKeysBackup)}},
+		},
+		{
+			name: "a later backup holding the same keys replaces them",
+			backups: []SealedSecretsKeyBackup{
+				{Name: "20261130.gz", Content: []byte(strings.ReplaceAll(sealedSecretsKeysBackup, "ZHVtbXkta2V5", "b2xkLWtleQ=="))},
+				{Name: "20261201.gz", Content: []byte(sealedSecretsKeysBackup)},
+			},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			dirPath := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dirPath, tc.fileName), []byte(sealedSecretsKeysBackup), 0o600))
 
 			scheme := runtime.NewScheme()
 			require.NoError(t, coreV1.AddToScheme(scheme))
@@ -196,10 +201,11 @@ func TestRestoreSealedSecretsKeysFromDir(t *testing.T) {
 				}).
 				Build()
 
-			require.NoError(t, RestoreSealedSecretsKeysFromDir(context.Background(), clusterClient, dirPath))
+			require.NoError(t, RestoreSealedSecretsKeys(context.Background(), clusterClient, tc.backups))
 
-			assert.Equal(t, []string{"", ""}, createdResourceVersions,
-				"each key should be created once, without the backed up resourceVersion")
+			for _, version := range createdResourceVersions {
+				assert.Empty(t, version, "each key is created without the backed up resourceVersion")
+			}
 
 			for _, name := range []string{"sealed-secrets-keyabcde", "sealed-secrets-keyfghij"} {
 				key := &coreV1.Secret{}
@@ -400,4 +406,14 @@ func TestEnsureSealedSecretsHealthy_ReinstallFailsToFix_ReturnsDiagnostic(t *tes
 	assert.Contains(t, err.Error(), "not Ready after reinstall")
 	assert.Contains(t, err.Error(), "NOT FOUND",
 		"rich diagnostic should call out the missing Deployment")
+}
+
+func TestRestoreSealedSecretsKeys_NamesTheBackupThatFailed(t *testing.T) {
+	t.Parallel()
+
+	err := RestoreSealedSecretsKeys(context.Background(), newFakeClient(t),
+		[]SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte("{not json")}})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "20261201.gz")
 }

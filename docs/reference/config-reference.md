@@ -31,8 +31,10 @@
 - [CanonicalUbuntuImage](#canonicalubuntuimage)
 - [CloudConfig](#cloudconfig)
 - [ClusterConfig](#clusterconfig)
+- [DatabaseBackupsConfig](#databasebackupsconfig)
 - [DeployKeysConfig](#deploykeysconfig)
 - [DisasterRecoveryConfig](#disasterrecoveryconfig)
+- [DisasterRecoveryCredentials](#disasterrecoverycredentials)
 - [FileConfig](#fileconfig)
 - [FirewallConfig](#firewallconfig)
 - [FirewallPort](#firewallport)
@@ -71,6 +73,7 @@
 - [NetBirdCredentials](#netbirdcredentials)
 - [NodeGroup](#nodegroup)
 - [OpenIDProviderSSHKeyPairConfig](#openidprovidersshkeypairconfig)
+- [S3Credentials](#s3credentials)
 - [SSHKeyPairConfig](#sshkeypairconfig)
 - [SecretsConfig](#secretsconfig)
 - [SecurityConfig](#securityconfig)
@@ -450,6 +453,19 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 | additionalUsers | [][`UserConfig`](#userconfig) |  | Other than the root user, addtional users that you would like to be created in each node.<br>NOTE : Currently, we can't register additional SSH key-pairs against the root user.<br> |
 | argoCD | [`ArgoCDConfig`](#argocdconfig) |  | ArgoCD specific details.<br> |
 
+## DatabaseBackupsConfig
+
+<p>DatabaseBackupsConfig is the bucket each database backs up to, in its own folder
+cnpg/<instance>/: point-in-time backups (base backups and WAL) in revision-N/, and
+nightly dumps in logical_backups/.</p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| endpoint | `string` |  | Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.<br> |
+| bucketName | `string` |  |  |
+| region | `string` |  | Region is the bucket's region. Empty means us-east-1.<br> |
+| revisions | `map[string]int` |  | Revisions is the point-in-time folder, revision-N, each database archives into,<br>by instance name (keycloak, netbird). A database missing here uses 1. Recovery<br>raises it, because a new database refuses to archive into a folder that holds backups.<br> |
+
 ## DeployKeysConfig
 
 <p></p>
@@ -467,6 +483,18 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 |-------|------|---------|-------------|
 | veleroBackupsBucketName | `string` |  |  |
 | sealedSecretsBackupsBucketName | `string` |  |  |
+| sealedSecretsBackupsEndpoint | `string` |  | SealedSecretsBackupsEndpoint is the URL of the S3 store holding the sealed-secrets<br>bucket, such as https://s3.example.com. Empty means AWS. Its keys are in secrets.yaml,<br>under disasterRecovery.sealedSecretsBackups.<br> |
+| sealedSecretsBackupsRegion | `string` |  | SealedSecretsBackupsRegion is the sealed-secrets bucket's region. Empty means<br>us-east-1, which most S3 stores other than AWS accept.<br> |
+| databaseBackups | [`DatabaseBackupsConfig`](#databasebackupsconfig) |  | DatabaseBackups is where the Postgres databases ClusterAid sets up, Keycloak's and<br>NetBird's, keep their backups. Its keys are in secrets.yaml, under<br>disasterRecovery.databaseBackups.<br> |
+
+## DisasterRecoveryCredentials
+
+<p>DisasterRecoveryCredentials holds the keys for the backup buckets.</p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| sealedSecretsBackups | [`S3Credentials`](#s3credentials) |  | SealedSecretsBackups reads the sealed-secrets key backups. With no encryption on<br>those backups, these keys are the only lock on them.<br> |
+| databaseBackups | [`S3Credentials`](#s3credentials) |  | DatabaseBackups writes the database backups, and reads them back in a recovery.<br> |
 
 ## FileConfig
 
@@ -532,6 +560,7 @@ We enforce the user to use SSH, for authenticating to the Git server.</p>
 | caBundlePath | `string` |  |  |
 | sshUsername | `string` | git | SSH username.<br> |
 | knownHosts | []`string` |  | Additional SSH known hosts.<br>Merged with known hosts of common Git repo hosting providers (like Azure DevOps, GitLab etc.)<br> |
+| disableGitHubApp | `bool` |  | DisableGitHubApp stops clusteraid from logging in to GitHub for this repo: you add the<br>deploy keys and merge the pull requests yourself. config generate sets it when you pick<br>another Git server, or GitHub can't be reached in the Git step.<br> |
 | privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for SSH connections, like those to Hetzner bare-metal<br>servers) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
 | useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
 
@@ -883,6 +912,15 @@ KeycloakCredentials.</p>
 | privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for SSH connections, like those to Hetzner bare-metal<br>servers) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
 | useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
 
+## S3Credentials
+
+<p>S3Credentials is an access key for a bucket on any S3 store.</p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| accessKeyID | `string` |  |  |
+| secretAccessKey | `string` |  |  |
+
 ## SSHKeyPairConfig
 
 <p></p>
@@ -904,6 +942,7 @@ KeycloakCredentials.</p>
 | keycloak | [`KeycloakCredentials`](#keycloakcredentials) |  |  |
 | netbird | [`NetBirdCredentials`](#netbirdcredentials) |  |  |
 | acme | [`ACMECredentials`](#acmecredentials) |  |  |
+| disasterRecovery | [`DisasterRecoveryCredentials`](#disasterrecoverycredentials) |  |  |
 
 ## SecurityConfig
 

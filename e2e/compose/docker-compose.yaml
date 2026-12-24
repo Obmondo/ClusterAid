@@ -1,4 +1,4 @@
-name: enableitdk-gitea
+name: clusteraid-e2e
 
 x-gitea-healthcheck: &gitea-healthcheck
   healthcheck:
@@ -8,19 +8,19 @@ x-gitea-healthcheck: &gitea-healthcheck
     retries: 3
 
 services:
-  enableitdk-gitea:
-    container_name: enableitdk-gitea
-    image: gitea/gitea:1.22.1-rootless
+  gitea:
+    container_name: clusteraid-e2e-gitea
+    image: gitea/gitea:28.5.0-rootless
     networks:
       - k3d-management-cluster
-    hostname: enableitdk-gitea
+    hostname: gitea
     environment:
       # Controls access to the installation page.
       # When set to true, the installation page is not accessible.
       GITEA__security__INSTALL_LOCK: true
     volumes:
       - type: bind
-        source: ./configs/gitea/enableitdk/app.ini
+        source: ./configs/gitea/app.ini
         target: /etc/gitea/app.ini
       - ./configs/certs/gitea/gitea.crt:/etc/ssl/certs/gitea.crt:ro
       - ./configs/certs/gitea/gitea.key:/etc/ssl/private/gitea.key:ro
@@ -28,14 +28,60 @@ services:
       - bash
       - -c
       - |
+        # Gitea makes RSA, ECDSA and ed25519 host keys when none of its configured ones exist:
+        # create the one ed25519 key it is configured with first, so it offers no other.
+        mkdir -p /var/lib/gitea/ssh
+        [ -f /var/lib/gitea/ssh/gitea.ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f /var/lib/gitea/ssh/gitea.ed25519
         gitea migrate
         gitea admin user create \
-          --email anantharam@obmondo.com --username anantharam --password password \
-          --admin
+          --email e2e-admin@example.com --username e2e-admin --password password \
+          --admin --must-change-password=false
         exec /usr/local/bin/docker-entrypoint.sh
     ports:
       - 3000:3000
+      # Gitea's own SSH server : clusteraid pushes and Argo CD clones over it.
+      - 2222:2222
     <<: *gitea-healthcheck
+
+  # An S3 store outside the clusters, which survives deleting them: recovery tests keep Sealed
+  # Secrets key backups and CloudNativePG backups in it. Clusters reach it on the host's address,
+  # like Gitea.
+  rustfs:
+    container_name: clusteraid-e2e-rustfs
+    image: rustfs/rustfs:1.1.0
+    networks:
+      - k3d-management-cluster
+    hostname: rustfs
+    environment:
+      RUSTFS_ACCESS_KEY: e2e-access-key
+      RUSTFS_SECRET_KEY: e2e-secret-key # betterleaks:allow : the throwaway RustFS in e2e/compose
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: :9000
+      # RustFS refuses server-side encryption, which barman asks for, without a master key: a
+      # base64-encoded 32-byte key.
+      RUSTFS_SSE_S3_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= # 32 zero bytes: any 32-byte key works, and this one can't pass for a real one
+    volumes:
+      - rustfs-data:/data
+    ports:
+      - ${E2E_S3_PORT:-9000}:9000
+    # Healthy once both buckets the tests use exist : it creates them when they don't, so the
+    # stack needs no one-shot service, which `docker compose up --wait` counts as a failure.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          s3() { curl -sf -o /dev/null --aws-sigv4 aws:amz:us-east-1:s3 --user "$$RUSTFS_ACCESS_KEY:$$RUSTFS_SECRET_KEY" "$$@" "http://localhost:9000/$$bucket"; } # betterleaks:allow : env vars of the throwaway RustFS, not credentials
+          for bucket in e2e-backups e2e-sealed-secrets; do
+            s3 --head || s3 -X PUT || exit 1
+          done
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
 
 networks:
   k3d-management-cluster:
+
+volumes:
+  rustfs-data:

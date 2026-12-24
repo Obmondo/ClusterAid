@@ -596,23 +596,32 @@ type deletionPrompt struct {
 	description string
 	question    string
 	affirmative string
+
+	// The answer that keeps it. Empty means "No, keep it".
+	negative string
 }
 
 // Defaults to no.
 func askToDelete(prompt deletionPrompt) (bool, error) {
+	negative := prompt.negative
+	if negative == "" {
+		negative = "No, keep it"
+	}
+
 	agreed := false
-	err := ui.NewForm(
-		huh.NewGroup(
-			huh.NewNote().
-				Title(prompt.title).
-				Description(prompt.description),
-			ui.NewConfirm().
-				Title(prompt.question).
-				Affirmative(prompt.affirmative).
-				Negative("No, keep it").
-				Value(&agreed),
-		),
-	).Run()
+	confirm := ui.NewConfirm().
+		Title(prompt.question).
+		Affirmative(prompt.affirmative).
+		Negative(negative).
+		Value(&agreed)
+
+	// Without a title, what's to be deleted was shown before the question.
+	fields := []huh.Field{confirm}
+	if prompt.title != "" {
+		fields = []huh.Field{huh.NewNote().Title(prompt.title).Description(prompt.description), confirm}
+	}
+
+	err := ui.NewForm(huh.NewGroup(fields...)).Run()
 	return agreed, err
 }
 

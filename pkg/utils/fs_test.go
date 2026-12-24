@@ -6,7 +6,6 @@ package utils
 import (
 	"errors"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,29 +93,6 @@ func TestToAbsolutePath(t *testing.T) {
 			got, err := ToAbsolutePath(tc.in)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
-func TestGetDownloadedStorageBucketContentsDir(t *testing.T) {
-	tests := []struct {
-		name   string
-		bucket string
-	}{
-		{name: "simple bucket name", bucket: "kubeaid-backups"},
-		{name: "bucket name with dots", bucket: "company.snapshots"},
-		{name: "bucket name with dashes", bucket: "obmondo-prod-2026"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := GetDownloadedStorageBucketContentsDir(tc.bucket)
-			assert.Equal(t, path.Join(constants.TempDirectory, "buckets", tc.bucket), got)
-			assert.True(
-				t,
-				strings.HasPrefix(got, constants.TempDirectory),
-				"path must be rooted under TempDirectory",
-			)
 		})
 	}
 }

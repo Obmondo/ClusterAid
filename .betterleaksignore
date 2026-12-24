@@ -1,0 +1,6 @@
+# Findings betterleaks reports that are known to be fake. One fingerprint per line, as
+# <commit>:<file>:<rule>:<line>; prefer a betterleaks:allow comment on the line itself, which
+# only works from the commit that adds it on.
+
+# The throwaway Gitea admin password from e2e/compose, in the commit before its allow comment.
+51830759db1e38590932bc0f48c2fa06b51cd723:e2e/local/helpers_test.go:generic-password:43

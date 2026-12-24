@@ -13,6 +13,7 @@ import (
 	"text/template"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/utils/kernel"
 )
 
 //go:embed templates/preflight.sh.tmpl
@@ -34,14 +35,20 @@ type preflightParams struct {
 
 	AgentService         string
 	NodeWithoutAgentHint string
+
+	StaleKernelCheck   string
+	StaleKernelProblem string
+	StaleKernelWarning string
+	NodeReadyFunc      string
 }
 
 // CheckHosts checks every host before anything is created on it (see templates/preflight.sh.tmpl),
-// and that host names are valid and unique. Every problem on every host is reported at once.
-func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnused bool) error {
+// and that host names are valid and unique. Every problem on every host is reported at once. The
+// warnings are for what doesn't stop the run, one per host.
+func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnused bool) (warnings []string, err error) {
 	byohConfig := config.ParsedGeneralConfig.Cloud.BYOH
 	if byohConfig == nil {
-		return errNoBYOHConfig
+		return nil, errNoBYOHConfig
 	}
 
 	bundleRegistry := ""
@@ -55,7 +62,7 @@ func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnuse
 	var problems []string
 	hostNames := map[string]string{} // normalized host name -> address
 	for _, h := range hosts(byohConfig) {
-		hostProblems, hostName := b.checkHost(ctx, h, preflightParams{
+		hostProblems, hostWarnings, hostName := b.checkHost(ctx, h, preflightParams{
 			OSVersion:        byohConfig.OS.Version,
 			Arch:             byohConfig.OS.Arch,
 			NodeIP:           h.privateAddress,
@@ -66,9 +73,17 @@ func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnuse
 
 			AgentService:         agentServiceName,
 			NodeWithoutAgentHint: nodeWithoutAgentHint,
+
+			StaleKernelCheck:   kernel.StaleCheck,
+			StaleKernelProblem: kernel.StaleProblem("${stale_kernel}"),
+			StaleKernelWarning: kernel.StaleWarning("${stale_kernel}"),
+			NodeReadyFunc:      kernel.NodeReadyFunc,
 		})
 		for _, p := range hostProblems {
 			reportedBy[p] = append(reportedBy[p], h.address)
+		}
+		for _, w := range hostWarnings {
+			warnings = append(warnings, h.address+" "+w)
 		}
 		if hostName == "" {
 			continue
@@ -87,39 +102,43 @@ func (b *BYOH) CheckHosts(ctx context.Context, apiServer string, checkVIPIsUnuse
 
 	if len(problems) > 0 {
 		sort.Strings(problems)
-		return fmt.Errorf("the BYOH hosts aren't ready:\n  %s", strings.Join(problems, "\n  "))
+		return warnings, fmt.Errorf("the BYOH hosts aren't ready:\n  %s", strings.Join(problems, "\n  "))
 	}
-	return nil
+	return warnings, nil
 }
 
-// checkHost returns the host's problems and its normalized host name (empty when unknown).
-func (b *BYOH) checkHost(ctx context.Context, h host, params preflightParams) ([]string, string) {
+// checkHost returns the host's problems and warnings, and its normalized host name (empty when
+// unknown).
+func (b *BYOH) checkHost(ctx context.Context, h host, params preflightParams) (problems, warnings []string, hostName string) {
 	sess, err := b.dial(ctx, h)
 	if err != nil {
-		return []string{err.Error()}, ""
+		return []string{err.Error()}, nil, ""
 	}
 	defer sess.Close()
 
-	var problems []string
-	hostName, err := readHostName(sess)
+	hostName, err = readHostName(sess)
 	if err != nil {
 		problems = append(problems, err.Error())
 	}
 
 	var script strings.Builder
 	if err := preflightScript.Execute(&script, params); err != nil {
-		return append(problems, "rendering the checks: "+err.Error()), hostName
+		return append(problems, "rendering the checks: "+err.Error()), nil, hostName
 	}
 	output, err := sess.runScript(script.String())
 	if err != nil {
-		return append(problems, "running the checks: "+err.Error()+"\n"+output), hostName
+		return append(problems, "running the checks: "+err.Error()+"\n"+output), nil, hostName
 	}
 	for _, line := range strings.Split(output, "\n") {
-		if p, ok := strings.CutPrefix(strings.TrimSpace(line), "PROBLEM: "); ok {
+		line = strings.TrimSpace(line)
+		if p, ok := strings.CutPrefix(line, "PROBLEM: "); ok {
 			problems = append(problems, p)
 		}
+		if w, ok := strings.CutPrefix(line, "WARNING: "); ok {
+			warnings = append(warnings, w)
+		}
 	}
-	return problems, hostName
+	return problems, warnings, hostName
 }
 
 // registryURL is the /v2/ endpoint of the registry part of an image repository like

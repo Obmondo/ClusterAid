@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,11 +18,14 @@ import (
 	"github.com/k0sproject/k0sctl/phase"
 	"github.com/k0sproject/k0sctl/pkg/apis/k0sctl.k0sproject.io/v1beta1"
 	log "github.com/sirupsen/logrus"
+	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/kernel"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes/k0s"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -31,11 +35,22 @@ import (
 var (
 	applyLocalK0sFn = applyLocalK0s
 	resetLocalK0sFn = resetLocalK0s
-	k0sInstalledFn  = func() bool { return installedK0sBinary() != "" }
+	k0sInstalledFn  = func() bool { return installedK0sBinary() != "" && k0sServiceInstalled() }
 )
 
 // k0sBinaryPaths are where k0sctl installs k0s : /opt/bin on Flatcar, /usr/local/bin elsewhere.
 var k0sBinaryPaths = []string{"/usr/local/bin/k0s", "/opt/bin/k0s"}
+
+// k0sServicePaths are where k0s installs its controller's service, with systemd or OpenRC. 'k0s
+// reset' removes it, with the cluster, and leaves the binary.
+var k0sServicePaths = []string{"/etc/systemd/system/k0scontroller.service", "/etc/init.d/k0scontroller"}
+
+func k0sServiceInstalled() bool {
+	return slices.ContainsFunc(k0sServicePaths, func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
+}
 
 // installedK0sBinary is the k0s binary k0sctl installed on this machine, or "" when there's none.
 func installedK0sBinary() string {
@@ -47,11 +62,58 @@ func installedK0sBinary() string {
 	return ""
 }
 
+// Tests replace these.
+var (
+	staleLocalKernelFn    = kernel.StaleLocal
+	localNodeReadyFn      = localNodeReady
+	installedK0sVersionFn = installedK0sVersion
+)
+
+// checkLocalKernel stops when the running kernel's modules are gone, unless k0s runs here already,
+// its node is Ready, and k0sVersion is the version installed. That node goes on with the modules it
+// has loaded, so a rerun only warns. A new install, or a node that isn't Ready, would never get
+// Ready. An upgrade restarts the network, which may need a module the node can't load, and on the
+// only node that takes the cluster down.
+func checkLocalKernel(ctx context.Context, k0sVersion string) error {
+	running, err := staleLocalKernelFn(ctx)
+	switch {
+	case err != nil:
+		return err
+	case running == "":
+		return nil
+	case !k0sInstalledFn() || !localNodeReadyFn(ctx):
+		return errors.New("this machine " + kernel.StaleProblem(running))
+	case installedK0sVersionFn(ctx) != k0sVersion:
+		return errors.New("this machine " + kernel.StaleUpgradeProblem(running))
+	}
+	printWarning(ctx, "This machine "+kernel.StaleWarning(running), "")
+	return nil
+}
+
+// localNodeReady reports whether the API of the k0s cluster on this machine answers, and its node
+// is Ready.
+func localNodeReady(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	clusterClient, err := localK0sClient(ctx)
+	if err != nil {
+		return false
+	}
+	return kubernetes.AllNodesReady(ctx, clusterClient)
+}
+
 // applyLocalK0s installs k0s k0sVersion, the k0s release of cluster.k8sVersion, on this machine
 // with k0sctl, or upgrades it to that, then writes the kubeconfigs. Rerunning it converges the install.
 func applyLocalK0s(ctx context.Context, k0sVersion string) error {
-	if err := checkK0sIsOurs(); err != nil {
+	if err := checkK0sIsOurs(ctx); err != nil {
 		return err
+	}
+	if err := checkLocalKernel(ctx, k0sVersion); err != nil {
+		return err
+	}
+	if pending := kernel.PendingUpdates(); len(pending) > 0 {
+		printWarning(ctx, "A kernel update is waiting for a reboot: reboot first if you can, so k0s starts on the new kernel",
+			"waiting: "+strings.Join(pending, ", "))
 	}
 	// Once k0s runs, it holds these ports itself.
 	if !k0sInstalledFn() {
@@ -70,9 +132,8 @@ func applyLocalK0s(ctx context.Context, k0sVersion string) error {
 		progress.FromCtx(ctx).Substep("Raised the inotify limits containerd needs, in " + k0s.SysctlConfPath)
 	}
 	// A rerun of bootstrap with a newer cluster.k8sVersion upgrades k0s too : one minor version at a
-	// time, like 'cluster upgrade'. When the cluster doesn't answer, k0sctl's own check still refuses
-	// a downgrade.
-	if current, found := liveLocalK0sVersion(ctx); found {
+	// time, like 'cluster upgrade'.
+	if current, _ := runningK0sVersion(ctx); current != "" {
 		if err := validateK8sVersionHop(current, k0sVersion); err != nil && !errors.Is(err, errK8sVersionAlreadyAtTarget) {
 			return err
 		}
@@ -120,20 +181,36 @@ func applyLocalK0s(ctx context.Context, k0sVersion string) error {
 	return kubernetes.UseVanillaControlPlaneLabel(ctx, clusterClient)
 }
 
+// Tests replace it.
+var isInstalledK0sClusterFn = k0s.IsInstalledCluster
+
 // checkK0sIsOurs stops when this machine runs a k0s this config didn't install : another
-// clusteraid config's cluster, or one installed by hand. Installing, upgrading or deleting would
-// take it over.
-func checkK0sIsOurs() error {
+// clusteraid config's cluster, or one installed by hand, also after this config's was reset.
+// Installing, upgrading or deleting would take it over.
+func checkK0sIsOurs(ctx context.Context) error {
 	if !k0sInstalledFn() {
 		return nil
 	}
+	const deleteIt = "Delete it with 'clusteraid cluster delete main' and that config's --configs-directory, " +
+		"or with 'sudo k0s reset'"
 	cluster, err := k0s.ReadConfig()
-	if err != nil || cluster != nil {
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("k0s on this machine wasn't installed by this config, as %s isn't there: it's another "+
-		"clusteraid config's cluster, or one installed by hand. Delete it with 'clusteraid cluster delete main' "+
-		"and that config's --configs-directory, or with 'sudo k0s reset'", constants.OutputPathLocalK0sctlConfig)
+	if cluster == nil {
+		return fmt.Errorf("k0s on this machine wasn't installed by this config, as %s isn't there: it's another "+
+			"clusteraid config's cluster, or one installed by hand. %s", constants.OutputPathLocalK0sctlConfig, deleteIt)
+	}
+	same, known, err := isInstalledK0sClusterFn(ctx)
+	if err != nil {
+		return err
+	}
+	if known && !same {
+		return fmt.Errorf("k0s on this machine isn't the cluster this config installed, as its CA %s isn't the one "+
+			"kept in %s: this config's cluster was reset, and another clusteraid config or a hand install put k0s "+
+			"here since. %s", k0s.CAPath, constants.OutputPathLocalK0sCA, deleteIt)
+	}
+	return nil
 }
 
 // resetLocalK0s removes k0s from this machine with k0sctl, with everything stored in the cluster.
@@ -251,7 +328,7 @@ func deleteLocalK0sCluster(ctx context.Context, c consent) {
 		return
 	}
 
-	assert.AssertErrNil(ctx, checkK0sIsOurs(), "Didn't delete anything")
+	assert.AssertErrNil(ctx, checkK0sIsOurs(ctx), "Didn't delete anything")
 
 	agreed, reason := c.confirm(ctx, deletionPrompt{
 		title: "Delete the k0s cluster",
@@ -274,6 +351,7 @@ func deleteLocalK0sCluster(ctx context.Context, c consent) {
 		constants.OutputPathManagementClusterHostKubeconfig,
 		constants.OutputPathManagementClusterLANKubeconfig,
 		constants.OutputPathLocalK0sctlConfig,
+		constants.OutputPathLocalK0sCA,
 	)
 
 	notes = append(notes, "Left on this machine, for you to remove when you don't need them:\n"+
@@ -294,14 +372,14 @@ func UpgradeLocalK0sCluster(ctx context.Context) {
 
 	assert.Assert(ctx, k0sInstalledFn(), "k0s isn't installed on this machine: run 'clusteraid cluster bootstrap' first")
 
-	k0sVersion, err := k0s.Release(ctx)
+	k0sVersion, err := k0s.Release(ctx, installedK0sVersionFn(ctx))
 	assert.AssertErrNil(ctx, err, "No k0s release for cluster.k8sVersion")
 	bar.Describe(fmt.Sprintf("Upgrading %s to k0s %s", clusterName(), k0sVersion))
 
-	// When the cluster doesn't answer, k0sctl's own check still refuses a downgrade.
-	if current, found := liveLocalK0sVersion(ctx); found {
+	// A cluster that doesn't answer is applied again, to converge it.
+	if current, live := runningK0sVersion(ctx); current != "" {
 		err := validateK8sVersionHop(current, k0sVersion)
-		if errors.Is(err, errK8sVersionAlreadyAtTarget) && installedK0sVersion(ctx) == k0sVersion {
+		if errors.Is(err, errK8sVersionAlreadyAtTarget) && live && installedK0sVersionFn(ctx) == k0sVersion {
 			bar.Substep(clusterName() + " already runs k0s " + k0sVersion + ": nothing to upgrade")
 			return
 		}
@@ -329,12 +407,44 @@ func installedK0sVersion(ctx context.Context) string {
 	return strings.TrimSpace(string(output))
 }
 
+// runningK0sVersion is the Kubernetes version the k0s on this machine runs, for the one minor
+// version at a time check : the kubelet's, with live set, or when the cluster doesn't answer, the
+// binary's. It's "" when k0s isn't installed.
+func runningK0sVersion(ctx context.Context) (current string, live bool) {
+	if !k0sInstalledFn() {
+		return "", false
+	}
+	if current, found := liveLocalK0sVersionFn(ctx); found {
+		return current, true
+	}
+	return installedK0sVersionFn(ctx), false
+}
+
+// Tests replace it.
+var liveLocalK0sVersionFn = liveLocalK0sVersion
+
 // liveLocalK0sVersion is the kubelet version of the k0s cluster on this machine, like v1.36.8+k0s,
 // which compares equal to the k0s version v1.36.8+k0s.0.
 func liveLocalK0sVersion(ctx context.Context) (string, bool) {
-	clusterClient, err := kubernetes.CreateKubernetesClient(ctx, constants.OutputPathManagementClusterHostKubeconfig)
+	clusterClient, err := localK0sClient(ctx)
 	if err != nil {
 		return "", false
 	}
 	return lowestNodeKubeletVersion(ctx, clusterClient)
+}
+
+// localK0sClient is a client for the k0s cluster on this machine. The kubeconfig it reads is a K3D
+// cluster's after a switch from K3D, until k0sctl writes its own : k0s's names k0s.APIAddress.
+func localK0sClient(ctx context.Context) (client.Client, error) {
+	path := constants.OutputPathManagementClusterHostKubeconfig
+	kubeConfig, err := clientcmd.LoadFromFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading kubeconfig %s: %w", path, err)
+	}
+	for _, cluster := range kubeConfig.Clusters {
+		if cluster.Server != k0s.APIAddress {
+			return nil, fmt.Errorf("kubeconfig %s is for %s, not k0s on this machine", path, cluster.Server)
+		}
+	}
+	return kubernetes.CreateKubernetesClient(ctx, path)
 }

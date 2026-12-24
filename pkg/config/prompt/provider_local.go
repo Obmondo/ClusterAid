@@ -47,17 +47,17 @@ func (p *localPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 	}
 
 	docs := docsLink("setup/local-k3d.md#reach-the-cluster-from-your-lan")
-	title := "Who should reach the cluster's API?"
-	// k0s's API listens on every interface either way : the question is who gets a kubeconfig.
+	// K3D binds its API to what the answer allows. k0s's API listens on every interface either
+	// way : the answer picks who gets a kubeconfig, and the note says so.
 	if isLocalK0s(cfg) {
-		docs = docsLink("setup/local-k0s.md#reach-the-cluster-from-your-lan")
-		title = "Who gets a kubeconfig for the cluster?"
+		docs = "k0s listens on every interface: this picks who gets a kubeconfig.\n" +
+			docsLink("setup/local-k0s.md#reach-the-cluster-from-your-lan")
 	}
 
 	err := ui.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title(title).
+				Title("Who should reach the cluster's API?").
 				Options(
 					huh.NewOption("Only this machine", localAPIAccessThisMachine),
 					huh.NewOption("This machine and others on the LAN", localAPIAccessLAN),
