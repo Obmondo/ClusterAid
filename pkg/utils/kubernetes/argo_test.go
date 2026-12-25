@@ -1495,6 +1495,32 @@ func TestProjectTokenRegistered(t *testing.T) {
 	assert.False(t, projectTokenRegistered(nil, constants.ArgoCDRoleKubeAidAgent, projectToken(t, "token-1", 1700000000)))
 }
 
+// Once Sealed Secrets owns the Secret it drops the managed annotation. A re-run with the same token
+// leaves that Secret alone instead of adding the annotation back every time.
+func TestWriteProjectRoleTokenSecretLeavesOwnedSecretAlone(t *testing.T) {
+	owned := &coreV1.Secret{
+		ObjectMeta: metaV1.ObjectMeta{
+			Name: constants.ArgoCDProjectRoleSecretName, Namespace: constants.NamespaceObmondo,
+			OwnerReferences: []metaV1.OwnerReference{{
+				APIVersion: "bitnami.com/v1alpha1", Kind: "SealedSecret",
+				Name: constants.ArgoCDProjectRoleSecretName, UID: "uid",
+			}},
+		},
+		Data: map[string][]byte{"token": []byte("same")},
+	}
+	clusterClient := crFake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(owned).Build()
+	key := types.NamespacedName{Name: owned.Name, Namespace: owned.Namespace}
+	before := &coreV1.Secret{}
+	require.NoError(t, clusterClient.Get(context.Background(), key, before))
+
+	require.NoError(t, writeProjectRoleTokenSecret(context.Background(), clusterClient, "same"))
+
+	after := &coreV1.Secret{}
+	require.NoError(t, clusterClient.Get(context.Background(), key, after))
+	assert.Equal(t, before.ResourceVersion, after.ResourceVersion)
+	assert.NotContains(t, after.Annotations, constants.AnnotationSealedSecretsManaged)
+}
+
 func TestSetupKubeAgentArgoCDProjectRole_Token(t *testing.T) {
 	issued := projectToken(t, "token-1", 1700000000)
 	fresh := projectToken(t, "token-2", 1800000000)

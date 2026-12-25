@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
+	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 )
 
 // TestValuesArgoCDKubeAidAgentRole covers where values-argocd puts the
@@ -27,15 +29,11 @@ func TestValuesArgoCDKubeAidAgentRole(t *testing.T) {
 	const tmplPath = "templates/argocd-apps/values-argocd.yaml.tmpl"
 	const knownHost = "github.com ssh-ed25519 AAAA"
 
+	// The role in git must be the one the CLI also writes through the ArgoCD API.
+	roleJSON, err := json.Marshal(kubernetes.KubeAidAgentProjectRole())
+	require.NoError(t, err)
 	wantRole := map[string]any{}
-	require.NoError(t, yaml.Unmarshal([]byte(`
-name: kubeaid-agent
-description: Role kubeaid-agent to perform necessary operations via KubeAid Agent
-groups: [kubeaid-agent]
-policies:
-  - p, proj:kubeaid:kubeaid-agent, applications, get, kubeaid/*, allow
-  - p, proj:kubeaid:kubeaid-agent, applications, sync, kubeaid/*, allow
-`), &wantRole))
+	require.NoError(t, yaml.Unmarshal(roleJSON, &wantRole))
 	asMap := func(t *testing.T, v any) map[string]any {
 		t.Helper()
 		m, ok := v.(map[string]any)
@@ -132,10 +130,7 @@ func TestArgoCDAppIgnoresAppProjectJWTTokens(t *testing.T) {
 	const tmplPath = "templates/argocd-apps/templates/argocd.yaml.tmpl"
 
 	tv := TemplateValues{}
-	tv.KubeaidFork = config.KubeAidForkConfig{URL: "https://example.com/kubeaid.git", Version: "v42.0.0"}
-	tv.KubeaidConfigFork = config.KubeaidConfigForkConfig{
-		URL: "https://example.com/kubeaid-config.git", Directory: "jwt-tokens",
-	}
+	setTestForks(&tv)
 	out := renderEmbeddedTemplate(t, tmplPath, tv)
 	assert.Contains(t, out, "name: kubeaid")
 	assert.Contains(t, out, `.spec.roles[]?.jwtTokens`)
@@ -159,6 +154,10 @@ func TestSealProjectRoleToken(t *testing.T) {
 	originalProvider := globals.CloudProviderName
 	t.Cleanup(func() { globals.CloudProviderName = originalProvider })
 	globals.CloudProviderName = constants.CloudProviderHetzner
+
+	originalValues := projectRoleTemplateValuesFn
+	t.Cleanup(func() { projectRoleTemplateValuesFn = originalValues })
+	projectRoleTemplateValuesFn = func(context.Context) *TemplateValues { return &TemplateValues{} }
 
 	var messages []string
 	var skipPRs []bool
@@ -188,4 +187,40 @@ func TestSealProjectRoleToken(t *testing.T) {
 	management := SetupClusterArgs{CreateDevEnvArgs: &CreateDevEnvArgs{}, ClusterType: constants.ClusterTypeManagement}
 	sealProjectRoleToken(ctx, management, fakeProjectRoleToken)
 	assert.Len(t, messages, 2, "a cloud bootstrap's management cluster isn't sealed")
+}
+
+// The seal commit holds the role files and the sealed token, so a recovery of a config rendered
+// by an older clusteraid gets the role into git too.
+func TestSealProjectRoleTokenFile(t *testing.T) {
+	original := sealIfPlaintextChangedFn
+	t.Cleanup(func() { sealIfPlaintextChangedFn = original })
+	var sealedPath, sealedPlaintext string
+	sealIfPlaintextChangedFn = func(_ context.Context, destinationFilePath string, plaintext []byte) error {
+		sealedPath, sealedPlaintext = destinationFilePath, string(plaintext)
+		return nil
+	}
+
+	values := &TemplateValues{ObmondoMonitoring: true, KubeAidAppProjectTakesRoles: true}
+	setTestForks(values)
+	values.ArgoCDProjectRoleToken = fakeProjectRoleToken
+
+	clusterDir := t.TempDir()
+	require.NoError(t, sealProjectRoleTokenFile(values)(context.Background(), clusterDir, "", nil))
+
+	assert.Equal(t, filepath.Join(clusterDir, "sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml"), sealedPath)
+	assert.Contains(t, sealedPlaintext, `token: "`+fakeProjectRoleToken+`"`)
+
+	valuesArgoCD, err := os.ReadFile(filepath.Join(clusterDir, "argocd-apps/values-argocd.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(valuesArgoCD), "name: kubeaid-agent")
+	argoCDApp, err := os.ReadFile(filepath.Join(clusterDir, "argocd-apps/templates/argocd.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(argoCDApp), ".spec.roles[]?.jwtTokens")
+}
+
+func setTestForks(values *TemplateValues) {
+	values.KubeaidFork = config.KubeAidForkConfig{URL: "https://example.com/kubeaid.git", Version: "v42.0.0"}
+	values.KubeaidConfigFork = config.KubeaidConfigForkConfig{
+		URL: "https://example.com/kubeaid-config.git", Directory: "jwt-tokens",
+	}
 }

@@ -1234,25 +1234,7 @@ func setupKubeAgentArgoCDProjectRole(ctx context.Context, projectClient project.
 		return "", fmt.Errorf("failed fetching KubeAid project details: %w", err)
 	}
 
-	description := "Role kubeaid-agent to perform necessary operations via KubeAid Agent"
-	policies := []string{
-		getKubeAidAgentRolePolicy(
-			rbac.ResourceApplications,
-			rbac.ActionGet,
-			constants.ArgoCDRBACEffectAllow,
-		),
-		getKubeAidAgentRolePolicy(
-			rbac.ResourceApplications,
-			rbac.ActionSync,
-			constants.ArgoCDRBACEffectAllow,
-		),
-	}
-	projectRole := argoCDV1Aplha1.ProjectRole{
-		Name:        constants.ArgoCDRoleKubeAidAgent,
-		Description: description,
-		Policies:    policies,
-		Groups:      []string{constants.ArgoCDRoleKubeAidAgent},
-	}
+	projectRole := KubeAidAgentProjectRole()
 	// Upsert rather than append. ArgoCD rejects an Update that would
 	// produce two roles with the same name, so a re-run of bootstrap
 	// after the first attempt already added kubeaid-agent (e.g.
@@ -1357,8 +1339,11 @@ func writeProjectRoleTokenSecret(ctx context.Context, clusterClient client.Clien
 	if err := clusterClient.Get(ctx, key, existing); err != nil {
 		return fmt.Errorf("failed getting Kubernetes Secret %q in namespace %q: %w", key.Name, key.Namespace, err)
 	}
+	// Once the Sealed Secrets controller owns the Secret it drops the annotation, and it doesn't
+	// need it any more.
 	if string(existing.Data["token"]) == token &&
-		existing.Annotations[constants.AnnotationSealedSecretsManaged] == sealedSecretsManaged {
+		(existing.Annotations[constants.AnnotationSealedSecretsManaged] == sealedSecretsManaged ||
+			ownedBySealedSecret(existing)) {
 		return nil
 	}
 	if existing.Annotations == nil {
@@ -1373,9 +1358,20 @@ func writeProjectRoleTokenSecret(ctx context.Context, clusterClient client.Clien
 	return nil
 }
 
-// projectTokenRegistered reports whether proj still lists token for role, the
-// check ArgoCD itself makes before it accepts a project token: by the token's
-// id, or by its issue time for older tokens.
+// ownedBySealedSecret reports whether a SealedSecret owns secret.
+func ownedBySealedSecret(secret *coreV1.Secret) bool {
+	for _, owner := range secret.OwnerReferences {
+		if owner.Kind == "SealedSecret" {
+			return true
+		}
+	}
+	return false
+}
+
+// projectTokenRegistered reports whether proj still lists token for role: by the token's id, or
+// by its issue time for older tokens. That's the lookup ArgoCD makes before it accepts a project
+// token. It doesn't check the signature, so a token signed with an older server.secretkey still
+// passes here.
 func projectTokenRegistered(proj *argoCDV1Aplha1.AppProject, role, token string) bool {
 	if proj == nil || token == "" {
 		return false
@@ -1404,6 +1400,20 @@ func projectTokenRegistered(proj *argoCDV1Aplha1.AppProject, role, token string)
 	}
 	_, _, err = proj.GetJWTTokenFromSpec(role, issuedAt, claims.ID)
 	return err == nil
+}
+
+// KubeAidAgentProjectRole is the kubeaid-agent role on the kubeaid AppProject. values-argocd.yaml
+// writes the same role into git; a test keeps the two equal.
+func KubeAidAgentProjectRole() argoCDV1Aplha1.ProjectRole {
+	return argoCDV1Aplha1.ProjectRole{
+		Name:        constants.ArgoCDRoleKubeAidAgent,
+		Description: "Role kubeaid-agent to perform necessary operations via KubeAid Agent",
+		Policies: []string{
+			getKubeAidAgentRolePolicy(rbac.ResourceApplications, rbac.ActionGet, constants.ArgoCDRBACEffectAllow),
+			getKubeAidAgentRolePolicy(rbac.ResourceApplications, rbac.ActionSync, constants.ArgoCDRBACEffectAllow),
+		},
+		Groups: []string{constants.ArgoCDRoleKubeAidAgent},
+	}
 }
 
 // upsertProjectRole returns roles with role replacing any entry whose

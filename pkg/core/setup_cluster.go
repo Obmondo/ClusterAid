@@ -818,35 +818,55 @@ func managementClusterRootChildResources() []*argoCDV1Alpha1.SyncOperationResour
 	return resources
 }
 
+// projectRoleTemplateNames are the files that keep the kubeaid-agent role in git: the role in
+// values-argocd.yaml and the jwtTokens ignoreDifferences in the argocd App.
+var projectRoleTemplateNames = []string{
+	"argocd-apps/values-argocd.yaml.tmpl",
+	"argocd-apps/templates/argocd.yaml.tmpl",
+}
+
+// Tests replace these.
+var (
+	projectRoleTemplateValuesFn = getTemplateValues
+	sealIfPlaintextChangedFn    = kubernetes.SealIfPlaintextChanged
+)
+
 // sealProjectRoleToken seals the kubeaid-agent project-role JWT into kubeaid-config before the
 // secrets app syncs, so git owns the Secret the agent reads, and Sealed Secrets doesn't put an
-// older token back. Only that one file is rendered and committed, so it costs no re-render, and
-// it runs on `cluster recover` too, where the new ArgoCD issued a new token. The token is empty
-// when the Obmondo integration is off.
+// older token back. It commits only the token and the files that hold the role, so it costs no
+// full re-render. It runs on `cluster recover` too: there the new ArgoCD issued a new token, and
+// the recovery doesn't re-render kubeaid-config, so a config rendered by an older clusteraid
+// gets the role here. The token is empty when the Obmondo integration is off.
 func sealProjectRoleToken(ctx context.Context, args SetupClusterArgs, token string) {
 	if token == "" || !sealsProjectRoleToken(args.ClusterType, globals.CloudProviderName) {
 		return
 	}
+	templateValues := projectRoleTemplateValuesFn(ctx)
+	templateValues.ArgoCDProjectRoleToken = token
 	err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "sealed the kubeaid-agent ArgoCD token",
-		sealProjectRoleTokenFile(token))
+		sealProjectRoleTokenFile(templateValues))
 	assert.AssertErrNil(ctx, err, "Failed sealing the kubeaid-agent ArgoCD token into kubeaid-config")
 	progress.FromCtx(ctx).Substep("Sealed kubeaid-agent ArgoCD project-role token into kubeaid-config")
 }
 
-// sealProjectRoleTokenFile renders and seals only
-// sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml. An unchanged token leaves the
-// file, and so the repo, as it is.
-func sealProjectRoleTokenFile(token string) clusterFolderChange {
+// sealProjectRoleTokenFile renders the files that hold the kubeaid-agent role, and seals
+// sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml. Files that come out the same,
+// and a token that didn't change, leave the repo as it is.
+func sealProjectRoleTokenFile(templateValues *TemplateValues) clusterFolderChange {
 	return func(ctx context.Context, clusterDir, _ string, _ *goGit.Worktree) error {
+		for _, templateName := range projectRoleTemplateNames {
+			createFileFromTemplate(ctx, path.Join(clusterDir, strings.TrimSuffix(templateName, ".tmpl")),
+				templateName, templateValues)
+		}
+
 		destinationFilePath := path.Join(clusterDir,
 			strings.TrimSuffix(constants.ArgoCDProjectRoleSecretTemplateName, ".tmpl"))
 		if err := utils.CreateIntermediateDirsForFile(destinationFilePath); err != nil {
 			return fmt.Errorf("creating the directories for %s: %w", destinationFilePath, err)
 		}
 		plaintext := templates.ParseAndExecuteTemplate(ctx, &KubeaidConfigFileTemplates,
-			path.Join("templates/", constants.ArgoCDProjectRoleSecretTemplateName),
-			&TemplateValues{ArgoCDProjectRoleToken: token})
-		return kubernetes.SealIfPlaintextChanged(ctx, destinationFilePath, plaintext)
+			path.Join("templates/", constants.ArgoCDProjectRoleSecretTemplateName), templateValues)
+		return sealIfPlaintextChangedFn(ctx, destinationFilePath, plaintext)
 	}
 }
 

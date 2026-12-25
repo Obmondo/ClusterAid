@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path"
@@ -1012,7 +1014,12 @@ func getEmbeddedSecretTemplateNames() []string {
 func kubeAidAppProjectTakesRoles(ctx context.Context, kubeAidDir string) bool {
 	templatePath := path.Join(kubeAidDir, "argocd-helm-charts/argo-cd/templates/appproject-kubeaid.yaml")
 	content, err := os.ReadFile(templatePath)
-	if err != nil {
+	switch {
+	// The bare-metal provider renders its KubeOne config before KubeAid is cloned. The copy
+	// works with every KubeAid version.
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	case err != nil:
 		slog.WarnContext(ctx, "Couldn't read KubeAid's kubeaid AppProject template; shipping a copy with the kubeaid-agent role",
 			slog.String("path", templatePath), logger.Error(err))
 		return false
