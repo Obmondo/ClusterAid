@@ -1413,6 +1413,19 @@ func TestUpsertProjectRole(t *testing.T) {
 			wantLen: 2,
 		},
 		{
+			name: "keeps the tokens ArgoCD issued for the role",
+			roles: []argoCDV1Alpha1.ProjectRole{{
+				Name: "kubeaid-agent", Description: "v1",
+				JWTTokens: []argoCDV1Alpha1.JWTToken{{ID: "token-1", IssuedAt: 1700000000}},
+			}},
+			new: role("kubeaid-agent", "v2"),
+			want: []argoCDV1Alpha1.ProjectRole{{
+				Name: "kubeaid-agent", Description: "v2",
+				JWTTokens: []argoCDV1Alpha1.JWTToken{{ID: "token-1", IssuedAt: 1700000000}},
+			}},
+			wantLen: 1,
+		},
+		{
 			name:    "replaces in place when name matches and preserves length",
 			roles:   []argoCDV1Alpha1.ProjectRole{role("readonly", "read"), role("kubeaid-agent", "v1"), role("admin", "all")},
 			new:     role("kubeaid-agent", "v2-with-extra-policy"),
@@ -1530,6 +1543,8 @@ func TestSetupKubeAgentArgoCDProjectRole_Token(t *testing.T) {
 				stored = got.StringData["token"]
 			}
 			assert.Equal(t, tt.wantToken, stored, "the agent reads the same token that gets sealed")
+			assert.Equal(t, "true", got.Annotations[constants.AnnotationSealedSecretsManaged],
+				"Sealed Secrets refuses to take over a Secret without this annotation")
 		})
 	}
 }

@@ -7,10 +7,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path"
+	"strings"
 	"time"
 
 	argoCDV1Alpha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	"github.com/charmbracelet/lipgloss"
+	goGit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	coreV1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,6 +35,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
+	"github.com/Obmondo/clusteraid/pkg/utils/templates"
 )
 
 type SetupClusterArgs struct {
@@ -814,20 +818,36 @@ func managementClusterRootChildResources() []*argoCDV1Alpha1.SyncOperationResour
 	return resources
 }
 
-// sealProjectRoleToken seals the kubeaid-agent project-role JWT into kubeaid-config
-// before the secrets app syncs, so GitOps owns the Secret the agent reads, not only
-// the live one InstallAndSetupArgoCD created. The token is empty when Obmondo
-// monitoring is off.
+// sealProjectRoleToken seals the kubeaid-agent project-role JWT into kubeaid-config before the
+// secrets app syncs, so git owns the Secret the agent reads, and Sealed Secrets doesn't put an
+// older token back. Only that one file is rendered and committed, so it costs no re-render, and
+// it runs on `cluster recover` too, where the new ArgoCD issued a new token. The token is empty
+// when the Obmondo integration is off.
 func sealProjectRoleToken(ctx context.Context, args SetupClusterArgs, token string) {
 	if token == "" || !sealsProjectRoleToken(args.ClusterType, globals.CloudProviderName) {
 		return
 	}
-	SetupKubeAidConfig(ctx, SetupKubeAidConfigArgs{
-		CreateDevEnvArgs:       args.CreateDevEnvArgs,
-		GitAuthMethod:          args.GitAuthMethod,
-		ArgoCDProjectRoleToken: token,
-	})
+	err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "sealed the kubeaid-agent ArgoCD token",
+		sealProjectRoleTokenFile(token))
+	assert.AssertErrNil(ctx, err, "Failed sealing the kubeaid-agent ArgoCD token into kubeaid-config")
 	progress.FromCtx(ctx).Substep("Sealed kubeaid-agent ArgoCD project-role token into kubeaid-config")
+}
+
+// sealProjectRoleTokenFile renders and seals only
+// sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml. An unchanged token leaves the
+// file, and so the repo, as it is.
+func sealProjectRoleTokenFile(token string) clusterFolderChange {
+	return func(ctx context.Context, clusterDir, _ string, _ *goGit.Worktree) error {
+		destinationFilePath := path.Join(clusterDir,
+			strings.TrimSuffix(constants.ArgoCDProjectRoleSecretTemplateName, ".tmpl"))
+		if err := utils.CreateIntermediateDirsForFile(destinationFilePath); err != nil {
+			return fmt.Errorf("creating the directories for %s: %w", destinationFilePath, err)
+		}
+		plaintext := templates.ParseAndExecuteTemplate(ctx, &KubeaidConfigFileTemplates,
+			path.Join("templates/", constants.ArgoCDProjectRoleSecretTemplateName),
+			&TemplateValues{ArgoCDProjectRoleToken: token})
+		return kubernetes.SealIfPlaintextChanged(ctx, destinationFilePath, plaintext)
+	}
 }
 
 // sealsProjectRoleToken reports whether this cluster's kubeaid-agent token goes into
