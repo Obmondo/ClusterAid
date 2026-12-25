@@ -485,76 +485,63 @@ flowchart LR
   root["root (app-of-apps)"]
 
   subgraph core["Core"]
-    direction LR
     argocd["argocd"]
     sealed["sealed-secrets"]
     cert["cert-manager"]
+    secrets["secrets"]
     cilium["cilium"]
     capiop["cluster-api-operator"]
     capi["capi-cluster"]
     prom["kube-prometheus"]
-    argocd ~~~ sealed ~~~ cert ~~~ cilium ~~~ capiop ~~~ capi ~~~ prom
+    k8scfg["k8s-configs"]
   end
 
   subgraph aws["AWS"]
-    direction LR
     ccmaws["ccm-aws"]
     ebs["aws-ebs-csi-driver"]
     kube2iam["kube2iam"]
-    k8scfg["k8s-configs"]
-    ccmaws ~~~ ebs ~~~ kube2iam ~~~ k8scfg
   end
 
   subgraph azure["Azure"]
-    direction LR
     ccmazure["ccm-azure"]
     azdisk["azuredisk-csi-driver"]
     azwi["azure-workload-identity-webhook"]
     xp["crossplane"]
     xpprov["crossplane-provider"]
     infra["infrastructure"]
-    ccmazure ~~~ azdisk ~~~ azwi ~~~ xp ~~~ xpprov ~~~ infra
   end
 
   subgraph hetzner["Hetzner"]
-    direction LR
     ccmhcloud["ccm-hcloud"]
     ccmhetzner["ccm-hetzner"]
     hcsi["hcloud-csi-driver"]
     robot["hetzner-robot"]
     fip["hcloud-fip-controller"]
     csrapprover["kubelet-csr-approver"]
-    ccmhcloud ~~~ ccmhetzner ~~~ hcsi ~~~ robot ~~~ fip ~~~ csrapprover
   end
 
   subgraph storage["Storage, scaling & backup"]
-    direction LR
     autoscaler["cluster-autoscaler"]
     snap["snapshot-controller"]
     velero["velero"]
     rook["rook-ceph"]
     localpv["localpv-provisioner"]
-    autoscaler ~~~ snap ~~~ velero ~~~ rook ~~~ localpv
   end
 
   subgraph security["Security & fleet"]
-    direction LR
     agent["kubeaid-agent"]
     trivy["trivy-operator"]
     vchecker["version-checker"]
     tetragon["tetragon"]
-    agent ~~~ trivy ~~~ vchecker ~~~ tetragon
   end
 
   subgraph edge["Ingress, identity & VPN"]
-    direction LR
     traefik["traefik"]
     traefikint["traefik-internal"]
     cnpg["cloudnative-pg"]
     keycloak["keycloakx"]
     netbird["netbird"]
     nbop["netbird-operator"]
-    traefik ~~~ traefikint ~~~ cnpg ~~~ keycloak ~~~ netbird ~~~ nbop
   end
 
   root --> core
@@ -570,8 +557,8 @@ flowchart LR
   classDef optional fill:#ecfeff,stroke:#0891b2,color:#083344,stroke-dasharray:5 5;
 
   class root rootNode;
-  class argocd,sealed,cert,cilium,capiop,capi,prom app;
-  class ccmaws,ebs,kube2iam,k8scfg,ccmazure,azdisk,azwi,xp,xpprov,infra,ccmhcloud,ccmhetzner,hcsi,robot,fip,csrapprover,autoscaler,snap,velero,rook,localpv,agent,trivy,vchecker,tetragon,traefik,traefikint,cnpg,keycloak,netbird,nbop optional;
+  class argocd,sealed,cert,secrets app;
+  class cilium,capiop,capi,prom,k8scfg,ccmaws,ebs,kube2iam,ccmazure,azdisk,azwi,xp,xpprov,infra,ccmhcloud,ccmhetzner,hcsi,robot,fip,csrapprover,autoscaler,snap,velero,rook,localpv,agent,trivy,vchecker,tetragon,traefik,traefikint,cnpg,keycloak,netbird,nbop optional;
 ```
 
 **Why app-of-apps?** Operators only hand ArgoCD one manifest (`root`); every other addon is reconciled transitively. Enabling or disabling an addon is a one-line flip in `general.yaml`.
