@@ -66,7 +66,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	}
 	defer disconnect()
 
-	unfinished, err := readUnfinishedPlanFn(ctx)
+	unfinished, err := readUnfinishedPlanFn(ctx, recoverKindRestoreInPlace)
 	if err != nil {
 		stop(ctx, "Couldn't check kubeaid-config for an unfinished recovery: "+err.Error()+". Nothing was changed.")
 		return
@@ -168,16 +168,16 @@ func connectToRunningCluster(ctx context.Context) (client.Client, func(), error)
 	return clusterClient, func() { _ = globals.ArgoCDApplicationClientCloser.Close() }, nil
 }
 
-// readUnfinishedPlan returns the plan a restore in place left on kubeaid-config's default branch,
-// or nil when there's none.
-func readUnfinishedPlan(ctx context.Context) (*recoveryPlan, error) {
+// readUnfinishedPlan returns the plan a recovery of this kind left on kubeaid-config's default
+// branch, or nil when there's none. It refuses a plan of another kind.
+func readUnfinishedPlan(ctx context.Context, kind recoverKind) (*recoveryPlan, error) {
 	fork := config.ParsedGeneralConfig.Forks.KubeaidConfigFork
 	repo := git.CloneRepo(ctx, fork.URL, git.GetGitAuthMethod(ctx))
-	return unfinishedPlanIn(repo, path.Join("k8s", fork.Directory, recoveryPlanFile))
+	return unfinishedPlanIn(repo, path.Join("k8s", fork.Directory, recoveryPlanFile), kind)
 }
 
 // unfinishedPlanIn reads the plan from HEAD's commit: after a fetch, the files on disk may be older.
-func unfinishedPlanIn(repo *goGit.Repository, file string) (*recoveryPlan, error) {
+func unfinishedPlanIn(repo *goGit.Repository, file string, kind recoverKind) (*recoveryPlan, error) {
 	head, err := repo.Head()
 	if err != nil {
 		return nil, fmt.Errorf("getting the default branch: %w", err)
@@ -202,7 +202,7 @@ func unfinishedPlanIn(repo *goGit.Repository, file string) (*recoveryPlan, error
 	if err := yaml.Unmarshal([]byte(contents), plan); err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", file, err)
 	}
-	if plan.Kind != string(recoverKindRestoreInPlace) {
+	if plan.Kind != string(kind) {
 		return nil, fmt.Errorf("%s is from a %s that didn't get back to normal. Merge its last pull request, or remove the file "+
 			"and the global.postgresql.recover settings in one of your own, then run recover again", file, plan.Kind)
 	}

@@ -38,6 +38,12 @@ type recoveryScope struct {
 	// unrestored are the cluster's other databases.
 	unrestored []unrestoredDatabase
 
+	// oldServersOff is set when the provider's API says that no server of the old cluster runs.
+	oldServersOff bool
+
+	// settingsMerged is set when an earlier run merged the recovery settings.
+	settingsMerged bool
+
 	// volumes is set when the newest Velero backup is restored.
 	volumes bool
 }
@@ -70,10 +76,11 @@ func newRecoveryScope(
 	keyBackups []kubernetes.SealedSecretsKeyBackup, databases []databaseInventory, folder clusterFolder,
 ) recoveryScope {
 	scope := recoveryScope{
-		servers:    folder.servers,
-		databases:  databases,
-		unrestored: folder.unrestored,
-		volumes:    veleroEnabled() && config.ParsedGeneralConfig.Cloud.DisasterRecovery.VeleroBackupsBucketName != "",
+		servers:       folder.servers,
+		databases:     databases,
+		unrestored:    folder.unrestored,
+		oldServersOff: globals.CloudProviderName == constants.CloudProviderHetzner,
+		volumes:       veleroEnabled() && config.ParsedGeneralConfig.Cloud.DisasterRecovery.VeleroBackupsBucketName != "",
 	}
 	for _, backup := range keyBackups {
 		if backup.Taken.After(scope.keysTaken) {
@@ -254,11 +261,15 @@ func (s recoveryScope) overviewLines(width int) []string {
 		servers = "new: " + s.servers
 	}
 
-	rows := []scopeRow{
+	var rows []scopeRow
+	if s.oldServersOff {
+		rows = append(rows, scopeRow{"Old cluster", "✓ no servers running"})
+	}
+	rows = append(rows, []scopeRow{
 		{"Servers", servers},
 		{"Apps", "from kubeaid-config in git"},
 		{"Secrets", keys},
-	}
+	}...)
 	for _, database := range s.databases {
 		text := ui.Warning("✗ no finished backup: it starts empty")
 		if database.Restorable() {
@@ -312,6 +323,10 @@ func (r databaseRestore) goneAfterRebuild(now time.Time) string {
 	case restoreEmpty:
 		return "everything: it starts empty"
 	}
+	if point.IsZero() {
+		// A plan read back from kubeaid-config.
+		return "changes after its latest point"
+	}
 	return fmt.Sprintf("changes after %s UTC (%s)", exactTime(point), ago(now.Sub(point)))
 }
 
@@ -323,7 +338,7 @@ func (s recoveryScope) steps(plan recoveryPlan, skipPRWorkflow bool) []string {
 	}
 
 	var steps []string
-	if len(plan.Databases) > 0 {
+	if len(plan.Databases) > 0 && !s.settingsMerged {
 		steps = append(steps, merge+"the recovery settings")
 	}
 	steps = append(steps, "New servers are created")

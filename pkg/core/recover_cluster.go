@@ -100,6 +100,19 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
+	unfinished, refusal := unfinishedRebuild(ctx)
+	if refusal != "" {
+		stop(ctx, refusal)
+		return
+	}
+	// Once the recovery settings are merged, the servers there may be the new ones.
+	if unfinished == nil {
+		if refusal := oldServersRefusal(ctx); refusal != "" {
+			stopWithoutReport(ctx, refusal)
+			return
+		}
+	}
+
 	backups, err := readSealedSecretsKeyBackupsFn(ctx)
 	if err != nil {
 		stop(ctx, "Couldn't read the sealed-secrets key backups: "+err.Error()+". Nothing was changed.")
@@ -112,7 +125,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
-	plan, refusal := planRecovery(ctx, args, backups)
+	plan, refusal := planRecovery(ctx, args, backups, unfinished)
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
@@ -156,9 +169,10 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 
 // planRecovery shows where everything comes back from, asks how to restore each database the
 // backups bucket holds, shows the plan and, without --yes, has the operator type the cluster's
-// name. It returns a refusal when the run must stop; nothing has been changed by then.
+// name. With an unfinished rebuild's plan, it shows that one and asks nothing else. It returns a
+// refusal when the run must stop; this run has changed nothing by then.
 func planRecovery(
-	ctx context.Context, args RecoverClusterArgs, keyBackups []kubernetes.SealedSecretsKeyBackup,
+	ctx context.Context, args RecoverClusterArgs, keyBackups []kubernetes.SealedSecretsKeyBackup, unfinished *recoveryPlan,
 ) (recoveryPlan, string) {
 	if !args.Yes && !stdinIsTerminal() {
 		failure.MarkNotAFailure()
@@ -167,7 +181,7 @@ func planRecovery(
 	}
 
 	var inventories []databaseInventory
-	if len(backedUpDatabases()) > 0 {
+	if unfinished == nil && len(backedUpDatabases()) > 0 {
 		var err error
 		if inventories, err = takeDatabaseInventoryFn(ctx); err != nil {
 			return recoveryPlan{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
@@ -179,8 +193,15 @@ func planRecovery(
 	}
 
 	scope := newRecoveryScope(keyBackups, inventories, folder)
-	scope.printOverview()
-	plan, err := newRecoveryPlan(inventories, args.Yes)
+	var plan recoveryPlan
+	title := "Recovery plan: rebuild " + config.ParsedGeneralConfig.Cluster.Name
+	if unfinished != nil {
+		plan, scope.settingsMerged = *unfinished, true
+		title = "Carrying on with the recovery planned on " + shortTime(plan.Created) + " UTC"
+	} else {
+		scope.printOverview()
+		plan, err = newRecoveryPlan(inventories, args.Yes)
+	}
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelledFn()
 		return recoveryPlan{}, cancelledUnchanged
@@ -192,7 +213,7 @@ func planRecovery(
 		return recoveryPlan{}, refusal
 	}
 
-	fmt.Println(ui.RenderBox("Recovery plan: rebuild "+plan.Cluster, ui.Accent,
+	fmt.Println(ui.RenderBox(title, ui.Accent,
 		scope.planLines(plan, args.SkipPRWorkflow, time.Now(), ui.BoxContentWidth())...))
 	if args.Yes {
 		return plan, ""

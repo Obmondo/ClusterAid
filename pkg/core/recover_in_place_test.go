@@ -194,7 +194,7 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 	}).Build()
 
 	connectToRunningClusterFn = func(context.Context) (client.Client, func(), error) { return w.client, func() {}, nil }
-	readUnfinishedPlanFn = func(context.Context) (*recoveryPlan, error) {
+	readUnfinishedPlanFn = func(context.Context, recoverKind) (*recoveryPlan, error) {
 		w.committed = w.unfinished
 		return w.unfinished, nil
 	}
@@ -681,7 +681,7 @@ func TestUnfinishedPlanIn(t *testing.T) {
 	}
 
 	t.Run("none", func(t *testing.T) {
-		plan, err := unfinishedPlanIn(commitPlan(t, nil), file)
+		plan, err := unfinishedPlanIn(commitPlan(t, nil), file, recoverKindRestoreInPlace)
 		require.NoError(t, err)
 		assert.Nil(t, plan)
 	})
@@ -692,7 +692,7 @@ func TestUnfinishedPlanIn(t *testing.T) {
 		want.Databases[0].Restore, want.Databases[0].TargetTime = restoreAtTime, &target
 		want.Databases[0].AutomaticSync = true
 
-		got, err := unfinishedPlanIn(commitPlan(t, want), file)
+		got, err := unfinishedPlanIn(commitPlan(t, want), file, recoverKindRestoreInPlace)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
 	})
@@ -700,7 +700,7 @@ func TestUnfinishedPlanIn(t *testing.T) {
 	t.Run("refuses a disaster recovery's", func(t *testing.T) {
 		plan := unfinishedKeycloak()
 		plan.Kind = string(recoverKindDisasterRecovery)
-		_, err := unfinishedPlanIn(commitPlan(t, plan), file)
+		_, err := unfinishedPlanIn(commitPlan(t, plan), file, recoverKindRestoreInPlace)
 		require.ErrorContains(t, err, "from a disaster-recovery that didn't get back to normal")
 	})
 }
