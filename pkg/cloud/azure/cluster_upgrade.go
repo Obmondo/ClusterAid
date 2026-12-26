@@ -86,7 +86,7 @@ func (a *Azure) UpdateCapiClusterValuesFile(ctx context.Context, path string, up
 	// Update the Canonical Ubuntu image offer.
 	yqCmd := yqCmdLib.New()
 	yqCmd.SetArgs([]string{
-		"--in-place", "--yaml-output", "--yaml-roundtrip",
+		"eval", "--inplace",  
 
 		fmt.Sprintf("(.azure.canonicalUbuntuImage.offer) = \"%s\"", parsedUpdates.NewImageOffer),
 

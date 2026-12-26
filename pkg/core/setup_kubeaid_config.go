@@ -123,7 +123,7 @@ func SetupKubeAidConfig(ctx context.Context, args SetupKubeAidConfigArgs) {
 
 			yqCmd := yqCmdLib.New()
 			yqCmd.SetArgs([]string{
-				"--in-place", "--yaml-output", "--yaml-roundtrip",
+				"eval", "--inplace",  
 
 				fmt.Sprintf(
 					"(.cilium.k8sServiceHost) = \"%s\" | (.cilium.k8sServicePort) = \"%s\"",

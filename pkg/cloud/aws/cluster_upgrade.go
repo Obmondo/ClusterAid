@@ -63,7 +63,7 @@ func (*AWS) UpdateCapiClusterValuesFile(ctx context.Context, path string, update
 
 	yqCmd := yqCmdLib.New()
 	yqCmd.SetArgs([]string{
-		"--in-place", "--yaml-output", "--yaml-roundtrip",
+		"eval", "--inplace",  
 		fmt.Sprintf("(.aws.controlPlane.ami.id) = \"%s\"", parsedUpdates.AMIID),
 		path,
 	})
@@ -73,7 +73,7 @@ func (*AWS) UpdateCapiClusterValuesFile(ctx context.Context, path string, update
 
 	yqCmd = yqCmdLib.New()
 	yqCmd.SetArgs([]string{
-		"--in-place", "--yaml-output", "--yaml-roundtrip",
+		"eval", "--inplace",  
 		fmt.Sprintf("(.aws.nodeGroups[].ami.id) = \"%s\"", parsedUpdates.AMIID),
 		path,
 	})

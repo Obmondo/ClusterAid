@@ -154,7 +154,7 @@ func TestUpdateCapiClusterValuesFile(t *testing.T) {
 			errMsg:  "updating AMI ID for control-plane nodes in values-capi-cluster.yaml",
 		},
 		{
-			name: "returns error for existing file due to invalid yq flags in production code",
+			name: "success updates AMI IDs in existing file",
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := t.TempDir()
@@ -164,8 +164,6 @@ func TestUpdateCapiClusterValuesFile(t *testing.T) {
 				return path
 			},
 			updates: AWSMachineTemplateUpdates{AMIID: "ami-new-999"},
-			wantErr: true,
-			errMsg:  "updating AMI ID for control-plane nodes in values-capi-cluster.yaml",
 		},
 	}
 
