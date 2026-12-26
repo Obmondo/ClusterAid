@@ -129,7 +129,9 @@ func TestCancelledSecretsQuestionChangesNothing(t *testing.T) {
 
 	folder, err := closedSecretFolder(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, cancelledUnchanged, checkBackups(RecoverClusterArgs{}, folder, nil, nil, false))
+	_, refusal := checkBackups(RecoverClusterArgs{}, folder, nil, nil, false)
+	assert.Equal(t, cancelledUnchanged, refusal)
 	assert.True(t, cancelled)
-	assert.Empty(t, checkBackups(RecoverClusterArgs{Yes: true}, folder, nil, nil, true), "it was asked before")
+	_, refusal = checkBackups(RecoverClusterArgs{Yes: true}, folder, nil, nil, true)
+	assert.Empty(t, refusal, "it was asked before")
 }

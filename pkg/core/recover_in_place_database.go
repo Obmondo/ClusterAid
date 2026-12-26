@@ -405,9 +405,7 @@ func waitForRestoredDatabase(ctx context.Context, clusterClient client.Client, r
 		err = fmt.Errorf("after %s, %w", progress.FormatDuration(time.Since(started)), gaveUp)
 	}
 	if err != nil {
-		return fmt.Errorf("the database %s/%s didn't come back: %w. Its pods' logs say why: "+
-			"kubectl logs -n %s -l %s=%s --all-containers", database.namespace, database.clusterName(), err,
-			database.namespace, cnpgClusterLabel, database.clusterName())
+		return restoreProblem{database, err}
 	}
 	return nil
 }

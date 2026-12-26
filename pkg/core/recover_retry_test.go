@@ -138,11 +138,12 @@ func TestFailedRestoreLeft(t *testing.T) {
 				w.answer(t, nil, leaveForNow)
 			}
 
-			report := w.run(t, RecoverClusterArgs{Yes: yes})
-			t.Log("\n" + report)
+			assert.Contains(t, w.run(t, RecoverClusterArgs{Yes: yes}), "Not every database is back: keycloak.")
 
-			assert.Contains(t, report, "keycloak isn't restored, and keycloakx is down")
-			assert.Contains(t, report, "cnpg/keycloak/revision-2/")
+			report := savedReport(t)
+			t.Log("\n" + report)
+			assert.Contains(t, report, "✗ Not every database is back")
+			assert.Contains(t, report, "✗ not restored: ")
 			assert.Contains(t, report, "--kind restore-in-place")
 			assert.Equal(t, newUID(testNetBird), w.uidOf(t, testNetBird), "the other database carries on")
 			assert.NotContains(t, w.events, "base backup keycloak")
@@ -263,9 +264,6 @@ func TestRebuildWaitsForItsDatabases(t *testing.T) {
 
 		assert.False(t, ran, "nothing waits for an app without its database")
 		assert.Equal(t, []string{constants.PostgresInstanceKeycloak}, waits.missing)
-		report := run.leftAfterRebuildReport()
-		t.Log("\n" + report)
-		assert.Contains(t, report, "clusteraid cluster bootstrap")
 	})
 
 	t.Run("a bootstrap waits for nothing", func(t *testing.T) {

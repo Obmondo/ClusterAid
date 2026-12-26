@@ -34,6 +34,9 @@ type recoveryScope struct {
 	// keysTaken is when the newest sealed-secrets key backup was written, or zero when unknown.
 	keysTaken time.Time
 
+	// secrets is whether the backed-up keys open the SealedSecrets.
+	secrets secretsCheck
+
 	// databases are the ones recover restores.
 	databases []databaseInventory
 
@@ -257,15 +260,18 @@ func renderRows(rows []scopeRow, indent string, width int) []string {
 	return lines
 }
 
+func (s recoveryScope) serversText() string {
+	if s.servers == "" {
+		return "new ones"
+	}
+	return "new: " + s.servers
+}
+
 // overviewLines says where each part of the cluster comes back from.
 func (s recoveryScope) overviewLines(width int) []string {
 	keys := "from the sealed-secrets key backup"
 	if !s.keysTaken.IsZero() {
 		keys += ", " + shortTime(s.keysTaken) + " UTC"
-	}
-	servers := "new ones"
-	if s.servers != "" {
-		servers = "new: " + s.servers
 	}
 
 	var rows []scopeRow
@@ -273,7 +279,7 @@ func (s recoveryScope) overviewLines(width int) []string {
 		rows = append(rows, scopeRow{"Old cluster", "✓ no servers running"})
 	}
 	rows = append(rows, []scopeRow{
-		{"Servers", servers},
+		{"Servers", s.serversText()},
 		{"Apps", "from kubeaid-config in git"},
 		{"Secrets", keys},
 	}...)

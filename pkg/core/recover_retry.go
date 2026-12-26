@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -54,8 +53,6 @@ const (
 
 // errRestoreGaveUp is a restore Kubernetes won't try again. Without it, a database may just be slow.
 var errRestoreGaveUp = errors.New("its restore failed")
-
-const restoreInPlaceCommand = "clusteraid cluster recover --" + constants.FlagNameKind + " " + string(recoverKindRestoreInPlace)
 
 // Tests replace this.
 var lastLoggedErrorFn = kubernetes.LastLoggedError
@@ -353,7 +350,7 @@ func (r *databaseRestores) leave(ctx context.Context, index int, failedUID types
 	}
 	restore.NewRevision, restore.ClusterUID = revision, cmp.Or(failedUID, restore.ClusterUID)
 	r.left = append(r.left, restore)
-	r.leftWhy = append(r.leftWhy, problem.Error())
+	r.leftWhy = append(r.leftWhy, shortWhy(problem))
 }
 
 // finish is the last commit: normal settings for the restored databases, and a plan with only the
@@ -380,35 +377,19 @@ func writePlan(clusterDir string, plan recoveryPlan) error {
 	return os.WriteFile(path.Join(clusterDir, recoveryPlanFile), rendered, 0o600)
 }
 
-// leftLines says what went wrong with each database that was left, and where its backups are.
-func (r *databaseRestores) leftLines() string {
-	lines := &strings.Builder{}
-	for i, restore := range r.left {
-		fmt.Fprintf(lines, "\n  %s isn't restored, and %s is down: %s. Its backups are untouched, in %s.",
-			restore.Instance, databaseApp(restore.database), r.leftWhy[i], backupFolder(restore.Instance, restore.OldRevision))
+// endWithout ends a run that left a database, after its report: a failure, unless the operator chose to
+// leave it.
+func (r *databaseRestores) endWithout(ctx context.Context) {
+	var names []string
+	for _, restore := range r.left {
+		names = append(names, restore.Instance)
 	}
-	return lines.String()
-}
-
-func (r *databaseRestores) leftInPlaceReport() string {
-	return "Not every database is back:" + r.leftLines() +
-		"\n  To restore it, fix the cause, then run `" + restoreInPlaceCommand + "`."
-}
-
-func (r *databaseRestores) leftAfterRebuildReport() string {
-	return "The cluster is rebuilt, but not every database is back:" + r.leftLines() + fmt.Sprintf("\n  To finish, in this order:"+
-		"\n    1. Fix the cause, then run `%s`."+
-		"\n    2. Run `clusteraid cluster bootstrap` for this cluster. It does the steps left out here: until then, "+
-		"the cluster's Kubernetes API can be reached from the internet.", restoreInPlaceCommand)
-}
-
-// endWithout ends a run that left a database: a failure, unless the operator chose to leave it.
-func (r *databaseRestores) endWithout(ctx context.Context, report string) {
+	message := "Not every database is back: " + strings.Join(names, " and ") + ". The report above says what to do."
 	if r.yes {
-		stop(ctx, report)
+		stop(ctx, message)
 		return
 	}
-	stopWithoutReport(ctx, report)
+	stopWithoutReport(ctx, message)
 }
 
 // stoppedRebuildReport is for a rebuild that stops at a database.

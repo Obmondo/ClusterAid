@@ -29,6 +29,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
+	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
@@ -180,6 +181,8 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 		return "", nil
 	}
 	lastLoggedErrorFn = func(context.Context, string, string) (string, error) { return "", nil }
+	globals.LogFilePath = filepath.Join(t.TempDir(), "run.log")
+	t.Cleanup(func() { globals.LogFilePath = "" })
 	restorePollInterval = time.Millisecond
 	gitChangeSeenTimeout, databaseDeleteTimeout = 100*time.Millisecond, 500*time.Millisecond
 	databaseRestoreTimeout, appRestartTimeout = 100*time.Millisecond, 500*time.Millisecond
@@ -258,6 +261,14 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 		return nil
 	}
 	return w
+}
+
+// savedReport is the report the run saved.
+func savedReport(t *testing.T) string {
+	t.Helper()
+	contents, err := os.ReadFile(strings.TrimSuffix(globals.LogFilePath, ".log") + "-recovery-report.txt")
+	require.NoError(t, err)
+	return string(contents)
 }
 
 // pick has the operator restore these databases to their latest point, and leave the others.
@@ -870,17 +881,6 @@ func TestInPlaceScreens(t *testing.T) {
 		t.Log("\n" + got)
 		assert.Contains(t, got, "Automatic sync of keycloakx and netbird stays off")
 		assertFitsScreen(t, got)
-	})
-
-	t.Run("done", func(t *testing.T) {
-		plan := recoveryPlan{Databases: []databaseRestore{keycloak, netbird}}
-		got := box(t, "✓ Restored in 12m30s", restoredBoxLines(plan, map[string]string{
-			"keycloak": "its first new backup has started",
-			"netbird":  "couldn't start a new backup, so take one yourself: the server doesn't have the Backup kind",
-		}))
-		assert.Contains(t, got, "its first new backup has started")
-		assert.Contains(t, got, "couldn't start a new backup")
-		assert.Contains(t, got, "Backups    not proven yet")
 	})
 }
 
