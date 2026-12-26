@@ -155,6 +155,9 @@ type SealedSecretsKeyBackup struct {
 	Name string
 
 	Content []byte
+
+	// Taken is when the backup was written, or zero when the store didn't say.
+	Taken time.Time
 }
 
 // RestoreSealedSecretsKeys creates every object in the backups, in order, replacing any that

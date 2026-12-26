@@ -78,11 +78,11 @@ func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName 
 
 	objects := make([]objectstore.GzippedObject, 0, len(keys))
 	for _, key := range keys {
-		content, err := readGzippedObject(ctx, s3Client, bucketName, key)
+		object, err := readGzippedObject(ctx, s3Client, bucketName, key)
 		if err != nil {
 			return nil, fmt.Errorf("reading S3 object %s: %w", key, err)
 		}
-		objects = append(objects, objectstore.GzippedObject{Name: key, Content: content})
+		objects = append(objects, object)
 	}
 
 	slog.InfoContext(ctx, "Read gzipped objects from S3 bucket", slog.Int("objects", len(objects)))
@@ -116,17 +116,21 @@ func listTopLevelGzippedKeys(ctx context.Context, s3Client S3API, bucketName str
 	return objectstore.TopLevelGzipped(keys), nil
 }
 
-func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key string) ([]byte, error) {
+func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key string) (objectstore.GzippedObject, error) {
 	output, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(key),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("getting S3 object: %w", err)
+		return objectstore.GzippedObject{}, fmt.Errorf("getting S3 object: %w", err)
 	}
 	defer output.Body.Close()
 
-	return objectstore.Gunzip(output.Body)
+	content, err := objectstore.Gunzip(output.Body)
+	if err != nil {
+		return objectstore.GzippedObject{}, err
+	}
+	return objectstore.GzippedObject{Name: key, Content: content, Modified: aws.ToTime(output.LastModified)}, nil
 }
 
 // S3Location is a bucket on any S3 store, with keys that read it.

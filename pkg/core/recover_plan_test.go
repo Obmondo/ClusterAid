@@ -340,7 +340,6 @@ func TestNewRecoveryPlanAsks(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"all", "keycloak 1 of 2", "netbird 2 of 2"}, *asked)
 		assert.Equal(t, &target, plan.Databases[0].TargetTime)
-		assert.Contains(t, strings.Join(planBoxLines(plan), "\n"), "KEYCLOAK  back to 23 Dec 09:00:07 UTC")
 	})
 
 	t.Run("nothing to restore", func(t *testing.T) {

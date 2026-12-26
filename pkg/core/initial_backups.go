@@ -77,7 +77,11 @@ func backedUpDatabases() []backedUpDatabase {
 	if !databaseBackupsEnabled() {
 		return nil
 	}
+	return clusterDatabases()
+}
 
+// clusterDatabases lists the databases ClusterAid sets up on this cluster, backed up or not.
+func clusterDatabases() []backedUpDatabase {
 	var databases []backedUpDatabase
 	if config.ManagedKeycloakEnabled() {
 		databases = append(databases, backedUpDatabase{constants.PostgresInstanceKeycloak, constants.NamespaceKeycloak})
