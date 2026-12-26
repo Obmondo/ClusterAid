@@ -16,6 +16,9 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	coreV1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
@@ -166,6 +169,7 @@ func TestKubeAidChartsDatabaseRecovery(t *testing.T) {
 			assert.Equal(t, "2026-12-23T09:00:00Z", subMap(t, recovery, "recoveryTarget")["targetTime"])
 			assert.Contains(t, asText(t, map[string]any{"from": spec["externalClusters"]}), "serverName: revision-3\n")
 			assert.Contains(t, asText(t, map[string]any{"to": spec["plugins"]}), "serverName: revision-4\n")
+			require.NoError(t, checkRestoreSettings(&unstructured.Unstructured{Object: objects[cluster]}, restore))
 
 			_, err = workTree.Add(filepath.Join(relativeDir, recoveryPlanFile))
 			require.NoError(t, err)
@@ -173,6 +177,52 @@ func TestKubeAidChartsDatabaseRecovery(t *testing.T) {
 			spec = subMap(t, renderKubeAidChart(t, app.name, readYAML(t, valuesFile))[cluster], "spec")
 			assert.NotContains(t, spec, "externalClusters")
 			assert.Contains(t, asText(t, map[string]any{"to": spec["plugins"]}), "serverName: revision-4\n")
+		})
+	}
+}
+
+// TestKubeAidChartsRestoreInPlace checks what a restore in place relies on in each app's chart: the
+// database's kind and name, what the Cluster asks for before commit 1 and when it starts empty, and
+// which pods read the database's login.
+func TestKubeAidChartsRestoreInPlace(t *testing.T) {
+	for _, app := range []struct {
+		name     string
+		database backedUpDatabase
+		reader   string
+	}{
+		{"keycloakx", testKeycloak, "StatefulSet/keycloakx"},
+		{"netbird", testNetBird, "Deployment/netbird-management"},
+	} {
+		t.Run(app.name, func(t *testing.T) {
+			_, clusterDir, workTree := initClusterFolder(t)
+			valuesFile := filepath.Join(clusterDir, appValuesFile(app.database))
+			values, err := yaml.Marshal(renderTemplateToMap(t,
+				"templates/argocd-apps/values-"+app.name+".yaml.tmpl", chartTestValues(t)))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(valuesFile, values, 0o600))
+			database := func() *unstructured.Unstructured {
+				return &unstructured.Unstructured{
+					Object: renderKubeAidChart(t, app.name, readYAML(t, valuesFile))["Cluster/"+app.database.clusterName()],
+				}
+			}
+
+			running := database()
+			assert.Equal(t, cnpgClusterGVK, running.GroupVersionKind())
+			revision := backupRevision(running)
+			require.Positive(t, revision)
+
+			restore := newDatabaseRestore(databaseInventory{backedUpDatabase: app.database, Revision: revision}, restoreEmpty)
+			require.Error(t, checkRestoreSettings(running, restore), "the chart before commit 1")
+			plan := recoveryPlan{Databases: []databaseRestore{restore}}
+			require.NoError(t, recoverySettings(plan)(t.Context(), clusterDir, "", workTree))
+			require.NoError(t, checkRestoreSettings(database(), restore))
+
+			reader := renderKubeAidChart(t, app.name, readYAML(t, valuesFile))[app.reader]
+			require.NotNil(t, reader)
+			template := subMap(t, subMap(t, reader, "spec"), "template")
+			pod := &coreV1.Pod{}
+			require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(template, pod))
+			assert.True(t, podReadsSecret(pod, app.database.credentialsSecret()))
 		})
 	}
 }

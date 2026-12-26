@@ -93,6 +93,7 @@ const (
 	FlagNameSkipPRWorkflow      = "skip-pr-workflow"
 	FlagNameSkipClusterctlMove  = "skip-clusterctl-move"
 	FlagNameYes                 = "yes"
+	FlagNameKind                = "kind"
 	FlagNameKubeAidConfigURL    = "kubeaid-config-url"
 	FlagNameKubeAidConfigFolder = "kubeaid-config-folder"
 

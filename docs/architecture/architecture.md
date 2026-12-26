@@ -366,7 +366,7 @@ Setting `cloud.aws.eks: true` or `cloud.azure.aks: true` in `general.yaml` swaps
 
 Managed clusters have no control-plane Nodes and no `KubeadmControlPlane` postKubeadm hook, so the cloud's default CNI is disabled (EKS: `AWSManagedControlPlane.spec.vpcCni.disable`; AKS: `networkPlugin: "none"`) and `installCiliumOnManagedCluster` (in [`pkg/core/bootstrap_cluster.go`](../../pkg/core/bootstrap_cluster.go)) Helm-installs Cilium directly against the just-provisioned cluster - the `cilium` ArgoCD App adopts the same manifests once the main cluster's ArgoCD is up.
 
-`cluster bootstrap` and `cluster delete` are fully supported on managed control planes. `cluster upgrade` and `cluster recover` are guarded off: on a managed cluster, "upgrade" is just a GitOps bump of `global.kubernetes.version` (the cloud manages the control-plane version), not the `KubeadmControlPlane`/MachineTemplate recreate-and-replace `cluster upgrade` performs for self-managed clusters.
+`cluster bootstrap` and `cluster delete` are fully supported on managed control planes. `cluster upgrade` and rebuilding with `cluster recover` are guarded off (restoring databases in place isn't): on a managed cluster, "upgrade" is just a GitOps bump of `global.kubernetes.version` (the cloud manages the control-plane version), not the `KubeadmControlPlane`/MachineTemplate recreate-and-replace `cluster upgrade` performs for self-managed clusters.
 
 ---
 
@@ -581,7 +581,7 @@ Every lifecycle command has its own entry point under [pkg/core](../../pkg/core)
 | `cluster upgrade`        | [upgrade_cluster.go](../../pkg/core/upgrade_cluster.go)            | Bump K8s version: update values file, recreate MachineTemplates, rolling replace. Refused on EKS/AKS - see [§5.1](#51-managed-control-planes-eks--aks) |
 | `cluster test`           | [test_cluster.go](../../pkg/core/test_cluster.go)                  | Smoke-test a provisioned cluster (Cilium, DNS, storage) |
 | `cluster delete`         | [delete_cluster.go](../../pkg/core/delete_cluster.go)              | Delete Cluster CR, wait for CAPI cleanup, tear down infra |
-| `cluster recover`        | [recover_cluster.go](../../pkg/core/recover_cluster.go)            | Rebuild the cluster from its backups: the sealed-secrets keys, then each Postgres database to a point in time or empty, as the operator picks, then the Velero volumes on AWS and Azure. AWS, Azure and Hetzner cloud; not yet EKS, AKS or Hetzner bare metal |
+| `cluster recover`        | [recover_cluster.go](../../pkg/core/recover_cluster.go)            | Rebuild the cluster from its backups: the sealed-secrets keys, then each Postgres database to a point in time or empty, as the operator picks, then the Velero volumes on AWS and Azure. AWS, Azure and Hetzner cloud; not yet EKS, AKS or Hetzner bare metal. Or, on a running cluster, restore only the databases the operator picks ([recover_in_place.go](../../pkg/core/recover_in_place.go)) |
 
 The shared primitives - create dev env, setup cluster, setup KubeAid Config - live alongside them ([create_dev_env.go](../../pkg/core/create_dev_env.go), [setup_cluster.go](../../pkg/core/setup_cluster.go), [setup_kubeaid_config.go](../../pkg/core/setup_kubeaid_config.go)).
 

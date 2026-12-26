@@ -49,38 +49,50 @@ const barmanTimeLayout = "2006-01-02 15:04:05.999999-07:00"
 
 // takeDatabaseInventory reads each database's point-in-time folder in the backups bucket.
 func takeDatabaseInventory(ctx context.Context, client awsServices.S3API) ([]databaseInventory, error) {
-	backups := config.ParsedGeneralConfig.Cloud.DisasterRecovery.DatabaseBackups
-
 	var inventories []databaseInventory
 	for _, database := range backedUpDatabases() {
-		inventory := databaseInventory{
-			backedUpDatabase: database,
-			Revision:         databaseBackupValues(database.instance).Revision,
-		}
-		folder := fmt.Sprintf("cnpg/%s/revision-%d/", database.instance, inventory.Revision)
-
-		baseBackups, err := readBaseBackups(ctx, client, backups.BucketName, folder+"base/")
+		inventory, err := readDatabaseInventory(ctx, client, database, databaseBackupValues(database.instance).Revision)
 		if err != nil {
-			return nil, fmt.Errorf("reading %s's base backups: %w", database.instance, err)
+			return nil, err
 		}
-		slices.SortFunc(baseBackups, func(a, b time.Time) int { return b.Compare(a) })
-		inventory.BaseBackups = baseBackups
-
-		if inventory.Restorable() {
-			inventory.Earliest = baseBackups[len(baseBackups)-1]
-			inventory.Latest = baseBackups[0]
-			newestWAL, err := newestObject(ctx, client, backups.BucketName, folder+"wals/")
-			if err != nil {
-				return nil, fmt.Errorf("reading %s's WAL: %w", database.instance, err)
-			}
-			if newestWAL.After(inventory.Latest) {
-				inventory.Latest = newestWAL
-			}
-		}
-
 		inventories = append(inventories, inventory)
 	}
 	return inventories, nil
+}
+
+// readDatabaseInventory reads one database's revision-N folder in the backups bucket.
+func readDatabaseInventory(
+	ctx context.Context, client awsServices.S3API, database backedUpDatabase, revision int,
+) (databaseInventory, error) {
+	bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.DatabaseBackups.BucketName
+	inventory := databaseInventory{backedUpDatabase: database, Revision: revision}
+	folder := backupFolder(database.instance, revision)
+
+	baseBackups, err := readBaseBackups(ctx, client, bucket, folder+"base/")
+	if err != nil {
+		return databaseInventory{}, fmt.Errorf("reading %s's base backups: %w", database.instance, err)
+	}
+	slices.SortFunc(baseBackups, func(a, b time.Time) int { return b.Compare(a) })
+	inventory.BaseBackups = baseBackups
+	if !inventory.Restorable() {
+		return inventory, nil
+	}
+
+	inventory.Earliest = baseBackups[len(baseBackups)-1]
+	inventory.Latest = baseBackups[0]
+	newestWAL, err := newestObject(ctx, client, bucket, folder+"wals/")
+	if err != nil {
+		return databaseInventory{}, fmt.Errorf("reading %s's WAL: %w", database.instance, err)
+	}
+	if newestWAL.After(inventory.Latest) {
+		inventory.Latest = newestWAL
+	}
+	return inventory, nil
+}
+
+// backupFolder is a database's point-in-time folder in the backups bucket.
+func backupFolder(instance string, revision int) string {
+	return fmt.Sprintf("cnpg/%s/revision-%d/", instance, revision)
 }
 
 // readBaseBackups returns the end time of each finished base backup under prefix: barman keeps
@@ -190,11 +202,23 @@ func databaseBucketClient() awsServices.S3API {
 	})
 }
 
+// databaseApp is the ArgoCD App a database belongs to.
+func databaseApp(database backedUpDatabase) string {
+	if database.instance == constants.PostgresInstanceKeycloak {
+		return constants.ArgoCDAppKeycloakx
+	}
+	return constants.ArgoCDAppNetbird
+}
+
 // appValuesFile is the values file in kubeaid-config holding a database's settings.
 func appValuesFile(database backedUpDatabase) string {
-	app := constants.ArgoCDAppNetbird
-	if database.instance == constants.PostgresInstanceKeycloak {
-		app = constants.ArgoCDAppKeycloakx
-	}
-	return "argocd-apps/values-" + app + ".yaml"
+	return "argocd-apps/values-" + databaseApp(database) + ".yaml"
+}
+
+// backupFolderEmpty reports whether a database's revision-N folder holds nothing.
+func backupFolderEmpty(ctx context.Context, client awsServices.S3API, instance string, revision int) (bool, error) {
+	bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.DatabaseBackups.BucketName
+	empty := true
+	err := listObjects(ctx, client, bucket, backupFolder(instance, revision), func(string, time.Time) { empty = false })
+	return empty, err
 }

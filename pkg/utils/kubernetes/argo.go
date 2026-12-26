@@ -5,6 +5,7 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -28,6 +29,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8sAPIErrors "k8s.io/apimachinery/pkg/api/errors"
 	metaV1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	k8sRetry "k8s.io/client-go/util/retry"
@@ -770,6 +772,40 @@ func GetArgoCDAppResources(ctx context.Context, name string) ([]argoCDV1Aplha1.R
 		return nil, fmt.Errorf("getting ArgoCD App %s: %w", name, err)
 	}
 	return argoCDApp.Status.Resources, nil
+}
+
+// GetArgoCDAppTargetResource returns one resource of the named App as git asks for it, after a hard
+// refresh, or nil when the App doesn't render it. It's what the next sync applies.
+func GetArgoCDAppTargetResource(ctx context.Context, appName, group, kind, name string) (*unstructured.Unstructured, error) {
+	// Reconnects when the port-forward died, which the call below can't.
+	newGlobalArgoCDAppManager().isArgoCDAppSynced(ctx, appName, noResources)
+
+	response, err := globals.ArgoCDApplicationClient.ManagedResources(ctx, &application.ResourcesQuery{
+		ApplicationName: &appName,
+		Project:         ptr.To(constants.ArgoCDProjectKubeAid),
+		AppNamespace:    ptr.To(constants.NamespaceArgoCD),
+		Group:           &group,
+		Kind:            &kind,
+		Name:            &name,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading what ArgoCD App %s renders: %w", appName, err)
+	}
+
+	for _, item := range response.Items {
+		if item.Group != group || item.Kind != kind || item.Name != name {
+			continue
+		}
+		if item.TargetState == "" || item.TargetState == "null" {
+			return nil, nil
+		}
+		target := &unstructured.Unstructured{}
+		if err := json.Unmarshal([]byte(item.TargetState), target); err != nil {
+			return nil, fmt.Errorf("parsing %s %s of ArgoCD App %s: %w", kind, name, appName, err)
+		}
+		return target, nil
+	}
+	return nil, nil
 }
 
 func SyncArgoCDApp(ctx context.Context, name string, resources []*argoCDV1Aplha1.SyncOperationResource) error {
