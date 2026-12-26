@@ -1,7 +1,3 @@
-{{- /* $privateNodes: HCloud nodes that live on the private Hetzner Network
-     with no public interface (vpn / workload behind a VPN). The single
-     public CP node is the exception — public IPv4, no private network. */ -}}
-{{- $privateNodes := (and (or (eq .ClusterConfig.Type "vpn") (and (eq .ClusterConfig.Type "workload") .HetznerConfig.HCloudVPNCluster)) (not .HCloudSingleNodePublic)) -}}
 ---
 ccm-hetzner:
   {{- /* nameOverride drives the Deployment, ServiceAccount, and RBAC resource names.
@@ -20,31 +16,23 @@ ccm-hetzner:
     HCLOUD_LOAD_BALANCERS_NETWORK_ZONE:
       value: {{ .HetznerConfig.HCloud.Zone }}
 
-    {{- /* Two independent knobs:
-           DISABLE_PUBLIC_NETWORK (no public LB frontend) is workload-behind-
-           VPN only — a vpn cluster's own LBs (Keycloak / NetBird ingress)
-           must keep a public frontend.
-           USE_PRIVATE_IP (LB target attachment) covers all private nodes —
-           they have no public interface to attach over. */}}
+    {{- /* All the servers share the same Hetzner Network, so the LBs reach
+         their targets over private IPs.
+         DISABLE_PUBLIC_NETWORK (no public LB frontend) is workload-behind-
+         VPN only — a vpn cluster's own LBs (Keycloak / NetBird ingress)
+         must keep a public frontend. */}}
+    HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP:
+      value: "true"
     {{- if (and (eq .ClusterConfig.Type "workload") .HetznerConfig.HCloudVPNCluster) }}
     HCLOUD_LOAD_BALANCERS_DISABLE_PUBLIC_NETWORK:
       value: "true"
     {{- end }}
-    {{- if $privateNodes }}
-    HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP:
-      value: "true"
-    {{- end }}
 
   {{- /* networking.enabled: hccm manages private-network pod Routes and sets
-       InternalIP on HCloud nodes. Needed for private nodes and for hybrid
-       (HCloud CPs reach bare-metal workers over the private network; without
-       InternalIP the apiserver can't reach kubelets). The single public node
-       has no private network — its InternalIP comes from the public
-       interface. */}}
-  {{- if (or $privateNodes (eq .HetznerConfig.Mode "hybrid")) }}
+       InternalIP on HCloud nodes. Without InternalIP the apiserver can't reach
+       kubelets over the private network. */}}
   networking:
     enabled: true
-  {{- end }}
 
   {{- /* Mirror the additionalTolerations the postKubeadm helm block sets at bootstrap,
        so ArgoCD's desired state matches and does not strip the toleration on the

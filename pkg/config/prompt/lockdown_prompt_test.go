@@ -35,25 +35,25 @@ func TestCollectWorkloadLockdownIfNeeded(t *testing.T) {
 		assert.Nil(t, s.cfg.Lockdown)
 	})
 
-	t.Run("joining + non-bare-metal workload: skipped, form not run", func(t *testing.T) {
+	t.Run("joining + non-Hetzner workload: skipped, form not run", func(t *testing.T) {
 		called := false
 		runLockdownForm = func(*PromptedConfig) error { called = true; return nil }
 		s := &promptSession{
 			cfg: &PromptedConfig{
-				ClusterType: constants.ClusterTypeWorkload,
-				HetznerMode: constants.HetznerModeHCloud,
-				NetBirdDNS:  "netbird.vpn.acme.com",
+				ClusterType:   constants.ClusterTypeWorkload,
+				CloudProvider: constants.CloudProviderAWS,
+				NetBirdDNS:    "netbird.vpn.acme.com",
 			},
 			state: &promptState{},
 		}
 
 		require.NoError(t, s.collectWorkloadLockdownIfNeeded())
-		assert.False(t, called, "form must not run for non-bare-metal")
+		assert.False(t, called, "form must not run for other providers")
 		assert.True(t, s.state.WorkloadLockdown)
 		assert.Nil(t, s.cfg.Lockdown)
 	})
 
-	t.Run("joining + bare-metal workload: form runs, sets lockdown only", func(t *testing.T) {
+	t.Run("joining + Hetzner workload: form runs, sets lockdown only", func(t *testing.T) {
 		runLockdownForm = func(c *PromptedConfig) error {
 			lockdown := true
 			c.Lockdown = &lockdown
@@ -62,7 +62,8 @@ func TestCollectWorkloadLockdownIfNeeded(t *testing.T) {
 		s := &promptSession{
 			cfg: &PromptedConfig{
 				ClusterType:   constants.ClusterTypeWorkload,
-				HetznerMode:   constants.HetznerModeBareMetal,
+				CloudProvider: constants.CloudProviderHetzner,
+				HetznerMode:   constants.HetznerModeHCloud,
 				NetBirdDNS:    "netbird.vpn.acme.com",
 				NetBirdAPIKey: "nbp_tok",
 			},

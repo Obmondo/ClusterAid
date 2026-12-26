@@ -14,35 +14,27 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
 type fakeNetworkClient struct {
-	getFn      func(ctx context.Context, idOrName string) (*hcloud.Network, *hcloud.Response, error)
-	getByIDFn  func(ctx context.Context, id int) (*hcloud.Network, *hcloud.Response, error)
-	createFn   func(ctx context.Context, opts hcloud.NetworkCreateOpts) (*hcloud.Network, *hcloud.Response, error)
-	addRouteFn func(ctx context.Context, network *hcloud.Network, opts hcloud.NetworkAddRouteOpts) (*hcloud.Action, *hcloud.Response, error)
+	getFn    func(ctx context.Context, idOrName string) (*hcloud.Network, *hcloud.Response, error)
+	createFn func(ctx context.Context, opts hcloud.NetworkCreateOpts) (*hcloud.Network, *hcloud.Response, error)
+
+	deleted []string
+}
+
+func (f *fakeNetworkClient) Delete(_ context.Context, network *hcloud.Network) (*hcloud.Response, error) {
+	f.deleted = append(f.deleted, network.Name)
+	return hcloudResponse(http.StatusNoContent), nil
 }
 
 func (f *fakeNetworkClient) Get(ctx context.Context, idOrName string) (*hcloud.Network, *hcloud.Response, error) {
 	return f.getFn(ctx, idOrName)
 }
 
-func (f *fakeNetworkClient) GetByID(ctx context.Context, id int) (*hcloud.Network, *hcloud.Response, error) {
-	if f.getByIDFn != nil {
-		return f.getByIDFn(ctx, id)
-	}
-	return nil, &hcloud.Response{Response: &http.Response{StatusCode: http.StatusOK}}, nil
-}
-
 func (f *fakeNetworkClient) Create(ctx context.Context, opts hcloud.NetworkCreateOpts) (*hcloud.Network, *hcloud.Response, error) {
 	return f.createFn(ctx, opts)
-}
-
-func (f *fakeNetworkClient) AddRoute(ctx context.Context, network *hcloud.Network, opts hcloud.NetworkAddRouteOpts) (*hcloud.Action, *hcloud.Response, error) {
-	if f.addRouteFn != nil {
-		return f.addRouteFn(ctx, network, opts)
-	}
-	return nil, &hcloud.Response{Response: &http.Response{StatusCode: http.StatusCreated}}, nil
 }
 
 //nolint:dupl // structurally mirrors the serverClient interface it doubles — a mock and its interface can't be deduplicated.
@@ -50,9 +42,15 @@ type fakeServerClient struct {
 	attachToNetworkFn  func(ctx context.Context, server *hcloud.Server, opts hcloud.ServerAttachToNetworkOpts) (*hcloud.Action, *hcloud.Response, error)
 	listFn             func(ctx context.Context, opts hcloud.ServerListOpts) ([]*hcloud.Server, *hcloud.Response, error)
 	getByNameFn        func(ctx context.Context, name string) (*hcloud.Server, *hcloud.Response, error)
-	getByIDFn          func(ctx context.Context, id int) (*hcloud.Server, *hcloud.Response, error)
 	createFn           func(ctx context.Context, opts hcloud.ServerCreateOpts) (hcloud.ServerCreateResult, *hcloud.Response, error)
 	changeProtectionFn func(ctx context.Context, server *hcloud.Server, opts hcloud.ServerChangeProtectionOpts) (*hcloud.Action, *hcloud.Response, error)
+
+	deleted []string
+}
+
+func (f *fakeServerClient) Delete(_ context.Context, server *hcloud.Server) (*hcloud.Response, error) {
+	f.deleted = append(f.deleted, server.Name)
+	return hcloudResponse(http.StatusOK), nil
 }
 
 func (f *fakeServerClient) AttachToNetwork(ctx context.Context, server *hcloud.Server, opts hcloud.ServerAttachToNetworkOpts) (*hcloud.Action, *hcloud.Response, error) {
@@ -66,13 +64,6 @@ func (f *fakeServerClient) List(ctx context.Context, opts hcloud.ServerListOpts)
 func (f *fakeServerClient) GetByName(ctx context.Context, name string) (*hcloud.Server, *hcloud.Response, error) {
 	if f.getByNameFn != nil {
 		return f.getByNameFn(ctx, name)
-	}
-	return nil, &hcloud.Response{Response: &http.Response{StatusCode: http.StatusOK}}, nil
-}
-
-func (f *fakeServerClient) GetByID(ctx context.Context, id int) (*hcloud.Server, *hcloud.Response, error) {
-	if f.getByIDFn != nil {
-		return f.getByIDFn(ctx, id)
 	}
 	return nil, &hcloud.Response{Response: &http.Response{StatusCode: http.StatusOK}}, nil
 }
@@ -281,4 +272,51 @@ func TestAttachHCloudServerToNetwork(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// Mutates config.ParsedGeneralConfig — sequential only.
+func TestDeleteNetwork(t *testing.T) {
+	saved := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = saved })
+	config.ParsedGeneralConfig = &config.GeneralConfig{Cluster: config.ClusterConfig{Name: "demo"}}
+
+	owned := map[string]string{"caph-cluster-demo": "owned"}
+	for _, tc := range []struct {
+		name    string
+		network *hcloud.Network
+		want    []string
+	}{
+		{name: "ours", network: &hcloud.Network{Name: "demo", Labels: owned}, want: []string{"demo"}},
+		{name: "not created by clusteraid", network: &hcloud.Network{Name: "demo"}},
+		{name: "matched by ID, not name", network: &hcloud.Network{Name: "other", Labels: owned}},
+		{name: "already gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			networks := &fakeNetworkClient{
+				getFn: func(context.Context, string) (*hcloud.Network, *hcloud.Response, error) {
+					return tc.network, hcloudResponse(http.StatusOK), nil
+				},
+			}
+			require.NoError(t, (&Hetzner{networkClient: networks}).DeleteNetwork(context.Background()))
+			assert.Equal(t, tc.want, networks.deleted)
+		})
+	}
+}
+
+func TestCheckVSwitchGatewayIPUnused(t *testing.T) {
+	configWithHost := func(privateIP string) *config.HetznerConfig {
+		return &config.HetznerConfig{
+			Mode:      constants.HetznerModeHybrid,
+			BareMetal: &config.HetznerBareMetalConfig{VSwitch: &config.VSwitchConfig{SubnetCIDRBlock: "10.0.1.0/24"}},
+			NodeGroups: config.HetznerNodeGroups{BareMetal: []*config.HetznerBareMetalNodeGroup{{
+				BareMetalHosts: []*config.HetznerBareMetalHost{{ServerID: "1", PrivateIP: privateIP}},
+			}}},
+		}
+	}
+	saved := config.ParsedGeneralConfig
+	t.Cleanup(func() { config.ParsedGeneralConfig = saved })
+	config.ParsedGeneralConfig = &config.GeneralConfig{Cloud: config.CloudConfig{Hetzner: configWithHost("")}}
+
+	require.ErrorContains(t, checkVSwitchGatewayIPUnused(configWithHost("10.0.1.1")), "gateway")
+	require.NoError(t, checkVSwitchGatewayIPUnused(configWithHost("10.0.1.2")))
 }

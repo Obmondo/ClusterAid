@@ -1,8 +1,7 @@
 {{- /* $preCreatedLB: clusteraid pre-created the control-plane LB (vpn /
      workload behind a VPN) and CAPH consumes it instead of creating one.
-     The single public CP node is excluded — it has no control-plane LB at
-     all. Nil-safe for non-Hetzner renders. */ -}}
-{{- $preCreatedLB := (and .HetznerConfig (not .HCloudSingleNodePublic) (or (eq .ClusterConfig.Type "vpn") (and (eq .ClusterConfig.Type "workload") .HetznerConfig.HCloudVPNCluster))) -}}
+     Nil-safe for non-Hetzner renders. */ -}}
+{{- $preCreatedLB := (and .HetznerConfig (or (eq .ClusterConfig.Type "vpn") (and (eq .ClusterConfig.Type "workload") .HetznerConfig.HCloudVPNCluster))) -}}
 global:
   clusterName: {{ .ClusterConfig.Name }}
   {{- if .ObmondoConfig }}
@@ -154,24 +153,15 @@ provider:
 
 hetzner:
   mode: {{ .HetznerConfig.Mode }}
-  {{- if .HCloudSingleNodePublic }}
-  {{- /* Single public control-plane node: no private HCloud network, no NAT.
-       network.type=public flips the CP HCloudMachineTemplate to a public IPv4
-       and drops the HetznerCluster hcloudNetwork block. */}}
-  network:
-    type: public
-  {{- end }}
 
   sshKeyPair:
     name: {{ .HetznerConfig.SSHKeyPair.Name }}
 
-  {{- if (or (eq .HetznerConfig.Mode "hcloud") (eq .HetznerConfig.Mode "hybrid")) }}
   hcloud:
     zone: {{ .HetznerConfig.HCloud.Zone }}
     imageName: {{ .HetznerConfig.HCloud.ImageName }}
     cidrBlock: {{ .HetznerConfig.HCloud.HetznerNetwork.CIDR }}
     subnetCidrBlock: {{ .HetznerConfig.HCloud.HetznerNetwork.HCloudServersSubnetCIDR }}
-  {{- end }}
 
   {{- if (or (eq .HetznerConfig.Mode "bare-metal") (eq .HetznerConfig.Mode "hybrid")) }}
   bareMetal:
@@ -235,17 +225,14 @@ hetzner:
     {{- end }}
 
     {{- /* apiserver endpoint, rendered whenever clusteraid knows it up
-         front: the lone public CP node's api DNS name, or the pre-created
-         control-plane LB (vpn / workload behind a VPN — CAPH consumes that
+         front: the pre-created control-plane LB (vpn / workload behind a VPN — CAPH consumes that
          LB instead of creating one; privateIP / bootstrapPublicIP surface
          its runtime info). Workload-not-on-VPN renders neither: CAPH owns
          the LB lifecycle. */ -}}
     {{- if (or (eq .HetznerConfig.Mode "hcloud") (eq .HetznerConfig.Mode "hybrid")) }}
-    {{- if (or .HCloudSingleNodePublic $preCreatedLB) }}
+    {{- if $preCreatedLB }}
     endpoint:
       host: {{ .ControlPlaneEndpoint }}
-    {{- end }}
-    {{- if $preCreatedLB }}
     loadBalancer:
       privateIP: {{ .ControlPlaneLBPrivateIP }}
       {{- if .ControlPlaneLBBootstrapPublicIP }}
@@ -284,10 +271,9 @@ hetzner:
       {{- end }}
       loadBalancer:
         {{- /* enabled toggles CAPH creating its own control-plane LB. Forced
-             off for the single public node (no LB exists at all) and when
-             clusteraid pre-created the LB (CAPH consumes that one via
+             off when clusteraid pre-created the LB (CAPH consumes that one via
              endpoint.host above). */}}
-        {{- if (or .HCloudSingleNodePublic $preCreatedLB) }}
+        {{- if $preCreatedLB }}
         enabled: false
         {{- else }}
         enabled: {{ .HetznerConfig.ControlPlane.HCloud.LoadBalancer.Enabled }}

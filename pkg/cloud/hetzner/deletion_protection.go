@@ -15,8 +15,8 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/config"
 )
 
-// DisableDeletionProtection disables deletion protection on the KubeAPI LB and
-// NAT Gateway server so that CAPH can delete them during cluster teardown.
+// DisableDeletionProtection disables deletion protection on the KubeAPI LB, so that
+// CAPH can delete it during cluster teardown.
 func (h *Hetzner) DisableDeletionProtection(ctx context.Context) error {
 	clusterName := config.ParsedGeneralConfig.Cluster.Name
 
@@ -41,36 +41,6 @@ func (h *Hetzner) DisableDeletionProtection(ctx context.Context) error {
 			return fmt.Errorf("disabling deletion protection on Hetzner LB: unexpected status %d", response.StatusCode)
 		}
 		slog.InfoContext(ctx, "Disabled deletion protection on Hetzner LB")
-	}
-
-	// Disable deletion protection on the NAT Gateway server.
-	serverName := fmt.Sprintf("%s-nat-gateway", clusterName)
-	server, response, err := h.serverClient.GetByName(ctx, serverName)
-	if err != nil {
-		return fmt.Errorf("looking up NAT Gateway server for deletion protection disable: %w", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("looking up NAT Gateway server: unexpected status %d", response.StatusCode)
-	}
-	if server != nil && server.Protection.Delete {
-		// Hetzner requires Delete and Rebuild protection flags to be
-		// sent together (`'delete' and 'rebuild' field required to be
-		// the same value`), so toggle both off.
-		_, response, err = h.serverClient.ChangeProtection(ctx, server,
-			hcloud.ServerChangeProtectionOpts{
-				Delete:  ptr.To(false),
-				Rebuild: ptr.To(false),
-			},
-		)
-		if err != nil {
-			return fmt.Errorf("disabling deletion protection on NAT Gateway server: %w", err)
-		}
-		// HCloud's ChangeProtection endpoint creates an Action and
-		// returns 201 Created, not 200 OK. Accept both.
-		if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
-			return fmt.Errorf("disabling deletion protection on NAT Gateway server: unexpected status %d", response.StatusCode)
-		}
-		slog.InfoContext(ctx, "Disabled deletion protection on NAT Gateway server")
 	}
 
 	return nil

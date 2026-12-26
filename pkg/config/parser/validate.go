@@ -752,7 +752,7 @@ func validateHetznerConfig(ctx context.Context) error {
 		if err := validateHCloudConfig(); err != nil {
 			return err
 		}
-		if err := validateHCloudSingleNodePublic(ctx); err != nil {
+		if err := validateHCloudSingleNodeMemory(ctx); err != nil {
 			return err
 		}
 	}
@@ -782,9 +782,6 @@ func validateHetznerConfig(ctx context.Context) error {
 func validateHCloudConfig() error {
 	hetznerConfig := config.ParsedGeneralConfig.Cloud.Hetzner
 
-	if hetznerConfig.HCloud == nil {
-		return errors.New("HCloud specific details not provided")
-	}
 	// hetzner.apiToken presence is enforced unconditionally in
 	// validateHetznerConfig — no per-mode check needed here anymore.
 	if config.ControlPlaneInHCloud() && hetznerConfig.ControlPlane.HCloud == nil {
@@ -826,25 +823,17 @@ func validateLANAddress(local *config.LocalConfig) error {
 	return nil
 }
 
-// validateHCloudSingleNodePublic checks the single-node public control-plane
-// topology's two requirements: loadBalancer.endpoint set (there is no LB, and
-// CAPH needs the apiserver endpoint at manifest-render time, before the node's
-// IP exists) and a CP machineType with >= 8 GB RAM (the one node runs the
-// whole cluster). No-op for other topologies.
-func validateHCloudSingleNodePublic(ctx context.Context) error {
-	if !config.HCloudSingleNodePublic() {
+// validateHCloudSingleNodeMemory checks that when the cluster is just one HCloud
+// control-plane node, which then runs everything, its machineType has >= 8 GB RAM.
+func validateHCloudSingleNodeMemory(ctx context.Context) error {
+	hetznerConfig := config.ParsedGeneralConfig.Cloud.Hetzner
+	if hetznerConfig.Mode != constants.HetznerModeHCloud ||
+		hetznerConfig.ControlPlane.HCloud.Replicas != 1 ||
+		len(hetznerConfig.NodeGroups.HCloud) > 0 {
 		return nil
 	}
 
-	if config.ParsedGeneralConfig.Cloud.Hetzner.ControlPlane.HCloud.LoadBalancer.Endpoint == "" {
-		return errors.New(
-			"a single-node HCloud cluster has no control-plane load balancer, so " +
-				"cloud.hetzner.controlPlane.hcloud.loadBalancer.endpoint must be set to the api DNS " +
-				"name you will point at the control-plane node's public IP",
-		)
-	}
-
-	machineType := config.ParsedGeneralConfig.Cloud.Hetzner.ControlPlane.HCloud.MachineType
+	machineType := hetznerConfig.ControlPlane.HCloud.MachineType
 	specs, err := globals.CloudProvider.GetVMSpecs(ctx, machineType)
 	if err != nil {
 		return fmt.Errorf("checking control-plane machineType %q memory: %w", machineType, err)
@@ -870,7 +859,8 @@ func validateHetznerBareMetalConfig() error {
 		return errors.New("hetzner bare metal specific details not provided")
 	}
 
-	if hetznerConfig.Mode == constants.HetznerModeHybrid && hetznerConfig.BareMetal.VSwitch == nil {
+	// The VSwitch is what connects the bare-metal servers to the Hetzner Network.
+	if hetznerConfig.BareMetal.VSwitch == nil {
 		return errors.New("VSwitch details not provided")
 	}
 

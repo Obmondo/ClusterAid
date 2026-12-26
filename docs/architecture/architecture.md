@@ -231,12 +231,12 @@ flowchart TB
     direction TB
     net["Create Hetzner Network"]
     sshk["Create SSH keys (HCloud + Robot)"]
-    nat["Create NAT Gateway"]
+    bastion["Create Bastion Host"]
     vsw["Create VSwitch + attach servers"]
     osi["Install OS on bare metal (Robot API, parallel)"]
     sp["Generate storage plans"]
     lb["Create control-plane LB"]
-    net --> sshk --> nat --> vsw --> osi --> sp --> lb
+    net --> sshk --> bastion --> vsw --> osi --> sp --> lb
   end
 
   p1 --> p2
@@ -282,7 +282,7 @@ flowchart TB
   classDef phase2 fill:#ecfeff,stroke:#0891b2,color:#083344;
   classDef phase3 fill:#dcfce7,stroke:#16a34a,color:#052e16;
   classDef phase4 fill:#fdf4ff,stroke:#a21caf,color:#3b0764;
-  class net,sshk,nat,vsw,osi,sp,lb phase1;
+  class net,sshk,bastion,vsw,osi,sp,lb phase1;
   class iam,cfg,k3d,scm,caps phase2;
   class dec,km,capi,wait,smm,piv phase3;
   class dr,sync,bkp phase4;
@@ -355,7 +355,7 @@ Only `aws`, `azure`, `hetzner` and `byoh` (under [`pkg/cloud`](../../pkg/cloud))
 | --------- | --------------------------------------- | ---------------------------------------------------------- |
 | AWS       | [`pkg/cloud/aws`](../../pkg/cloud/aws)     | CloudFormation IAM stack; CAPA provider. `cloud.aws.eks: true` swaps in `AWSManagedControlPlane` - see [§5.1](#51-managed-control-planes-eks--aks) |
 | Azure     | [`pkg/cloud/azure`](../../pkg/cloud/azure) | CrossPlane provisions resource group, VNet, OIDC blob; Workload Identity. `cloud.azure.aks: true` swaps in a CAPZ managed control plane - see [§5.1](#51-managed-control-planes-eks--aks) |
-| Hetzner   | [`pkg/cloud/hetzner`](../../pkg/cloud/hetzner) | Network, VSwitch, NAT GW, failover IP; Robot API for bare-metal OS install and storage plans |
+| Hetzner   | [`pkg/cloud/hetzner`](../../pkg/cloud/hetzner) | Network, VSwitch, bastion host, failover IP; Robot API for bare-metal OS install and storage plans |
 | BareMetal | embedded in core (KubeOne, deprecated)  | No CAPI; `kubeone apply` runs directly against target hosts, for both bootstrap and Kubernetes version upgrades (see [`upgrade-bare-metal.md`](../operations/upgrade-bare-metal.md)) |
 | BYOH      | [`pkg/cloud/byoh`](../../pkg/cloud/byoh)   | Checks the hosts, installs Platform9's BYOH agent on them over SSH (one `BootstrapKubeconfig` per host), kube-vip VIP; after `clusterctl move`, rehomes every agent to the new cluster (`byohctl rehome`). `cluster sync` adds and removes hosts. See [`byoh-provisioning.md`](./byoh-provisioning.md) |
 | Local     | not applicable                          | The K3D management cluster *is* the main cluster            |

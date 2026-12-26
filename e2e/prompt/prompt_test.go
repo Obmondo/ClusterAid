@@ -748,6 +748,10 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 	c.expectString("Enable high availability")
 	c.acceptDefault()
 
+	// Host firewall lockdown, asked for every Hetzner workload cluster on a mesh.
+	c.expectString("Lock down this cluster with the Host Firewall (CCNP)?")
+	c.acceptDefault()
+
 	// Security apps form: accept both defaults.
 	c.expectString("Enable risk exposure monitoring?")
 	c.acceptDefault()

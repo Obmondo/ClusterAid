@@ -27,6 +27,7 @@
 - [BareMetalKubeletConfig](#baremetalkubeletconfig)
 - [BareMetalNodeGroup](#baremetalnodegroup)
 - [BareMetalSSHConfig](#baremetalsshconfig)
+- [BastionConfig](#bastionconfig)
 - [CanonicalUbuntuImage](#canonicalubuntuimage)
 - [CloudConfig](#cloudconfig)
 - [ClusterConfig](#clusterconfig)
@@ -195,7 +196,7 @@ NOTE : Generally, refer to the KubeadmControlPlane CRD instead of the correspond
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| deployKeys | [`DeployKeysConfig`](#deploykeysconfig) |  |  |
+| deployKeys | [`DeployKeysConfig`](#deploykeysconfig) |  | DeployKeys are the keys ArgoCD reads the Git repositories with. They're only used<br>for Git, never to SSH into servers. They're sealed into the cluster, so each must<br>be a private key file : an SSH agent can't be used.<br> |
 
 ## AutoScalableNodeGroup
 
@@ -397,8 +398,17 @@ REFER : https://docs.kubermatic.com/kubeone/v1.13/references/kubeone-cluster-v1b
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | port | `uint` | 22 |  |
-| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for cloud-side SSH connections like the Hetzner NAT<br>gateway setup) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
-| useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
+| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the path to the private key file. The public key is<br>derived from it. Required unless UseSSHAgent is true, and asked for on a<br>terminal if empty.<br> |
+| useSSHAgent | `bool` |  | UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)<br>instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be<br>exported. Not supported for ArgoCD's deploy keys.<br> |
+
+## BastionConfig
+
+<p></p>
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| serverType | `string` | cpx22 | ServerType is the HCloud server type for the bastion host. cpx22 is a<br>small, cost-optimised x86 box — ample for SSH. Override it if cpx22 is<br>out of stock / not offered in your locations<br>(`hcloud server-type list` shows what's available).<br> |
+| allowSshFrom | []`string` |  | AllowSSHFrom restricts SSH (22/tcp) to the bastion host to these sources,<br>using an HCloud Firewall. Each entry is an IPv4 address or CIDR (e.g.<br>"203.0.113.4" or "203.0.113.0/24"). Empty (the default) allows SSH from<br>anywhere.<br> |
 
 ## CanonicalUbuntuImage
 
@@ -462,8 +472,8 @@ nightly dumps in logical_backups/.</p>
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| kubeaid | [`SSHKeyPairConfig`](#sshkeypairconfig) |  |  |
-| kubeaidConfig | [`SSHKeyPairConfig`](#sshkeypairconfig) |  |  |
+| kubeaid | [`SSHKeyPairConfig`](#sshkeypairconfig) |  | Kubeaid is the deploy key of your KubeAid repository.<br> |
+| kubeaidConfig | [`SSHKeyPairConfig`](#sshkeypairconfig) |  | KubeaidConfig is the deploy key of your kubeaid-config repository.<br> |
 
 ## DisasterRecoveryConfig
 
@@ -498,14 +508,13 @@ nightly dumps in logical_backups/.</p>
 ## FirewallConfig
 
 <p>FirewallConfig drives the Cilium host-firewall policy rendered by clusteraid
-for Hetzner bare-metal clusters. The resulting CiliumClusterwideNetworkPolicy
+for Hetzner clusters. The resulting CiliumClusterwideNetworkPolicy
 selects every node and locks down the public NIC via eBPF host-endpoint rules.
 See docs/architecture/hetzner-bare-metal-network-surface.md.</p>
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | enabled | `bool` |  | Enabled gates whether clusteraid renders the Cilium host-firewall<br>CiliumClusterwideNetworkPolicy at all. Defaults to true; set false to<br>opt out — e.g. a separate upstream L3 firewall appliance already fronts<br>the cluster. A pointer so an explicit "enabled: false" is distinguishable<br>from unset and honoured.<br> |
-| allowSshFrom | []`string` |  | AllowSSHFrom restricts inbound SSH (22/tcp) on every bare-metal node to<br>these sources. Rendered as a fromCIDR rule in the CCNP. Empty (the<br>default) allows SSH from anywhere — matching the bare-metal posture where<br>nodes are not NetBird peers and have no mesh fallback path. Each entry is<br>an IPv4 address or CIDR (e.g. "203.0.113.4" or "203.0.113.0/24"); a bare<br>address is treated as /32.<br> |
 | allowPublic | [][`FirewallPort`](#firewallport) |  | AllowPublic is a legacy field from the (removed) Hetzner Robot firewall.<br>It is parsed and validated but NOT rendered into the Cilium host-firewall<br>policy — parser.validateHetznerConfig only logs a warning when it is set.<br>The policy's world-facing ports come from hostNetworkPolicy.publicPorts<br>(chart default [80, 443]); 6443 is never world-public — it is a separate<br>rule restricted to hostNetworkPolicy.apiserverSourceCIDRs (the node IPs).<br>To open extra ports to the world, add them to hostNetworkPolicy.publicPorts<br>in the cilium chart values overlay, not here.<br> |
 
 ## FirewallPort
@@ -552,8 +561,8 @@ We enforce the user to use SSH, for authenticating to the Git server.</p>
 | sshUsername | `string` | git | SSH username.<br> |
 | knownHosts | []`string` |  | Additional SSH known hosts.<br>Merged with known hosts of common Git repo hosting providers (like Azure DevOps, GitLab etc.)<br> |
 | disableGitHubApp | `bool` |  | DisableGitHubApp stops clusteraid from logging in to GitHub for this repo: you add the<br>deploy keys and merge the pull requests yourself. config generate sets it when you pick<br>another Git server, or GitHub can't be reached in the Git step.<br> |
-| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for cloud-side SSH connections like the Hetzner NAT<br>gateway setup) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
-| useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
+| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the path to the private key file. The public key is<br>derived from it. Required unless UseSSHAgent is true, and asked for on a<br>terminal if empty.<br> |
+| useSSHAgent | `bool` |  | UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)<br>instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be<br>exported. Not supported for ArgoCD's deploy keys.<br> |
 
 ## HCloudAutoScalableNodeGroup
 
@@ -577,7 +586,7 @@ We enforce the user to use SSH, for authenticating to the Git server.</p>
 |-------|------|---------|-------------|
 | zone | `string` |  |  |
 | imageName | `string` | ubuntu-26.04 |  |
-| natGatewayServerType | `string` | cpx22 | NATGatewayServerType is the HCloud server type for the NAT gateway<br>that fronts the private network during bootstrap. cpx22 is a small,<br>cost-optimised x86 box — ample for NAT. Override it if cpx22 is out<br>of stock / not offered in your locations, or you need more throughput<br>(`hcloud server-type list` shows what's available).<br> |
+| bastion | [`BastionConfig`](#bastionconfig) |  | Bastion is the SSH jump host into the cluster's nodes.<br> |
 | hetznerNetwork | [`HetznerNetworkConfig`](#hetznernetworkconfig) |  | Hetzner Network specific details.<br> |
 
 ## HCloudControlPlane
@@ -616,7 +625,7 @@ We enforce the user to use SSH, for authenticating to the Git server.</p>
 |-------|------|---------|-------------|
 | wipeDisks | `bool` | false |  |
 | installImage | [`InstallImageConfig`](#installimageconfig) |  |  |
-| firewall | [`FirewallConfig`](#firewallconfig) |  | Firewall configures the Cilium host-firewall policy (CiliumClusterwideNetworkPolicy)<br>that locks down each bare-metal node's public NIC. Enabled controls whether<br>clusteraid renders the policy at all; AllowSSHFrom feeds the per-CIDR SSH ingress<br>rule. See docs/architecture/hetzner-bare-metal-network-surface.md.<br> |
+| firewall | [`FirewallConfig`](#firewallconfig) |  | Firewall configures the Cilium host-firewall policy (CiliumClusterwideNetworkPolicy)<br>that locks down each bare-metal node's public NIC. Enabled controls whether<br>clusteraid renders the policy at all. See docs/architecture/hetzner-bare-metal-network-surface.md.<br> |
 | zfs | [`ZFSConfig`](#zfsconfig) |  | ZFS specific configuration.<br>Every node runs a ZFS pool, named primary. We carve out storage for container images, pod<br>logs and pod ephemeral volumes from that ZFS pool, as required.<br>The ZFS pool is a 2-disk mirror, which means it can survive single disk failure.<br>Its size is the default for control-plane / node-group entries that don't set their own.<br> |
 | vSwitch | [`VSwitchConfig`](#vswitchconfig) |  | Details about the VSwitch which'll be used to connect the Hetzner Bare Metal servers with<br>the Hetzner Network.<br> |
 
@@ -669,7 +678,7 @@ We enforce the user to use SSH, for authenticating to the Git server.</p>
 | mode | `string` | hcloud | 			The Hetzner mode to use :<br><br>			  (1) hcloud : Both the control-plane and the nodegroups will be in HCloud.<br><br>			  (2) bare-metal : Both the control-plane and the nodegroups will be in Hetzner Bare Metal.<br><br>			  (3) hybrid : The control-plane will be in HCloud, and each node-group can be either in<br>			               HCloud or Hetzner Bare Metal.<br> |
 | hcloudVPNCluster | [`HCloudVPNClusterConfig`](#hcloudvpnclusterconfig) |  | Details about the VPN cluster you have in HCloud.<br> |
 | sshKeyPair | [`HetznerSSHKeyPair`](#hetznersshkeypair) |  | Details about the SSH keypair which will be used to SSH into the HCloud or / and Hetzner<br>Bare Metal server.<br>ClusterAid will create the corresponding HCloud or / and Hetzner Bare Metal SSH keypairs,<br>if it / they doesn't already exist.<br> |
-| hcloud | [`HCloudConfig`](#hcloudconfig) |  | HCloud specific details.<br> |
+| hcloud | [`HCloudConfig`](#hcloudconfig) |  | HCloud specific details. Every mode uses them : bare-metal servers join<br>the same Hetzner Network (through the VSwitch) and sit behind the same<br>bastion host.<br> |
 | bareMetal | [`HetznerBareMetalConfig`](#hetznerbaremetalconfig) |  | Hetzner bare-metal specific details.<br> |
 | controlPlane | [`HetznerControlPlane`](#hetznercontrolplane) |  | Control-plane specific details.<br> |
 | nodeGroups | [`HetznerNodeGroups`](#hetznernodegroups) |  | Details about the node-groups.<br> |
@@ -728,8 +737,8 @@ We enforce the user to use SSH, for authenticating to the Git server.</p>
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | name | `string` |  |  |
-| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for cloud-side SSH connections like the Hetzner NAT<br>gateway setup) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
-| useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
+| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the path to the private key file. The public key is<br>derived from it. Required unless UseSSHAgent is true, and asked for on a<br>terminal if empty.<br> |
+| useSSHAgent | `bool` |  | UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)<br>instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be<br>exported. Not supported for ArgoCD's deploy keys.<br> |
 
 ## HostPathMountConfig
 
@@ -900,8 +909,8 @@ KeycloakCredentials.</p>
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | publicKeyFilePath | `string` |  |  |
-| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for cloud-side SSH connections like the Hetzner NAT<br>gateway setup) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
-| useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
+| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the path to the private key file. The public key is<br>derived from it. Required unless UseSSHAgent is true, and asked for on a<br>terminal if empty.<br> |
+| useSSHAgent | `bool` |  | UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)<br>instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be<br>exported. Not supported for ArgoCD's deploy keys.<br> |
 
 ## S3Credentials
 
@@ -918,8 +927,8 @@ KeycloakCredentials.</p>
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the on-disk SSH private key<br>clusteraid reads to derive PublicKey + Fingerprint and<br>(for cloud-side SSH connections like the Hetzner NAT<br>gateway setup) to authenticate the SSH session. Required<br>when UseSSHAgent is false, and asked for on a terminal if<br>empty; ignored when UseSSHAgent is true (the agent owns<br>the private key — yubikey case — so there's nothing on<br>disk to point at).<br> |
-| useSSHAgent | `bool` |  | UseSSHAgent flips the SSH key sourcing from "read a file<br>from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask<br>the agent for its loaded identities". The first identity<br>supplies PublicKey + Fingerprint; the SSH client (kubeone)<br>signs through the agent socket so yubikey-resident<br>private keys never need to be exported.<br> |
+| privateKeyFilePath | `string` |  | PrivateKeyFilePath is the path to the private key file. The public key is<br>derived from it. Required unless UseSSHAgent is true, and asked for on a<br>terminal if empty.<br> |
+| useSSHAgent | `bool` |  | UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)<br>instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be<br>exported. Not supported for ArgoCD's deploy keys.<br> |
 
 ## SecretsConfig
 

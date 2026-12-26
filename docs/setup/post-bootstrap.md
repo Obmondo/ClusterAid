@@ -32,8 +32,8 @@ kubectl context.
 ## Step 1 — Sign in to Keycloak admin and create the first user
 
 Open the **Console** URL from the bootstrap panel and sign in with `admin`
-+ the password the panel printed. (If you missed it: ssh through the NAT
-gateway and run `kubectl get secret -n keycloakx keycloak-admin -o jsonpath='{.data.KEYCLOAK_PASSWORD}' | base64 -d`.)
++ the password the panel printed. (If you missed it: ssh through the bastion
+host and run `kubectl get secret -n keycloakx keycloak-admin -o jsonpath='{.data.KEYCLOAK_PASSWORD}' | base64 -d`.)
 
 Then:
 
@@ -198,11 +198,11 @@ the in-cluster apiserver and impersonates your NetBird identity.
 
 ## Break-glass: reaching the cluster when NetBird is down
 
-> **TL;DR** Every cluster VM is reachable from the NAT gateway over
-> SSH, on the same key you used to provision it. `laptop → NAT GW →
+> **TL;DR** Every cluster VM is reachable from the bastion host over
+> SSH, on the same key you used to provision it. `laptop → bastion →
 > any private host` is the universal recovery path. It works whether
-> or not k8s, NetBird, or Keycloak is healthy — you only need the NAT
-> GW VM and the HCloud private network alive.
+> or not k8s, NetBird, or Keycloak is healthy — you only need the
+> bastion VM and the HCloud private network alive.
 
 Day-to-day, `kubectl` goes through the NetBird mesh. When the mesh
 breaks (NetBird Mgmt crashloop, Keycloak DB outage, expired token,
@@ -213,7 +213,7 @@ broken things are.
 
 | Value | Where to find it |
 |---|---|
-| `<nat-gw-ip>` | `hcloud server list \| grep nat-g` — the public IPv4 |
+| `<bastion-ip>` | `hcloud server list \| grep bastion` — the public IPv4 |
 | `<cp-private-ip>` | `kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'` or `hcloud server list \| grep control-plane` |
 | `<cp-lb-id>` | `hcloud load-balancer list \| grep <cluster-name>` — first column |
 | Your SSH key | The one in `general.yaml` `cloud.hetzner.sshKeyPair.privateKeyFilePath` |
@@ -221,7 +221,7 @@ broken things are.
 Set them as env vars once so the commands below copy-paste cleanly:
 
 ```sh
-export NATGW=49.13.139.134                 # <-- yours
+export BASTION=49.13.139.134               # <-- yours
 export CP=10.0.0.4                         # <-- yours
 export CPLB=6329157                        # <-- yours
 export HCLOUD_TOKEN=...                    # token with read+write on LBs
@@ -233,7 +233,7 @@ Use when you need to run a single `kubectl` command or look at logs
 on the node.
 
 ```sh
-ssh -J root@$NATGW root@$CP
+ssh -J root@$BASTION root@$CP
 # you're now on the CP node:
 sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes
 sudo kubectl --kubeconfig /etc/kubernetes/admin.conf -n netbird logs deploy/netbird-management
@@ -246,13 +246,13 @@ completely broken.
 For repeated use add this to `~/.ssh/config`:
 
 ```
-Host vpn-natgw
+Host vpn-bastion
   HostName     49.13.139.134
   User         root
   IdentityFile ~/.ssh/id_ed25519
 
 Host vpn-*
-  ProxyJump    vpn-natgw
+  ProxyJump    vpn-bastion
   User         root
   IdentityFile ~/.ssh/id_ed25519
 ```
@@ -282,7 +282,7 @@ export LOCAL_PORT=63422
 **Step 2.** Copy the admin kubeconfig off the CP node — once:
 
 ```sh
-scp -J root@$NATGW root@$CP:/etc/kubernetes/admin.conf ~/.kube/netbird-admin.conf
+scp -J root@$BASTION root@$CP:/etc/kubernetes/admin.conf ~/.kube/netbird-admin.conf
 ```
 
 **Step 3.** Rewrite the server URL to `https://kubernetes:$LOCAL_PORT`.
@@ -299,7 +299,7 @@ auth, `-N` skips opening a shell — the tunnel stays up until you kill
 the ssh PID.
 
 ```sh
-ssh -fN -L $LOCAL_PORT:127.0.0.1:6443 -J root@$NATGW root@$CP
+ssh -fN -L $LOCAL_PORT:127.0.0.1:6443 -J root@$BASTION root@$CP
 ```
 
 **Step 5.** `kubectl` just works:
@@ -342,7 +342,7 @@ hcloud load-balancer disable-public-interface $CPLB
 ### Multi-node and partial failures
 
 Same shape scales: every HCloud server in the private network is
-reachable from the NAT GW with the same key. Worker died, etcd
+reachable from the bastion host with the same key. Worker died, etcd
 corrupted, kubelet wedged on a single node, network split — none of
 that affects the SSH path.
 

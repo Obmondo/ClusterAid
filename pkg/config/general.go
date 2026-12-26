@@ -229,12 +229,18 @@ type (
 	}
 
 	ArgoCDConfig struct {
+		// DeployKeys are the keys ArgoCD reads the Git repositories with. They're only used
+		// for Git, never to SSH into servers. They're sealed into the cluster, so each must
+		// be a private key file : an SSH agent can't be used.
 		DeployKeys DeployKeysConfig `yaml:"deployKeys" validate:"required"`
 	}
 
 	DeployKeysConfig struct {
-		Kubeaid       *SSHKeyPairConfig `yaml:"kubeaid"`
-		KubeaidConfig SSHKeyPairConfig  `yaml:"kubeaidConfig" validate:"required"`
+		// Kubeaid is the deploy key of your KubeAid repository.
+		Kubeaid *SSHKeyPairConfig `yaml:"kubeaid"`
+
+		// KubeaidConfig is the deploy key of your kubeaid-config repository.
+		KubeaidConfig SSHKeyPairConfig `yaml:"kubeaidConfig" validate:"required"`
 	}
 
 	// REFER : https://github.com/kubernetes-sigs/cluster-api/blob/main/controlplane/kubeadm/config/crd/bases/controlplane.cluster.x-k8s.io_kubeadmcontrolplanes.yaml.
@@ -453,22 +459,14 @@ type (
 	}
 
 	SSHKeyPairConfig struct {
-		// PrivateKeyFilePath is the on-disk SSH private key
-		// clusteraid reads to derive PublicKey + Fingerprint and
-		// (for cloud-side SSH connections like the Hetzner NAT
-		// gateway setup) to authenticate the SSH session. Required
-		// when UseSSHAgent is false, and asked for on a terminal if
-		// empty; ignored when UseSSHAgent is true (the agent owns
-		// the private key — yubikey case — so there's nothing on
-		// disk to point at).
+		// PrivateKeyFilePath is the path to the private key file. The public key is
+		// derived from it. Required unless UseSSHAgent is true, and asked for on a
+		// terminal if empty.
 		PrivateKeyFilePath string `yaml:"privateKeyFilePath"`
 
-		// UseSSHAgent flips the SSH key sourcing from "read a file
-		// from PrivateKeyFilePath" to "dial $SSH_AUTH_SOCK and ask
-		// the agent for its loaded identities". The first identity
-		// supplies PublicKey + Fingerprint; the SSH client (kubeone)
-		// signs through the agent socket so yubikey-resident
-		// private keys never need to be exported.
+		// UseSSHAgent uses the first key loaded in your SSH agent ($SSH_AUTH_SOCK)
+		// instead of PrivateKeyFilePath, so a key on a YubiKey never needs to be
+		// exported. Not supported for ArgoCD's deploy keys.
 		UseSSHAgent bool `yaml:"useSSHAgent"`
 
 		//nolint:gosec // This struct intentionally stores hydrated SSH key material.
@@ -622,8 +620,10 @@ type (
 		// if it / they doesn't already exist.
 		SSHKeyPair HetznerSSHKeyPair `yaml:"sshKeyPair" validate:"required"`
 
-		// HCloud specific details.
-		HCloud *HCloudConfig `yaml:"hcloud"`
+		// HCloud specific details. Every mode uses them : bare-metal servers join
+		// the same Hetzner Network (through the VSwitch) and sit behind the same
+		// bastion host.
+		HCloud *HCloudConfig `yaml:"hcloud" validate:"required"`
 
 		// Hetzner bare-metal specific details.
 		BareMetal *HetznerBareMetalConfig `yaml:"bareMetal"`
@@ -648,15 +648,25 @@ type (
 		Zone      string `yaml:"zone"      validate:"notblank"`
 		ImageName string `yaml:"imageName" validate:"notblank" default:"ubuntu-26.04"`
 
-		// NATGatewayServerType is the HCloud server type for the NAT gateway
-		// that fronts the private network during bootstrap. cpx22 is a small,
-		// cost-optimised x86 box — ample for NAT. Override it if cpx22 is out
-		// of stock / not offered in your locations, or you need more throughput
-		// (`hcloud server-type list` shows what's available).
-		NATGatewayServerType string `yaml:"natGatewayServerType" validate:"notblank" default:"cpx22"`
+		// Bastion is the SSH jump host into the cluster's nodes.
+		Bastion BastionConfig `yaml:"bastion"`
 
 		// Hetzner Network specific details.
 		HetznerNetwork HetznerNetworkConfig `yaml:"hetznerNetwork" validate:"required"`
+	}
+
+	BastionConfig struct {
+		// ServerType is the HCloud server type for the bastion host. cpx22 is a
+		// small, cost-optimised x86 box — ample for SSH. Override it if cpx22 is
+		// out of stock / not offered in your locations
+		// (`hcloud server-type list` shows what's available).
+		ServerType string `yaml:"serverType" validate:"notblank" default:"cpx22"`
+
+		// AllowSSHFrom restricts SSH (22/tcp) to the bastion host to these sources,
+		// using an HCloud Firewall. Each entry is an IPv4 address or CIDR (e.g.
+		// "203.0.113.4" or "203.0.113.0/24"). Empty (the default) allows SSH from
+		// anywhere.
+		AllowSSHFrom []string `yaml:"allowSshFrom" validate:"omitempty,dive,ipv4|cidrv4"`
 	}
 
 	HetznerNetworkConfig struct {
@@ -670,8 +680,7 @@ type (
 
 		// Firewall configures the Cilium host-firewall policy (CiliumClusterwideNetworkPolicy)
 		// that locks down each bare-metal node's public NIC. Enabled controls whether
-		// clusteraid renders the policy at all; AllowSSHFrom feeds the per-CIDR SSH ingress
-		// rule. See docs/architecture/hetzner-bare-metal-network-surface.md.
+		// clusteraid renders the policy at all. See docs/architecture/hetzner-bare-metal-network-surface.md.
 		Firewall FirewallConfig `yaml:"firewall"`
 
 		// ZFS specific configuration.
@@ -714,7 +723,7 @@ type (
 	}
 
 	// FirewallConfig drives the Cilium host-firewall policy rendered by clusteraid
-	// for Hetzner bare-metal clusters. The resulting CiliumClusterwideNetworkPolicy
+	// for Hetzner clusters. The resulting CiliumClusterwideNetworkPolicy
 	// selects every node and locks down the public NIC via eBPF host-endpoint rules.
 	// See docs/architecture/hetzner-bare-metal-network-surface.md.
 	FirewallConfig struct {
@@ -724,14 +733,6 @@ type (
 		// the cluster. A pointer so an explicit "enabled: false" is distinguishable
 		// from unset and honoured.
 		Enabled *bool `yaml:"enabled"`
-
-		// AllowSSHFrom restricts inbound SSH (22/tcp) on every bare-metal node to
-		// these sources. Rendered as a fromCIDR rule in the CCNP. Empty (the
-		// default) allows SSH from anywhere — matching the bare-metal posture where
-		// nodes are not NetBird peers and have no mesh fallback path. Each entry is
-		// an IPv4 address or CIDR (e.g. "203.0.113.4" or "203.0.113.0/24"); a bare
-		// address is treated as /32.
-		AllowSSHFrom []string `yaml:"allowSshFrom" validate:"omitempty,dive,ipv4|cidrv4"`
 
 		// AllowPublic is a legacy field from the (removed) Hetzner Robot firewall.
 		// It is parsed and validated but NOT rendered into the Cilium host-firewall

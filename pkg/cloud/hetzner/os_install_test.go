@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
@@ -159,4 +160,22 @@ func TestResetHBMS(t *testing.T) {
 			assert.Equal(t, []string{"hw"}, capturedFormValues["type"])
 		})
 	}
+}
+
+// A server that's on the vSwitch, but not reachable over SSH, may be a running node
+// behind the host firewall.
+func TestBootHBMSIntoRescueNeverResetsServersOnVSwitch(t *testing.T) {
+	h, server := newTestHetznerWithRobotServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method, "must not arm the rescue system, or reset the server")
+		// Nothing listens there, so SSH fails right away.
+		_, _ = fmt.Fprint(w, `{"server":{"server_ip":"127.0.0.2","server_number":12345}}`)
+	}))
+	defer server.Close()
+	h.sshPool = newSSHConnPool()
+
+	err := h.bootHBMSIntoRescue(context.Background(),
+		&config.HetznerBareMetalHost{ServerID: "12345"}, "ab:cd", "not a key",
+		map[string]string{"12345": "ready"},
+	)
+	require.ErrorContains(t, err, "already on the cluster's vSwitch")
 }

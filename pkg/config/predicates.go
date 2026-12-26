@@ -87,26 +87,24 @@ func CoturnFloatingIPEnabled() bool {
 	return ParsedGeneralConfig.Cloud.Hetzner.ControlPlane.HCloud.Replicas > 1
 }
 
-// HCloudSingleNodePublic reports whether this is the single-node public
-// control-plane topology: pure-HCloud, one CP replica, no HCloud worker
-// node-groups — any cluster.type. clusteraid then skips the NAT gateway +
-// control-plane LB and puts the lone node on a public IPv4, reached via the
-// operator's api DNS name. Excluded: hybrid (private network to bare-metal
-// workers) and workloads behind an existing VPN (hcloudVPNCluster set) — both
-// stay private; a worker node-group would need the NAT gateway for egress.
-func HCloudSingleNodePublic() bool {
+// HetznerHostFirewallEnabled reports whether to render (and, at lockdown,
+// enforce) the Cilium host-firewall policy, which blocks ingress traffic to the
+// nodes' public IPs. On for Hetzner clusters, unless
+// cloud.hetzner.bareMetal.firewall.enabled is false.
+//
+// VPN clusters with only HCloud nodes are left out : NetBird's Coturn takes STUN /
+// TURN (UDP) traffic from the internet on the node itself, and the KubeAid policy
+// can only open TCP ports.
+func HetznerHostFirewallEnabled() bool {
 	hetzner := ParsedGeneralConfig.Cloud.Hetzner
-	if hetzner == nil || hetzner.Mode != constants.HetznerModeHCloud {
+	if hetzner == nil ||
+		(ParsedGeneralConfig.Cluster.Type == constants.ClusterTypeVPN && !UsingHetznerBareMetal()) {
 		return false
 	}
-	if hetzner.HCloudVPNCluster != nil {
-		return false
+	if hetzner.BareMetal == nil || hetzner.BareMetal.Firewall.Enabled == nil {
+		return true
 	}
-	cp := hetzner.ControlPlane.HCloud
-	if cp == nil || cp.Replicas != 1 {
-		return false
-	}
-	return len(hetzner.NodeGroups.HCloud) == 0
+	return *hetzner.BareMetal.Firewall.Enabled
 }
 
 // VPNClusterEnabled reports whether to render the VPN-cluster-wide

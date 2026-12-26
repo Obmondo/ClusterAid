@@ -191,10 +191,12 @@ func deleteMainCluster(ctx context.Context) {
 	managementClusterClient, err := kubernetes.CreateKubernetesClient(ctx, managementKubeconfig)
 	assert.AssertErrNil(ctx, err, "Failed constructing Kubernetes cluster client")
 
-	// When using HCloud, disable deletion protection on critical resources before CAPH
+	// When using Hetzner, disable deletion protection on critical resources before CAPH
 	// attempts to delete them. Without this, CAPH receives 403 errors and teardown hangs.
-	if globals.CloudProviderName == constants.CloudProviderHetzner && config.UsingHCloud() {
-		hetznerCloudProvider, ok := globals.CloudProvider.(*hetzner.Hetzner)
+	var hetznerCloudProvider *hetzner.Hetzner
+	if globals.CloudProviderName == constants.CloudProviderHetzner {
+		var ok bool
+		hetznerCloudProvider, ok = globals.CloudProvider.(*hetzner.Hetzner)
 		assert.Assert(ctx, ok, "Failed type-casting globals.CloudProvider to *hetzner.Hetzner")
 
 		err := hetznerCloudProvider.DisableDeletionProtection(ctx)
@@ -232,6 +234,17 @@ func deleteMainCluster(ctx context.Context) {
 	)
 	release()
 	assert.AssertErrNil(ctx, err, "Failed waiting for the cluster infrastructure to be destroyed")
+
+	// Delete what clusteraid created itself, and Cluster API doesn't know about.
+	if hetznerCloudProvider != nil {
+		assert.AssertErrNil(ctx, hetznerCloudProvider.DeleteBastionHost(ctx), "Failed deleting the bastion host")
+		bar.Substep("Deleted the bastion host")
+
+		if config.ControlPlaneInHetznerBareMetal() {
+			assert.AssertErrNil(ctx, hetznerCloudProvider.DeleteNetwork(ctx), "Failed deleting the Hetzner Network")
+			bar.Substep("Deleted the Hetzner Network")
+		}
+	}
 
 	// In case of Hetzner bare-metal, the HetznerBareMetalHosts aren't deleted.
 	// So, we need to delete them explicitly.

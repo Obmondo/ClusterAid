@@ -49,6 +49,11 @@ func (h *Hetzner) BootAllHBMSIntoRescue(ctx context.Context) error {
 		return nil
 	}
 
+	vSwitchServers, err := h.existingVSwitchServers()
+	if err != nil {
+		return err
+	}
+
 	slog.InfoContext(ctx, "Booting Hetzner bare-metal servers into rescue system in parallel",
 		slog.Int("servers", len(hosts)),
 	)
@@ -62,7 +67,7 @@ func (h *Hetzner) BootAllHBMSIntoRescue(ctx context.Context) error {
 		wg.Add(1)
 		go func(host *config.HetznerBareMetalHost) {
 			defer wg.Done()
-			if err := h.bootHBMSIntoRescue(ctx, host, fingerprint, privateKey); err != nil {
+			if err := h.bootHBMSIntoRescue(ctx, host, fingerprint, privateKey, vSwitchServers); err != nil {
 				mu.Lock()
 				errs = append(errs, err)
 				mu.Unlock()
@@ -86,6 +91,7 @@ func (h *Hetzner) bootHBMSIntoRescue(
 	ctx context.Context,
 	host *config.HetznerBareMetalHost,
 	fingerprint, privateKey string,
+	vSwitchServers map[string]string,
 ) error {
 	hbmsCtx := logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
 		slog.String("server-id", host.ServerID),
@@ -99,6 +105,15 @@ func (h *Hetzner) bootHBMSIntoRescue(
 	if h.isHBMSReachable(hbmsCtx, address, privateKey) {
 		slog.InfoContext(hbmsCtx, "Hetzner bare-metal server already reachable via SSH, skipping rescue boot")
 		return nil
+	}
+
+	// Servers join the vSwitch at the end of a bootstrap's infrastructure phase. So
+	// this may well be a running node, whose host firewall blocks public SSH : never
+	// reset that.
+	if _, onVSwitch := vSwitchServers[host.ServerID]; onVSwitch {
+		return fmt.Errorf("server %s (%s) is already on the cluster's vSwitch, but isn't reachable over SSH; "+
+			"not resetting it, as it may be a running node behind the host firewall. "+
+			"If it isn't, remove it from the vSwitch in Hetzner Robot, and retry", host.ServerID, address)
 	}
 
 	slog.InfoContext(hbmsCtx, "Booting Hetzner bare-metal server into rescue system")
@@ -259,8 +274,7 @@ func (h *Hetzner) waitForHBMSReachable(
 // Auth: the pool's opener supplies both the agent socket (yubikey-
 // resident keys — operator's PrivateKey is empty in that case; see
 // parser.hydrateSSHKeyPairFromAgent) AND the supplied PrivateKey bytes
-// (file-based key path). Same shape as waitForNATGatewaySSH in
-// server.go.
+// (file-based key path).
 func (h *Hetzner) isHBMSReachable(ctx context.Context, address, privateKey string) bool {
 	if !isTCPPortOpen(ctx, address, 22, 3*time.Second) {
 		return false

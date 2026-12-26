@@ -34,6 +34,16 @@ cloud:
     sshKeyPair:
       name: bm-acme
       useSSHAgent: true
+    hcloud:
+      zone: eu-central
+      imageName: ubuntu-26.04
+      # SSH jump host into the nodes. allowSshFrom restricts who can SSH to it
+      # (empty = from anywhere, IPv4/CIDR only).
+      bastion:
+        allowSshFrom: []
+      hetznerNetwork:
+        cidr: "10.0.0.0/16"
+        hcloudServersSubnetCIDR: "10.0.0.0/24"
     bareMetal:
       wipeDisks: false
       installImage:
@@ -46,15 +56,14 @@ cloud:
         vlanID: 4002
         subnetCIDRBlock: "10.0.1.0/24"
       # Cilium host firewall (CiliumClusterwideNetworkPolicy) on each node's
-      # public NIC. enabled gates whether the policy is rendered; allowSshFrom
-      # restricts SSH (empty = from anywhere, IPv4/CIDR only). 80/443 are
+      # public NIC. enabled gates whether the policy is rendered. SSH only works
+      # through the bastion host. 80/443 are
       # world-public; 6443 is reachable only from the node public IPs, not the
       # world. allowPublic is a legacy no-op (ignored, warns if set) — set extra
       # world ports via the cilium chart's hostNetworkPolicy.publicPorts. See
       # docs/architecture/hetzner-bare-metal-network-surface.md.
       firewall:
         enabled: true
-        allowSshFrom: []
         allowPublic: []
     controlPlane:
       bareMetal:
@@ -64,13 +73,13 @@ cloud:
         bareMetalHosts:
           # Robot main IP: 5.5.5.1
           - serverID: "1234567"
-            privateIP: 10.0.1.1
+            privateIP: 10.0.1.2
           # Robot main IP: 5.5.5.2
           - serverID: "1234568"
-            privateIP: 10.0.1.2
+            privateIP: 10.0.1.3
           # Robot main IP: 5.5.5.3
           - serverID: "1234569"
-            privateIP: 10.0.1.3
+            privateIP: 10.0.1.4
       regions:
         - fsn1
     nodeGroups:

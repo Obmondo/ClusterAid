@@ -57,8 +57,7 @@ func newSSHConnPool() *sshConnPool {
 	}
 }
 
-// realSSHOpen is the production opener. Mirrors the auth shape
-// waitForNATGatewaySSH (server.go) uses: hand the connection both
+// realSSHOpen is the production opener. Hands the connection both
 // the agent socket (yubikey-resident keys leave PrivateKey empty —
 // see parser.hydrateSSHKeyPairFromAgent) and the supplied PrivateKey
 // bytes (file-based key path). kubeone picks whichever is non-empty.

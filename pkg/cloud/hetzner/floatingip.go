@@ -48,7 +48,7 @@ func (h *Hetzner) CreateCoturnFloatingIP(
 			"NetBird Coturn (STUN/TURN) Floating IP for the %s cluster", clusterName,
 		)),
 		Labels: map[string]string{
-			coturnFloatingIPOwnershipLabel(clusterName): "owned",
+			coturnFloatingIPOwnershipLabel(clusterName): ownedLabelValue,
 		},
 	})
 	if err != nil {

@@ -34,6 +34,10 @@ func (h *Hetzner) ProvisionPrerequisiteInfrastructure(ctx context.Context) error
 	defer h.sshPool.closeAll()
 
 	if config.UsingHetznerBareMetal() {
+		if err := checkVSwitchGatewayIPUnused(hetznerConfig); err != nil {
+			return err
+		}
+
 		sshKeyPair := hetznerConfig.SSHKeyPair
 		if err := h.CreateHetznerBareMetalSSHKey(ctx, sshKeyPair.Name, sshKeyPair.SSHKeyPairConfig); err != nil {
 			return fmt.Errorf("creating Hetzner Bare Metal SSH key: %w", err)
@@ -66,40 +70,29 @@ func (h *Hetzner) ProvisionPrerequisiteInfrastructure(ctx context.Context) error
 		hydrateNodeGroupLabels(hetznerConfig)
 	}
 
-	// HCloud Network is only created for modes that actually host
-	// HCloud servers (hcloud, hybrid). Pure bare-metal stays nil here
-	// — the vSwitch is the only L2 fabric the cluster needs, and
-	// there's no HCloud Network to attach it to.
-	var network *hcloud.Network
+	// All the servers share the same Hetzner Network, whichever mode is used :
+	// bare-metal servers get connected to it using the VSwitch, below.
+	network, err := h.CreateNetwork(ctx)
+	if err != nil {
+		return fmt.Errorf("creating Hetzner Network: %w", err)
+	}
+	bar.Substep("Created Hetzner Network")
+
+	sshKeyPair := hetznerConfig.SSHKeyPair
+	if err := h.CreateHCloudSSHKey(ctx, sshKeyPair.Name, sshKeyPair.SSHKeyPairConfig); err != nil {
+		return fmt.Errorf("creating HCloud SSH key: %w", err)
+	}
+	bar.Substep("Registered HCloud SSH key")
+
+	// Create the bastion host BEFORE the LB pre-create + DNS-wait
+	// block. It only depends on the Hetzner network + SSH key, not
+	// on the LB or on DNS resolution, and having it up early lets
+	// the operator SSH into a node that gets stuck coming up.
+	if err := h.CreateBastionHost(ctx, network.ID); err != nil {
+		return fmt.Errorf("creating bastion host: %w", err)
+	}
+
 	if config.UsingHCloud() {
-		n, err := h.CreateNetwork(ctx)
-		if err != nil {
-			return fmt.Errorf("creating Hetzner Network: %w", err)
-		}
-		network = n
-		bar.Substep("Created Hetzner Network")
-
-		sshKeyPair := hetznerConfig.SSHKeyPair
-		if err := h.CreateHCloudSSHKey(ctx, sshKeyPair.Name, sshKeyPair.SSHKeyPairConfig); err != nil {
-			return fmt.Errorf("creating HCloud SSH key: %w", err)
-		}
-		bar.Substep("Registered HCloud SSH key")
-
-		// Create the NAT gateway BEFORE the LB pre-create + DNS-wait
-		// block. NAT only depends on the Hetzner network + SSH key,
-		// not on the LB or on DNS resolution; running it earlier means
-		// the operator isn't watching the spinner spend an extra
-		// minute provisioning NAT after they've finished pasting DNS
-		// A records.
-		//
-		// Skipped for the single-node public control-plane topology: the
-		// lone node egresses over its own public IPv4 — no NAT needed.
-		if !config.HCloudSingleNodePublic() {
-			if err := h.CreateNATGateway(ctx, network.ID); err != nil {
-				return fmt.Errorf("creating NAT gateway: %w", err)
-			}
-		}
-
 		// Pre-create the control-plane LB. The DNS-wait it triggers is
 		// the longest blocking step in this phase (operator-driven —
 		// they go to their DNS provider and add A records), so it
@@ -147,16 +140,10 @@ func (h *Hetzner) ProvisionPrerequisiteInfrastructure(ctx context.Context) error
 		}
 		bar.Substep("Created Hetzner Bare Metal vSwitch")
 
-		// vSwitch ↔ HCloud Network only matters when there's a
-		// Network — i.e. hybrid mode. Pure bare-metal stops at the
-		// standalone vSwitch; the L2 between BM servers is enough,
-		// and there's no HCloud side to bridge to.
-		if network != nil {
-			if err := h.ConnectVSwitchWithHetznerNetwork(ctx, network); err != nil {
-				return fmt.Errorf("connecting VSwitch with Hetzner Network: %w", err)
-			}
-			bar.Substep("Connected vSwitch to Hetzner Network")
+		if err := h.ConnectVSwitchWithHetznerNetwork(ctx, network); err != nil {
+			return fmt.Errorf("connecting VSwitch with Hetzner Network: %w", err)
 		}
+		bar.Substep("Connected vSwitch to Hetzner Network")
 
 		bmHostCount := countBareMetalHosts(hetznerConfig)
 		releaseAttach := bar.InProgress(fmt.Sprintf(
@@ -174,8 +161,7 @@ func (h *Hetzner) ProvisionPrerequisiteInfrastructure(ctx context.Context) error
 	// cluster's servers to this cluster's network so they share L2.
 	// LB creation for this case happened above in preCreateControlPlaneLB.
 	// HCloudVPNCluster only exists in hcloud / hybrid modes (cross-validated
-	// in pkg/config/parser/validate.go), so network is guaranteed non-nil
-	// here.
+	// in pkg/config/parser/validate.go).
 	if hetznerConfig.HCloudVPNCluster != nil {
 		serverIDs, err := h.GetHCloudServerIDsForCluster(ctx,
 			hetznerConfig.HCloudVPNCluster.Name,
@@ -193,6 +179,32 @@ func (h *Hetzner) ProvisionPrerequisiteInfrastructure(ctx context.Context) error
 		}
 	}
 
+	return nil
+}
+
+// checkVSwitchGatewayIPUnused errors when a bare-metal server's private IP is the
+// first IP of the VSwitch subnet : once the VSwitch is connected to the Hetzner
+// Network, that's the subnet's gateway.
+func checkVSwitchGatewayIPUnused(hetznerConfig *config.HetznerConfig) error {
+	gatewayIP, err := FirstIP(hetznerConfig.BareMetal.VSwitch.SubnetCIDRBlock)
+	if err != nil {
+		return err
+	}
+
+	var hosts []*config.HetznerBareMetalHost
+	if config.ControlPlaneInHetznerBareMetal() {
+		hosts = append(hosts, hetznerConfig.ControlPlane.BareMetal.BareMetalHosts...)
+	}
+	for _, nodeGroup := range hetznerConfig.NodeGroups.BareMetal {
+		hosts = append(hosts, nodeGroup.BareMetalHosts...)
+	}
+
+	for _, host := range hosts {
+		if host.PrivateIP == gatewayIP.String() {
+			return fmt.Errorf("server %s has the private IP %s, which is the gateway of the VSwitch subnet %s; "+
+				"use another one", host.ServerID, host.PrivateIP, hetznerConfig.BareMetal.VSwitch.SubnetCIDRBlock)
+		}
+	}
 	return nil
 }
 
@@ -249,12 +261,8 @@ func attachAllBareMetalServersToVSwitch(
 //     CAPI HCloudCluster manifest references the pre-created LB by IP.
 //
 // False otherwise: workload-not-on-VPN clusters let CAPI handle LB
-// lifecycle on its own, and the single-node public control-plane
-// topology has no control-plane LB at all.
+// lifecycle on its own.
 func (h *Hetzner) shouldPreCreateControlPlaneLB() bool {
-	if config.HCloudSingleNodePublic() {
-		return false
-	}
 	cluster := config.ParsedGeneralConfig.Cluster
 	hetznerConfig := config.ParsedGeneralConfig.Cloud.Hetzner
 	return cluster.Type == constants.ClusterTypeVPN ||

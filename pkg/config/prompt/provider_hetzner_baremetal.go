@@ -1307,7 +1307,7 @@ func robotClientList(client *resty.Client) ([]string, error) {
 }
 
 // nextPrivateIPInSubnet returns the first IPv4 in cidr (skipping the
-// network and broadcast addresses) that's not already in used. Used
+// network, gateway and broadcast addresses) that's not already in used. Used
 // to pre-fill the per-host privateIP field — operator presses enter
 // to accept the suggestion or types over it. Returns "" when cidr is
 // empty or unparseable (pure-BM without vSwitch, or malformed input).
@@ -1337,6 +1337,8 @@ func nextPrivateIPInSubnet(cidr string, used []string) string {
 	// worse than returning an empty default.
 	cand := make(net.IP, len(v4))
 	copy(cand, v4)
+	// The first IP is the gateway of the vSwitch subnet in the Hetzner Network.
+	incrementIPv4(cand)
 	for range 65536 {
 		incrementIPv4(cand)
 		if !subnet.Contains(cand) {

@@ -65,8 +65,8 @@ func TestSubstepTracksLastForTreeRedraw(t *testing.T) {
 	bar.Substep("Created Network")
 	assert.Equal(t, "Created Network", bar.lastSubstep)
 
-	bar.Substep("Created NAT Gateway")
-	assert.Equal(t, "Created NAT Gateway", bar.lastSubstep)
+	bar.Substep("Created Bastion Host")
+	assert.Equal(t, "Created Bastion Host", bar.lastSubstep)
 }
 
 func TestStepHeadersAreNumberedOnlyWhenTheTotalIsKnown(t *testing.T) {

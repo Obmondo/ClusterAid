@@ -60,19 +60,13 @@ func ensureHCloudCredentialsSecret(ctx context.Context, clusterClient client.Cli
 	}
 	stringData["hcloud"] = hetznerSecrets.APIToken
 
-	// HCloud Network name — required when ccm-hcloud is configured with
-	// networking.enabled=true (values-ccm-hcloud.yaml.tmpl enables it for VPN
-	// clusters, workload-on-VPN, and hybrid). The network is named after the
-	// cluster (see network.go::EnsureHetznerNetwork). Without this key, the CCM
-	// fails with "couldn't find key network in Secret kube-system/cloud-credentials".
-	// Matches the SealedSecret template at
+	// HCloud Network name — ccm-hcloud needs it, since it's configured with
+	// networking.enabled=true (values-ccm-hcloud.yaml.tmpl). The network is named
+	// after the cluster (see CreateNetwork in pkg/cloud/hetzner/network.go). Without
+	// this key, the CCM fails with "couldn't find key network in Secret
+	// kube-system/cloud-credentials". Matches the SealedSecret template at
 	// sealed-secrets/kube-system/cloud-credentials.yaml.tmpl.
-	cluster := config.ParsedGeneralConfig.Cluster
-	if cluster.Type == constants.ClusterTypeVPN ||
-		(cluster.Type == constants.ClusterTypeWorkload && hetznerCfg.HCloudVPNCluster != nil) ||
-		hetznerCfg.Mode == constants.HetznerModeHybrid {
-		stringData["network"] = cluster.Name
-	}
+	stringData["network"] = config.ParsedGeneralConfig.Cluster.Name
 
 	// Bare-metal and hybrid modes also need robot credentials so the
 	// CCM can manage the bare-metal side (matches the SealedSecret

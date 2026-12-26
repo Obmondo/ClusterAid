@@ -87,7 +87,7 @@ var UpgradeCmd = &cobra.Command{
 			hetznerConfig := config.ParsedGeneralConfig.Cloud.Hetzner
 
 			cloudSpecificUpdates := hetzner.HetznerMachineTemplateUpdates{}
-			if hetznerConfig.HCloud != nil {
+			if config.UsingHCloud() {
 				cloudSpecificUpdates.NewImageName = hetznerConfig.HCloud.ImageName
 			}
 			if hetznerConfig.BareMetal != nil {

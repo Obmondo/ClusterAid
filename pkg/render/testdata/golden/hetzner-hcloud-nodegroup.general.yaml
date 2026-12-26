@@ -37,6 +37,10 @@ cloud:
     hcloud:
       zone: eu-central
       imageName: ubuntu-26.04
+      # SSH jump host into the nodes. allowSshFrom restricts who can SSH to it
+      # (empty = from anywhere, IPv4/CIDR only).
+      bastion:
+        allowSshFrom: []
       hetznerNetwork:
         cidr: "10.0.0.0/16"
         hcloudServersSubnetCIDR: "10.0.0.0/24"

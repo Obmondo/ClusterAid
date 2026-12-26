@@ -41,6 +41,10 @@ cloud:
     hcloud:
       zone: eu-central
       imageName: ubuntu-26.04
+      # SSH jump host into the nodes. allowSshFrom restricts who can SSH to it
+      # (empty = from anywhere, IPv4/CIDR only).
+      bastion:
+        allowSshFrom: []
       hetznerNetwork:
         cidr: "10.0.0.0/16"
         hcloudServersSubnetCIDR: "10.0.0.0/24"
@@ -56,15 +60,14 @@ cloud:
         vlanID: 4001
         subnetCIDRBlock: "10.0.1.0/24"
       # Cilium host firewall (CiliumClusterwideNetworkPolicy) on each node's
-      # public NIC. enabled gates whether the policy is rendered; allowSshFrom
-      # restricts SSH (empty = from anywhere, IPv4/CIDR only). 80/443 are
+      # public NIC. enabled gates whether the policy is rendered. SSH only works
+      # through the bastion host. 80/443 are
       # world-public; 6443 is reachable only from the node public IPs, not the
       # world. allowPublic is a legacy no-op (ignored, warns if set) — set extra
       # world ports via the cilium chart's hostNetworkPolicy.publicPorts. See
       # docs/architecture/hetzner-bare-metal-network-surface.md.
       firewall:
         enabled: true
-        allowSshFrom: []
         allowPublic: []
     controlPlane:
       hcloud:

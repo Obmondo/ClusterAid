@@ -496,12 +496,11 @@ const (
 	HRobotFailoverMaxWaitTime = 5 * time.Minute
 )
 
-// HCloudNATGatewayLocations is the ordered list of HCloud locations
-// clusteraid tries when placing the NAT gateway server. cx23 is a
-// cost-optimized / limited-availability type (Intel/AMD x86), so
-// stock can be uneven per datacenter; fall through to the next
+// HCloudBastionLocations is the ordered list of HCloud locations
+// clusteraid tries when placing the bastion host. Stock of small
+// server types can be uneven per datacenter; fall through to the next
 // location when Hetzner returns resource_unavailable.
-var HCloudNATGatewayLocations = []string{
+var HCloudBastionLocations = []string{
 	HCloudLocationHel1,
 	HCloudLocationFsn1,
 	HCloudLocationNbg1,

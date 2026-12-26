@@ -217,7 +217,7 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	// public IP and the operator's machine — unless it's on the NetBird
 	// mesh — can't fetch in-cluster Secrets at all. Stashing the value
 	// here lets the next-steps panel print the actual password instead
-	// of telling the operator to ssh through the NAT gateway just to
+	// of telling the operator to ssh through the bastion host just to
 	// run `kubectl get secret`. Empty string when no managed Keycloak
 	// or when the read fails (panel falls back to the kubectl command).
 	keycloakAdminPassword := readKeycloakAdminPasswordForPanel(ctx, mainClusterClient)

@@ -19,7 +19,6 @@ import (
 	"github.com/charmbracelet/huh"
 	goGit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
-	"gopkg.in/yaml.v3"
 	helmValues "helm.sh/helm/v3/pkg/cli/values"
 	coreV1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -48,12 +47,12 @@ const (
 // info-log a graceful skip rather than warn-log a failure.
 var errLockdownDeclined = errors.New("operator declined lockdown")
 
-// nodeExternalIPs lists the cluster's Nodes and returns their ExternalIP
-// addresses — the bare-metal public IPs, as Kubernetes itself knows them. The
-// lockdown runs post-pivot with the cluster up, so the Node objects (populated
+// nodeIPs lists the cluster's Nodes and returns their addresses of the given type
+// (ExternalIP being the public ones, and InternalIP the private ones), as
+// Kubernetes itself knows them. The lockdown runs post-pivot with the cluster up, so the Node objects (populated
 // by the cloud-controller-manager) are the live source of truth — no Robot API
 // call or credentials needed. cpOnly restricts the result to control-plane nodes.
-func nodeExternalIPs(ctx context.Context, c client.Client, cpOnly bool) ([]string, error) {
+func nodeIPs(ctx context.Context, c client.Client, addressType coreV1.NodeAddressType, cpOnly bool) ([]string, error) {
 	var nodes coreV1.NodeList
 	if err := c.List(ctx, &nodes); err != nil {
 		return nil, fmt.Errorf("listing nodes: %w", err)
@@ -68,7 +67,7 @@ func nodeExternalIPs(ctx context.Context, c client.Client, cpOnly bool) ([]strin
 			}
 		}
 		for _, addr := range node.Status.Addresses {
-			if addr.Type == coreV1.NodeExternalIP && addr.Address != "" {
+			if addr.Type == addressType && addr.Address != "" {
 				ips = append(ips, addr.Address)
 			}
 		}
@@ -87,12 +86,12 @@ func lockdownDecision(ld *bool) (run, skipConfirm bool) {
 }
 
 // lockdownInBootstrap runs the host-firewall lockdown step at the end of the
-// bootstrap flow. It is gated: only runs on Hetzner bare-metal after clusterctl
-// move, and honors cluster.lockdown. Operator declining is a graceful skip
+// bootstrap flow. It is gated: only runs on Hetzner clusters with the host
+// firewall enabled, after clusterctl move, and honors cluster.lockdown. Operator declining is a graceful skip
 // (info-logged); any actual failure is warn-logged and bootstrap continues —
 // the cluster is already provisioned.
 func lockdownInBootstrap(ctx context.Context, clusterClient client.Client, gitAuthMethod transport.AuthMethod) {
-	if !config.UsingHetznerBareMetal() || !isClusterPivoted(ctx) {
+	if !config.HetznerHostFirewallEnabled() || !isClusterPivoted(ctx) {
 		return
 	}
 
@@ -116,7 +115,7 @@ func lockdownInBootstrap(ctx context.Context, clusterClient client.Client, gitAu
 // It returns errLockdownDeclined when the operator declines the confirm prompt,
 // or a wrapped error on any operational failure.
 func runLockdownStep(ctx context.Context, clusterClient client.Client, gitAuthMethod transport.AuthMethod) error {
-	if err := runLockdownPreFlights(ctx, clusterClient); err != nil {
+	if err := checkNodeIPsPresent(ctx, clusterClient); err != nil {
 		return fmt.Errorf("lockdown pre-flight: %w", err)
 	}
 
@@ -146,39 +145,11 @@ func runLockdownStep(ctx context.Context, clusterClient client.Client, gitAuthMe
 
 // ---- pre-flights -------------------------------------------------------
 
-// runLockdownPreFlights runs the ordered sequence of validation gates.
-// Hard failures return an error; warnings are emitted via slog and do not
-// prevent the lockdown from proceeding.
-func runLockdownPreFlights(ctx context.Context, clusterClient client.Client) error {
-	if err := checkNodeIPsPresent(ctx, clusterClient); err != nil {
-		return err
-	}
-	warnIfSSHWorldOpen(ctx)
-	return nil
-}
-
-// warnIfSSHWorldOpen emits a WARN when firewall.allowSshFrom is empty.
-// SSH will remain world-open under the policy in that case (the world-entity
-// rule adds port 22 when allowSshFrom is nil — same as bare-metal default),
-// but making it explicit helps the operator understand what they're accepting.
-func warnIfSSHWorldOpen(ctx context.Context) {
-	h := config.ParsedGeneralConfig.Cloud.Hetzner
-	if h == nil || h.BareMetal == nil {
-		return
-	}
-	if len(h.BareMetal.Firewall.AllowSSHFrom) == 0 {
-		slog.WarnContext(ctx,
-			"firewall.allowSshFrom is empty — SSH (22/TCP) will remain "+
-				"world-reachable after lockdown. "+
-				"Set firewall.allowSshFrom in general.yaml to restrict SSH to known CIDRs.")
-	}
-}
-
 // checkNodeIPsPresent errors when no Node has an ExternalIP. The rendered policy
 // restricts 6443 to apiserverSourceCIDRs (the node public IPs); without at least
 // one the rule is absent and kubelets can't reach the apiserver after lockdown.
 func checkNodeIPsPresent(ctx context.Context, c client.Client) error {
-	ips, err := nodeExternalIPs(ctx, c, false)
+	ips, err := nodeIPs(ctx, c, coreV1.NodeExternalIP, false)
 	if err != nil {
 		return fmt.Errorf("reading node external IPs: %w", err)
 	}
@@ -193,38 +164,12 @@ func checkNodeIPsPresent(ctx context.Context, c client.Client) error {
 
 // ---- confirm prompt ----------------------------------------------------
 
-// ciliumValuesFile is a subset of the rendered values-cilium.yaml used only
-// to extract the allowSshFrom field for the confirm summary.
-type ciliumValuesFile struct {
-	HostNetworkPolicy struct {
-		AllowSSHFrom []string `yaml:"allowSshFrom"`
-	} `yaml:"hostNetworkPolicy"`
-}
-
-// readAllowSshFrom reads allowSshFrom from the local values-cilium.yaml.
-// On any error (file unreadable, field absent) it returns a descriptive
-// fallback string so the confirm prompt is never blocked.
-func readAllowSshFrom(valuesPath string) string {
-	data, err := os.ReadFile(valuesPath) //nolint:gosec // operator-supplied repo layout path
-	if err != nil {
-		return "world-open (values-cilium.yaml unreadable)"
-	}
-	var v ciliumValuesFile
-	if err := yaml.Unmarshal(data, &v); err != nil {
-		return "world-open (values-cilium.yaml unreadable)"
-	}
-	if len(v.HostNetworkPolicy.AllowSSHFrom) == 0 {
-		return "world-open (allowSshFrom not set)"
-	}
-	return fmt.Sprintf("restricted to: %v", v.HostNetworkPolicy.AllowSSHFrom)
-}
-
-// firstCPNodeIP returns a control-plane node's ExternalIP (sorted for
+// firstCPNodeIP returns a control-plane node's private IP (sorted for
 // determinism) for the SSH local-forward access hint, or the placeholder
 // "<cp-node-ip>" when none can be determined. A CP node specifically, because
 // the tunnel forwards 6443 — the apiserver runs on control-plane nodes only.
 func firstCPNodeIP(ctx context.Context, c client.Client) string {
-	ips, err := nodeExternalIPs(ctx, c, true)
+	ips, err := nodeIPs(ctx, c, coreV1.NodeInternalIP, true)
 	if err != nil || len(ips) == 0 {
 		return "<cp-node-ip>"
 	}
@@ -235,7 +180,7 @@ func firstCPNodeIP(ctx context.Context, c client.Client) string {
 // kubectlAccessLine builds the post-lockdown cluster access instruction based
 // on the configured VPN/SSH method. When NetBird is configured it returns the
 // NetBird kubeconfig command; otherwise it constructs an SSH local-forward
-// command using a control-plane node's public IP and the SSH key path.
+// command to a control-plane node, through the bastion host.
 func kubectlAccessLine(ctx context.Context, c client.Client) string {
 	clusterName := config.ParsedGeneralConfig.Cluster.Name
 
@@ -246,15 +191,15 @@ func kubectlAccessLine(ctx context.Context, c client.Client) string {
 	// SSH local-forward path. SSHKeyPair is on HetznerConfig directly (not
 	// under BareMetal), so only a nil HetznerConfig check is needed.
 	h := config.ParsedGeneralConfig.Cloud.Hetzner
-	sshKeyPath := "ssh-agent"
+	loadKey := ""
 	if h != nil && !h.SSHKeyPair.UseSSHAgent && h.SSHKeyPair.PrivateKeyFilePath != "" {
-		sshKeyPath = h.SSHKeyPair.PrivateKeyFilePath
+		// Loaded in the agent, since -i doesn't apply to the jump host.
+		loadKey = fmt.Sprintf("ssh-add %s  then  ", h.SSHKeyPair.PrivateKeyFilePath)
 	}
 
-	cpIP := firstCPNodeIP(ctx, c)
 	return fmt.Sprintf(
-		"via SSH local-forward — ssh -L 6443:127.0.0.1:6443 -i %s root@%s  then  kubectl --server https://127.0.0.1:6443",
-		sshKeyPath, cpIP,
+		"via SSH local-forward — %sssh -L 6443:127.0.0.1:6443 -J root@<public IP of %s-bastion> root@%s  then  kubectl --server https://127.0.0.1:6443",
+		loadKey, clusterName, firstCPNodeIP(ctx, c),
 	)
 }
 
@@ -264,22 +209,16 @@ func kubectlAccessLine(ctx context.Context, c client.Client) string {
 // wrapped error when the prompt itself fails (e.g. no TTY).
 func promptLockdownConfirm(accessLine string) error {
 	clusterName := config.ParsedGeneralConfig.Cluster.Name
-	ciliumValuesPath := path.Join(
-		utils.GetClusterDir(),
-		"argocd-apps", "values-cilium.yaml",
-	)
-	sshSource := readAllowSshFrom(ciliumValuesPath)
-
 	description := fmt.Sprintf(
 		"Cluster:   %s\n"+
-			"SSH (22):  %s\n\n"+
+			"SSH (22):  only through the bastion host\n\n"+
 			"Post-lockdown kubectl access:\n"+
 			"  %s\n\n"+
-			"Apiserver: 6443 → node public IPs only\n"+
+			"Apiserver: 6443 → nodes and the Hetzner Network only\n"+
 			"Ingress:   80/443 world-reachable\n"+
 			"Default:   all other ingress denied\n\n"+
 			"Effect: CCNP applied now; PR persists it. Merge the PR before ArgoCD sync, or it reverts.",
-		clusterName, sshSource, accessLine,
+		clusterName, accessLine,
 	)
 
 	proceed := false

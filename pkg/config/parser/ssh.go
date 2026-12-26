@@ -113,7 +113,7 @@ func hydrateSSHKeyPairConfigs() {
 //  1. UseSSHAgent=false (default): read PrivateKeyFilePath as an
 //     OpenSSH private key, parse it, derive PublicKey + Fingerprint
 //     from the parsed key. PrivateKey is the raw bytes (used by the
-//     Hetzner NAT-gateway SSH client when no agent is available).
+//     Hetzner bare-metal SSH client when no agent is available).
 //
 //  2. UseSSHAgent=true: dial SSH_AUTH_SOCK and ask the agent for
 //     its loaded identities. The private key stays in the agent
@@ -311,8 +311,8 @@ func hydrateSSHKeyPairFromAgent(sshKeyPairConfig *config.SSHKeyPairConfig) {
 
 	sshKeyPairConfig.PublicKey = string(ssh.MarshalAuthorizedKey(key))
 	sshKeyPairConfig.Fingerprint = ssh.FingerprintLegacyMD5(key)
-	// PrivateKey stays empty — downstream consumers (Hetzner NAT
-	// gateway SSH client) detect this and route through the agent
+	// PrivateKey stays empty — downstream consumers (Hetzner
+	// bare-metal SSH client) detect this and route through the agent
 	// socket via os.Getenv(SSH_AUTH_SOCK).
 }
 

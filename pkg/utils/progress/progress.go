@@ -274,7 +274,7 @@ func needsTouch(key *agent.Key) bool {
 //	● Provisioning Hetzner infrastructure
 //	─────────────────────────────────────
 //	  ✓ Created Hetzner Network
-//	  ✓ Created NAT Gateway
+//	  ✓ Created Bastion Host
 //
 //	● [2/5] Creating management cluster
 //	───────────────────────────────────

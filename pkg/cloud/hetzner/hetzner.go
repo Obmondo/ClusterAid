@@ -23,9 +23,8 @@ type serverTypeClient interface {
 
 type networkClient interface {
 	Get(ctx context.Context, idOrName string) (*hcloud.Network, *hcloud.Response, error)
-	GetByID(ctx context.Context, id int) (*hcloud.Network, *hcloud.Response, error)
 	Create(ctx context.Context, opts hcloud.NetworkCreateOpts) (*hcloud.Network, *hcloud.Response, error)
-	AddRoute(ctx context.Context, network *hcloud.Network, opts hcloud.NetworkAddRouteOpts) (*hcloud.Action, *hcloud.Response, error)
+	Delete(ctx context.Context, network *hcloud.Network) (*hcloud.Response, error)
 }
 
 //nolint:dupl // structurally similar to the fakeServerClient test double by nature — an interface and its mock can't be deduplicated.
@@ -33,8 +32,8 @@ type serverClient interface {
 	AttachToNetwork(ctx context.Context, server *hcloud.Server, opts hcloud.ServerAttachToNetworkOpts) (*hcloud.Action, *hcloud.Response, error)
 	List(ctx context.Context, opts hcloud.ServerListOpts) ([]*hcloud.Server, *hcloud.Response, error)
 	GetByName(ctx context.Context, name string) (*hcloud.Server, *hcloud.Response, error)
-	GetByID(ctx context.Context, id int) (*hcloud.Server, *hcloud.Response, error)
 	Create(ctx context.Context, opts hcloud.ServerCreateOpts) (hcloud.ServerCreateResult, *hcloud.Response, error)
+	Delete(ctx context.Context, server *hcloud.Server) (*hcloud.Response, error)
 	ChangeProtection(ctx context.Context, server *hcloud.Server, opts hcloud.ServerChangeProtectionOpts) (*hcloud.Action, *hcloud.Response, error)
 }
 
@@ -49,6 +48,14 @@ type loadBalancerClient interface {
 	ChangeProtection(ctx context.Context, loadBalancer *hcloud.LoadBalancer, opts hcloud.LoadBalancerChangeProtectionOpts) (*hcloud.Action, *hcloud.Response, error)
 	AddService(ctx context.Context, loadBalancer *hcloud.LoadBalancer, opts hcloud.LoadBalancerAddServiceOpts) (*hcloud.Action, *hcloud.Response, error)
 	AddLabelSelectorTarget(ctx context.Context, loadBalancer *hcloud.LoadBalancer, opts hcloud.LoadBalancerAddLabelSelectorTargetOpts) (*hcloud.Action, *hcloud.Response, error)
+}
+
+type firewallClient interface {
+	GetByName(ctx context.Context, name string) (*hcloud.Firewall, *hcloud.Response, error)
+	Create(ctx context.Context, opts hcloud.FirewallCreateOpts) (hcloud.FirewallCreateResult, *hcloud.Response, error)
+	SetRules(ctx context.Context, firewall *hcloud.Firewall, opts hcloud.FirewallSetRulesOpts) ([]*hcloud.Action, *hcloud.Response, error)
+	ApplyResources(ctx context.Context, firewall *hcloud.Firewall, resources []hcloud.FirewallResource) ([]*hcloud.Action, *hcloud.Response, error)
+	Delete(ctx context.Context, firewall *hcloud.Firewall) (*hcloud.Response, error)
 }
 
 type floatingIPClient interface {
@@ -72,6 +79,7 @@ type Hetzner struct {
 	serverClient       serverClient
 	loadBalancerClient loadBalancerClient
 	floatingIPClient   floatingIPClient
+	firewallClient     firewallClient
 
 	// sshPool caches SSH connections per bare-metal host for the
 	// lifetime of a prereq-infra phase. See pkg/cloud/hetzner/ssh_pool.go
@@ -93,19 +101,19 @@ func NewHetznerCloudProvider() cloud.CloudProvider {
 		sshPool:   newSSHConnPool(),
 	}
 
-	// Construct HCloud client, if we're using HCloud.
-	if config.UsingHCloud() {
-		hcloudClient := hcloud.NewClient(
-			hcloud.WithToken(config.ParsedSecretsConfig.Hetzner.APIToken),
-		)
+	// Construct HCloud client. Every mode needs it : the Hetzner Network and the
+	// bastion host live in HCloud, even when all the nodes are bare-metal servers.
+	hcloudClient := hcloud.NewClient(
+		hcloud.WithToken(config.ParsedSecretsConfig.Hetzner.APIToken),
+	)
 
-		hetznerClient.hcloudClient = hcloudClient
-		hetznerClient.serverTypeClient = &hcloudClient.ServerType
-		hetznerClient.networkClient = &hcloudClient.Network
-		hetznerClient.serverClient = &hcloudClient.Server
-		hetznerClient.loadBalancerClient = &hcloudClient.LoadBalancer
-		hetznerClient.floatingIPClient = &hcloudClient.FloatingIP
-	}
+	hetznerClient.hcloudClient = hcloudClient
+	hetznerClient.serverTypeClient = &hcloudClient.ServerType
+	hetznerClient.networkClient = &hcloudClient.Network
+	hetznerClient.serverClient = &hcloudClient.Server
+	hetznerClient.loadBalancerClient = &hcloudClient.LoadBalancer
+	hetznerClient.floatingIPClient = &hcloudClient.FloatingIP
+	hetznerClient.firewallClient = &hcloudClient.Firewall
 
 	// Construct Hetzner Robot HTTP client, if we're using Hetzner Bare Metal.
 	if config.UsingHetznerBareMetal() {
