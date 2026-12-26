@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,13 +30,23 @@ type databaseInventory struct {
 	Revision int
 
 	// Earliest and Latest bound the times a point-in-time restore can reach: from the end of
-	// the oldest finished base backup to the newest WAL file. Both are zero when the folder
-	// holds no finished base backup.
+	// the oldest usable base backup to the newest WAL file, or the last one before a gap. Both are
+	// zero when the folder holds no usable base backup.
 	Earliest time.Time
 	Latest   time.Time
 
-	// BaseBackups is when each finished base backup in the folder ended, newest first.
+	// Holes are the times in between that can't be restored, because WAL is missing.
+	Holes []timeRange
+
+	// Gap is set when WAL is missing after Latest, so what was written since is lost.
+	// NewestUnusable says the newest base backup itself misses WAL it can't start without.
+	Gap            bool
+	NewestUnusable bool
+
+	// BaseBackups is when each usable base backup in the folder ended, newest first. Unusable counts
+	// the finished ones that miss WAL they can't start without.
 	BaseBackups []time.Time
+	Unusable    int
 
 	// LeaveOut is set in a drill: a database that isn't restored is left out of the copy, where
 	// disaster recovery starts it empty.
@@ -76,21 +86,15 @@ func readDatabaseInventory(
 	if err != nil {
 		return databaseInventory{}, fmt.Errorf("reading %s's base backups: %w", database.instance, err)
 	}
-	slices.SortFunc(baseBackups, func(a, b time.Time) int { return b.Compare(a) })
-	inventory.BaseBackups = baseBackups
-	if !inventory.Restorable() {
+	if len(baseBackups) == 0 {
 		return inventory, nil
 	}
 
-	inventory.Earliest = baseBackups[len(baseBackups)-1]
-	inventory.Latest = baseBackups[0]
-	newestWAL, err := newestObject(ctx, client, bucket, folder+"wals/")
+	archive, err := readWALArchive(ctx, client, bucket, folder+"wals/")
 	if err != nil {
 		return databaseInventory{}, fmt.Errorf("reading %s's WAL: %w", database.instance, err)
 	}
-	if newestWAL.After(inventory.Latest) {
-		inventory.Latest = newestWAL
-	}
+	inventory.setRestorePoints(baseBackups, archive, time.Now())
 	return inventory, nil
 }
 
@@ -99,9 +103,9 @@ func backupFolder(instance string, revision int) string {
 	return fmt.Sprintf("cnpg/%s/revision-%d/", instance, revision)
 }
 
-// readBaseBackups returns the end time of each finished base backup under prefix: barman keeps
-// one folder per backup, with a backup.info beside the data.
-func readBaseBackups(ctx context.Context, client awsServices.S3API, bucket, prefix string) ([]time.Time, error) {
+// readBaseBackups returns each finished base backup under prefix: barman keeps one folder per
+// backup, with a backup.info beside the data.
+func readBaseBackups(ctx context.Context, client awsServices.S3API, bucket, prefix string) ([]baseBackup, error) {
 	var infoKeys []string
 	err := listObjects(ctx, client, bucket, prefix, func(key string, _ time.Time) {
 		if path.Base(key) == "backup.info" {
@@ -112,22 +116,23 @@ func readBaseBackups(ctx context.Context, client awsServices.S3API, bucket, pref
 		return nil, err
 	}
 
-	var ends []time.Time
+	var backups []baseBackup
 	for _, key := range infoKeys {
 		output, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", key, err)
 		}
-		end, done, err := parseBackupInfo(output.Body)
+		backup, done, err := parseBackupInfo(output.Body)
 		_ = output.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("parsing %s: %w", key, err)
 		}
 		if done {
-			ends = append(ends, wholeSecond(end))
+			backup.end = wholeSecond(backup.end)
+			backups = append(backups, backup)
 		}
 	}
-	return ends, nil
+	return backups, nil
 }
 
 // wholeSecond rounds up: a target time has whole seconds, and one before a base backup's end can't
@@ -140,8 +145,9 @@ func wholeSecond(t time.Time) time.Time {
 	return whole
 }
 
-// parseBackupInfo reads a barman backup.info: its end time, and whether the backup finished.
-func parseBackupInfo(info io.Reader) (end time.Time, done bool, err error) {
+// parseBackupInfo reads a barman backup.info: when the backup ended, the WAL it needs, and whether
+// it finished.
+func parseBackupInfo(info io.Reader) (backup baseBackup, done bool, err error) {
 	fields := map[string]string{}
 	scanner := bufio.NewScanner(info)
 	for scanner.Scan() {
@@ -151,28 +157,21 @@ func parseBackupInfo(info io.Reader) (end time.Time, done bool, err error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return time.Time{}, false, err
+		return baseBackup{}, false, err
 	}
 
 	if fields["status"] != "DONE" {
-		return time.Time{}, false, nil
+		return baseBackup{}, false, nil
 	}
-	end, err = time.Parse(barmanTimeLayout, fields["end_time"])
+	end, err := time.Parse(barmanTimeLayout, fields["end_time"])
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("end_time %q: %w", fields["end_time"], err)
+		return baseBackup{}, false, fmt.Errorf("end_time %q: %w", fields["end_time"], err)
 	}
-	return end.UTC(), true, nil
-}
-
-// newestObject returns when the newest object under prefix was written, or zero when there's none.
-func newestObject(ctx context.Context, client awsServices.S3API, bucket, prefix string) (time.Time, error) {
-	var newest time.Time
-	err := listObjects(ctx, client, bucket, prefix, func(_ string, modified time.Time) {
-		if modified.After(newest) {
-			newest = modified
-		}
-	})
-	return newest.UTC(), err
+	// Unset or unreadable, it's Postgres' own default.
+	segmentSize, _ := strconv.ParseUint(fields["xlog_segment_size"], 10, 64)
+	return baseBackup{
+		end: end.UTC(), firstWAL: fields["begin_wal"], lastWAL: fields["end_wal"], segmentSize: segmentSize,
+	}, true, nil
 }
 
 func listObjects(

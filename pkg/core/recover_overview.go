@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	sealedSecretsV1Aplha1 "github.com/bitnami-labs/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
 	"gopkg.in/yaml.v3"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
@@ -57,8 +59,9 @@ type unrestoredDatabase struct {
 
 // clusterFolder is what the cluster's folder in kubeaid-config says about the rebuild.
 type clusterFolder struct {
-	servers    string
-	unrestored []unrestoredDatabase
+	servers       string
+	unrestored    []unrestoredDatabase
+	sealedSecrets []sealedSecretsV1Aplha1.SealedSecret
 }
 
 // readClusterFolderFn reads the cluster's folder in kubeaid-config. Tests replace it.
@@ -69,25 +72,29 @@ var readClusterFolderFn = func(ctx context.Context) (clusterFolder, error) {
 	}
 	_ = git.CloneRepo(ctx, config.ParsedGeneralConfig.Forks.KubeaidConfigFork.URL, auth)
 	unrestored, err := unrestoredDatabasesIn(utils.GetClusterDir())
-	return clusterFolder{servers: newServers(utils.GetClusterDir()), unrestored: unrestored}, err
+	if err != nil {
+		return clusterFolder{}, err
+	}
+	sealedSecrets, err := kubernetes.ReadSealedSecrets(utils.GetClusterDir())
+	if err != nil {
+		return clusterFolder{}, fmt.Errorf("reading the SealedSecrets: %w", err)
+	}
+	return clusterFolder{
+		servers: newServers(utils.GetClusterDir()), unrestored: unrestored, sealedSecrets: sealedSecrets,
+	}, nil
 }
 
 func newRecoveryScope(
 	keyBackups []kubernetes.SealedSecretsKeyBackup, databases []databaseInventory, folder clusterFolder,
 ) recoveryScope {
-	scope := recoveryScope{
+	return recoveryScope{
 		servers:       folder.servers,
+		keysTaken:     newestKeyBackup(keyBackups),
 		databases:     databases,
 		unrestored:    folder.unrestored,
 		oldServersOff: globals.CloudProviderName == constants.CloudProviderHetzner,
 		volumes:       veleroEnabled() && config.ParsedGeneralConfig.Cloud.DisasterRecovery.VeleroBackupsBucketName != "",
 	}
-	for _, backup := range keyBackups {
-		if backup.Taken.After(scope.keysTaken) {
-			scope.keysTaken = backup.Taken
-		}
-	}
-	return scope
 }
 
 // newServers counts the servers the rebuild creates, such as "3 control plane, 2 to 5 workers". The
@@ -241,7 +248,7 @@ type scopeRow struct{ name, text string }
 func renderRows(rows []scopeRow, indent string, width int) []string {
 	nameWidth := 0
 	for _, row := range rows {
-		nameWidth = max(nameWidth, len(row.name))
+		nameWidth = max(nameWidth, utf8.RuneCountInString(row.name))
 	}
 	var lines []string
 	for _, row := range rows {
@@ -271,9 +278,12 @@ func (s recoveryScope) overviewLines(width int) []string {
 		{"Secrets", keys},
 	}...)
 	for _, database := range s.databases {
-		text := ui.Warning("✗ no finished backup: it starts empty")
+		text := ui.Warning("✗ no backup to restore: it starts empty")
 		if database.Restorable() {
 			text = "from its backups, up to " + shortTime(database.Latest) + " UTC"
+			if database.Gap {
+				text += ", where the gap starts"
+			}
 		}
 		rows = append(rows, scopeRow{database.instance, text})
 	}

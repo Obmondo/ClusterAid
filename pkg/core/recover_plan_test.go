@@ -109,10 +109,14 @@ func useRecoveryConfig(t *testing.T, kubeAidVersion string) {
 }
 
 func TestParseBackupInfo(t *testing.T) {
-	end, done, err := parseBackupInfo(strings.NewReader(backupInfo("DONE", "2026-12-20 02:00:05.123456+01:00")))
+	backup, done, err := parseBackupInfo(strings.NewReader(backupInfo("DONE", "2026-12-20 02:00:05.123456+01:00") +
+		"begin_wal=000000010000000000000003\nend_wal=000000010000000000000004\nxlog_segment_size=16777216\n"))
 	require.NoError(t, err)
 	assert.True(t, done)
-	assert.Equal(t, mustUTC(t, "2026-12-20T01:00:05.123456Z"), end)
+	assert.Equal(t, baseBackup{
+		end: mustUTC(t, "2026-12-20T01:00:05.123456Z"), firstWAL: "000000010000000000000003",
+		lastWAL: "000000010000000000000004", segmentSize: 16 << 20,
+	}, backup)
 
 	_, done, err = parseBackupInfo(strings.NewReader(backupInfo("FAILED", "")))
 	require.NoError(t, err)

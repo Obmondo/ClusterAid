@@ -16,6 +16,9 @@ terminal to ask its questions on.
 | On your machine | A K3D cluster `mgmt-<drill>` and the folder `drills/<drill>` in the cluster's folder |
 | Left out | Keycloak, NetBird and every other app, all backups, DNS, certificates and alerts |
 
+Before it asks anything, the drill checks that the backed-up keys open every SealedSecret in `kubeaid-config`, and that
+no log files are missing from the database backups. A real recovery starts with the same checks.
+
 A database that "came back" is one whose Postgres started from the backup. The drill doesn't check the rows: look at
 them before you delete it.
 

@@ -516,6 +516,9 @@ func databaseBoxLines(plan recoveryPlan, second func(databaseRestore) string) []
 func (r databaseRestore) loss() string {
 	switch r.Restore {
 	case restoreLatest:
+		if r.beforeGap {
+			return "loses everything after that"
+		}
 		return "loses what isn't in the backups yet"
 	case restoreAtTime:
 		return "loses everything after that"

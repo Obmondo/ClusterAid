@@ -192,6 +192,10 @@ func planRecovery(
 		return recoveryPlan{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}
 
+	if refusal := checkBackups(args, folder, keyBackups, inventories, unfinished != nil); refusal != "" {
+		return recoveryPlan{}, refusal
+	}
+
 	scope := newRecoveryScope(keyBackups, inventories, folder)
 	var plan recoveryPlan
 	title := "Recovery plan: rebuild " + config.ParsedGeneralConfig.Cluster.Name
