@@ -11,6 +11,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
@@ -58,7 +59,7 @@ func AgentBundle(byohConfig *config.BYOHConfig) string {
 		return byohConfig.AgentBundle
 	}
 	return fmt.Sprintf("%s:%s@%s",
-		constants.BYOHAgentBundleRepo, constants.BYOHVersion, constants.BYOHAgentBundleDigest)
+		constants.BYOHAgentBundleRepo, compatibility.BYOHVersion(), compatibility.BYOHAgentBundleDigest())
 }
 
 // AgentVersion is the agent version the hosts must run : the tag of AgentBundle.

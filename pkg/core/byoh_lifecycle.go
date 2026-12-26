@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -175,7 +176,7 @@ func skippedRehomeNote(skipped []string) string {
 
 // kubeAidBYOHControllerDir is where KubeAid vendors the BYOH controller for the capi-cluster chart.
 func kubeAidBYOHControllerDir(kubeAidDir string) string {
-	return filepath.Join(kubeAidDir, "argocd-helm-charts", "capi-cluster", "files", "byoh", constants.BYOHVersion)
+	return filepath.Join(kubeAidDir, "argocd-helm-charts", "capi-cluster", "files", "byoh", compatibility.BYOHVersion())
 }
 
 // checkKubeAidHasBYOH fails when the KubeAid checkout at kubeAidDir doesn't vendor the BYOH
@@ -191,6 +192,6 @@ func checkKubeAidHasBYOH(kubeAidDir, kubeAidVersion string) error {
 		return fmt.Errorf("checking %s: %w", dir, err)
 	}
 	return fmt.Errorf("KubeAid %s doesn't have the BYOH controller %s (argocd-helm-charts/capi-cluster/files/byoh/%s) : "+
-		"set forks.kubeaid.version to a KubeAid release with BYOH support", kubeAidVersion, constants.BYOHVersion,
-		constants.BYOHVersion)
+		"set forks.kubeaid.version to a KubeAid release with BYOH support", kubeAidVersion, compatibility.BYOHVersion(),
+		compatibility.BYOHVersion())
 }

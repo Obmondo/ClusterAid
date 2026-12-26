@@ -14,6 +14,8 @@ import (
 )
 
 func TestValidateKubePrometheusVersion_Errors(t *testing.T) {
+	stubKubePrometheus(t)
+
 	ctx := context.Background()
 	tests := []struct {
 		name       string
@@ -56,43 +58,31 @@ func TestValidateKubePrometheusVersion_Errors(t *testing.T) {
 	}
 }
 
-func TestHydrateKubePrometheusVersion_Errors(t *testing.T) {
-	ctx := context.Background()
-	tests := []struct {
-		name       string
-		k8sVersion string
-		wantErrSub string
-	}{
-		{
-			name:       "K8s version outside compatibility matrix",
-			k8sVersion: "v1.38.0",
-			wantErrSub: "unsupported Kubernetes version",
-		},
-		{
-			name:       "malformed K8s version",
-			k8sVersion: "not-a-version",
-			wantErrSub: "failed parsing Kubernetes semantic version",
-		},
-	}
+// Hydration leaves the version unset instead of failing : validation runs after it, and says
+// what's wrong with the provider's reason first.
+func TestHydrateKubePrometheusVersion_LeavesItUnset(t *testing.T) {
+	stubKubePrometheus(t)
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	ctx := context.Background()
+	for _, k8sVersion := range []string{"v1.38.0", "not-a-version"} {
+		t.Run(k8sVersion, func(t *testing.T) {
 			origGeneral := config.ParsedGeneralConfig
 			t.Cleanup(func() { config.ParsedGeneralConfig = origGeneral })
 
 			config.ParsedGeneralConfig = &config.GeneralConfig{
-				Cluster:        config.ClusterConfig{K8sVersion: tc.k8sVersion},
+				Cluster:        config.ClusterConfig{K8sVersion: k8sVersion},
 				KubePrometheus: &config.KubePrometheusConfig{},
 			}
 
-			err := hydrateKubePrometheusVersion(ctx)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErrSub)
+			hydrateKubePrometheusVersion(ctx)
+			assert.Empty(t, config.ParsedGeneralConfig.KubePrometheus.Version)
 		})
 	}
 }
 
 func TestValidateKubePrometheusVersion_ReturnsCanceledWhenContextDone(t *testing.T) {
+	stubKubePrometheus(t)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

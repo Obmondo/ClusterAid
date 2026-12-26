@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/charmbracelet/huh"
 
 	configpkg "github.com/Obmondo/clusteraid/pkg/config"
@@ -184,8 +183,8 @@ func resolveWriteTarget(configsDirectory, pickedClusterName, finalClusterName st
 //
 // The flow is:
 //   - Auto-detect the K8s version (latest-1), KubeAid version (latest release) and SSH agent.
-//   - Ask, in order: the K8s version profile, cluster basics (provider, name unless the cluster
-//     picker asked it, kind), VPN Keycloak and endpoints (VPN clusters), NetBird (workload clusters),
+//   - Ask, in order: cluster basics (provider, name unless the cluster picker asked it, kind),
+//     the K8s version profile, from the versions that provider can install, VPN Keycloak and endpoints (VPN clusters), NetBird (workload clusters),
 //     provider credentials, lockdown, security apps, then the Git repo and keys.
 //     Local skips NetBird, the security apps and Obmondo support.
 //   - Print the summary and ask "Looks good?"; No goes round again with the answers pre-filled.
@@ -280,10 +279,11 @@ func ConfigFromPrompt(configsDirectory, clusterName string, dockerErr error) (re
 
 func defaultPromptedConfig(detected *autoDetectedConfig) *PromptedConfig {
 	return &PromptedConfig{
-		ClusterType:           constants.ClusterTypeWorkload,
-		SSHUsername:           "git",
-		KubeaidForkURL:        constants.KubeAidPublicHTTPSURL,
-		K8sVersion:            detected.K8sVersion,
+		ClusterType:    constants.ClusterTypeWorkload,
+		SSHUsername:    "git",
+		KubeaidForkURL: constants.KubeAidPublicHTTPSURL,
+		// K8sVersion stays empty until the operator picks one : the version picker preselects
+		// the row of a version already set, so the auto-detected one would start it on that row.
 		KubePrometheusVersion: detected.KubePrometheusVersion,
 		KubeaidVersion:        detected.KubeAidVersion,
 		HetznerMode:           "hcloud",
@@ -334,6 +334,12 @@ func (s *promptSession) loadExistingConfigIfRequested() error {
 		return fmt.Errorf("loading existing config: %w", err)
 	}
 
+	if loadedConfig {
+		if err := offerKubeAidUpgrade(s.cfg, s.detected.KubeAidVersion); err != nil {
+			return fmt.Errorf("asking about the KubeAid release: %w", err)
+		}
+	}
+
 	switch {
 	case !loadedConfig:
 		*s.state = promptState{}
@@ -347,47 +353,100 @@ func (s *promptSession) loadExistingConfigIfRequested() error {
 }
 
 func (s *promptSession) pickK8sProfileIfNeeded() error {
-	if s.state.K8sProfile && s.cfg.K8sVersion != "" {
+	// A run saved by an older clusteraid picked the version before the provider, so it never
+	// asked the questions that now come before the table : ask them now.
+	unasked := !s.state.ProviderVersionQuestions && !providerVersionQuestionsAnswered(s.cfg)
+	if s.state.K8sProfile && s.cfg.K8sVersion != "" && !unasked {
 		return nil
 	}
 
 	s.beginStep(stepK8sVersion)
-	pickedK8s, err := pickK8sProfile(s.detected, s.cfg.K8sVersion)
-	if err != nil {
-		return fmt.Errorf("picking K8s profile: %w", err)
-	}
-	if pickedK8s != "" {
-		s.cfg.K8sVersion = pickedK8s
-		// Detected for the auto-detected K8s version, so it may not work with the one picked.
-		s.cfg.KubePrometheusVersion = kubePrometheusFor(pickedK8s, s.cfg.KubePrometheusVersion)
+	for {
+		pickedK8s, err := s.askProviderVersionQuestionsAndPick()
+		// BYOH's Ubuntu release, and AKS's or EKS's region, decide what's offered : with nothing, ask
+		// them again rather than end the run. Elsewhere no answer changes it.
+		if errors.Is(err, errNoK8sVersions) && retriesVersionQuestions(s.cfg) {
+			fmt.Printf("  %v : pick another %s.\n", err, providerVersionQuestion(s.cfg))
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("picking K8s profile: %w", err)
+		}
+		if pickedK8s != "" {
+			s.cfg.K8sVersion = pickedK8s
+			// Detected for the auto-detected K8s version, so it may not work with the one picked.
+			s.cfg.KubePrometheusVersion = kubePrometheusFor(pickedK8s, s.cfg.KubePrometheusVersion)
+		}
+		break
 	}
 	s.state.K8sProfile = true
+	s.state.ProviderVersionQuestions = true
 
 	return nil
 }
 
-// adjustLocalK8sVersion moves Local to the newest version K3s has released up to the one picked, or
-// local-k0s from a .0 to the .1, and says so, so general.yaml says what the cluster runs. Other
-// providers keep the version picked.
-func (s *promptSession) adjustLocalK8sVersion() {
-	if !isLocal(s.cfg) {
-		return
-	}
-	label, version := "Local", localK8sVersion(s.cfg.K8sVersion)
-	why := "K3s has no image for " + s.cfg.K8sVersion + " yet"
-	if isLocalK0s(s.cfg) {
-		label, version = constants.CloudProviderLocalK0sLabel, k0sK8sVersion(s.cfg.K8sVersion)
-		why = "k0s hasn't released " + s.cfg.K8sVersion + " yet"
-		if v, err := semver.NewVersion(s.cfg.K8sVersion); err == nil && v.Patch() == 0 {
-			why = "k0s releases each Kubernetes version from .1, not " + s.cfg.K8sVersion
+// askProviderVersionQuestionsAndPick asks what the provider's versions depend on, then shows the
+// table, and returns the version picked.
+func (s *promptSession) askProviderVersionQuestionsAndPick() (string, error) {
+	// BYOH installs Platform9's bundles, which differ per Ubuntu release : ask it first, so the
+	// table offers what the hosts can install.
+	if s.cfg.CloudProvider == constants.CloudProviderBYOH {
+		if err := promptBYOHOSVersion(s.cfg); err != nil {
+			return "", err
 		}
 	}
-	if version == s.cfg.K8sVersion {
-		return
+	// AKS and EKS run their own versions, per region, which only the cloud's API lists : ask the
+	// control plane, and for AKS or EKS the credentials and region, first.
+	var managed *PromptedConfig
+	switch s.cfg.CloudProvider {
+	case constants.CloudProviderAzure:
+		if err := promptAzureControlPlane(s.cfg); err != nil {
+			return "", err
+		}
+		if s.cfg.AzureAKS {
+			if err := promptAKSAccessUntilListed(s.cfg); err != nil {
+				return "", err
+			}
+			managed = s.cfg
+		}
+	case constants.CloudProviderAWS:
+		if err := promptAWSControlPlane(s.cfg); err != nil {
+			return "", err
+		}
+		if s.cfg.AWSEKS {
+			if err := promptEKSAccessUntilListed(s.cfg); err != nil {
+				return "", err
+			}
+			managed = s.cfg
+		}
 	}
-	fmt.Printf("  %s runs Kubernetes %s: %s.\n", label, version, why)
-	s.cfg.K8sVersion = version
-	s.cfg.KubePrometheusVersion = kubePrometheusFor(version, s.cfg.KubePrometheusVersion)
+	return pickK8sProfile(s.cfg.CloudProvider, s.cfg.LocalDistribution, s.cfg.BYOHOSVersion,
+		s.detected.KubeAidVersion, s.cfg.K8sVersion, s.detected.K8sVersion, managed)
+}
+
+// retriesVersionQuestions reports whether another answer before the table can change what's offered.
+func retriesVersionQuestions(cfg *PromptedConfig) bool {
+	switch cfg.CloudProvider {
+	case constants.CloudProviderBYOH:
+		return true
+	case constants.CloudProviderAzure:
+		return cfg.AzureAKS
+	case constants.CloudProviderAWS:
+		return cfg.AWSEKS
+	}
+	return false
+}
+
+// providerVersionQuestion names what's asked before the table, for "pick another".
+func providerVersionQuestion(cfg *PromptedConfig) string {
+	switch {
+	case cfg.CloudProvider == constants.CloudProviderBYOH:
+		return "Ubuntu release"
+	case cfg.AzureAKS || cfg.AWSEKS:
+		return "region or control plane"
+	default:
+		return "answer"
+	}
 }
 
 func (s *promptSession) runPromptLoop() error {
@@ -418,10 +477,6 @@ func (s *promptSession) runPromptLoop() error {
 }
 
 func (s *promptSession) runPromptSteps() error {
-	// Every provider runs the same versions, so the version comes before the provider.
-	if err := s.pickK8sProfileIfNeeded(); err != nil {
-		return err
-	}
 	if err := s.collectBasicsIfNeeded(); err != nil {
 		return err
 	}
@@ -431,9 +486,10 @@ func (s *promptSession) runPromptSteps() error {
 			return err
 		}
 	}
-	// The basics' answers first, then what the version picked means for Local.
-	s.endStep()
-	s.adjustLocalK8sVersion()
+	// Each provider runs the versions it has released, so the version comes after the provider.
+	if err := s.pickK8sProfileIfNeeded(); err != nil {
+		return err
+	}
 	if err := s.collectClusterAuthIfNeeded(); err != nil {
 		return err
 	}
@@ -490,6 +546,9 @@ func (s *promptSession) collectBasicsIfNeeded() error {
 	if provider != "" && (s.cfg.CloudProvider != provider || isLocalK3d(s.cfg) != wasLocalK3d) {
 		s.cfg.VulnerabilityScanning = nil
 		s.cfg.RuntimeDetection = nil
+		// The new provider may not run the version picked for the old one, and asks its own questions.
+		s.state.K8sProfile = false
+		s.state.ProviderVersionQuestions = false
 	}
 	s.state.Basics = true
 
@@ -1503,7 +1562,7 @@ func providerStepTitle(provider string) string {
 
 // promptSteps lists the steps this provider and cluster kind go through, in order.
 func promptSteps(cfg *PromptedConfig) []string {
-	steps := []string{stepK8sVersion, stepBasics}
+	steps := []string{stepBasics, stepK8sVersion}
 	switch {
 	case cfg.ClusterType == constants.ClusterTypeVPN:
 		steps = append(steps, stepVPN)
@@ -1526,9 +1585,9 @@ func promptSteps(cfg *PromptedConfig) []string {
 	return steps
 }
 
-// stepHeader is "● [3/7] Hetzner settings" and a rule under it, like bootstrap's steps. The first two
-// steps come first for every provider, so before the provider is picked they're "[1]" and "[2]",
-// the total still unknown. A step outside the plan, like NetBird on Local K3D when a mesh is already
+// stepHeader is "● [3/7] Hetzner settings" and a rule under it, like bootstrap's steps. The cluster
+// basics come first for every provider, so before the provider is picked they're "[1]", the total
+// still unknown. A step outside the plan, like NetBird on Local K3D when a mesh is already
 // set, has no number rather than a wrong one.
 func stepHeader(cfg *PromptedConfig, step string) string {
 	steps := promptSteps(cfg)

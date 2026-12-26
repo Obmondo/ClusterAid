@@ -295,6 +295,7 @@ func disasterRecoveryEnabled() bool {
 // Seams for TestPrepareBootstrapChecksGitAccessFirst.
 var (
 	checkGitAccessFn                 = checkGitAccess
+	cloneAndCheckKubeAidFn           = cloneAndCheckKubeAid
 	provisionHetznerInfrastructureFn = provisionHetznerInfrastructure
 )
 
@@ -309,6 +310,11 @@ func prepareBootstrap(ctx context.Context, devEnvArgs *CreateDevEnvArgs) transpo
 	progress.FromCtx(ctx).Describe("Checking access to kubeaid-config")
 	gitAuthMethod := checkGitAccessFn(ctx)
 	devEnvArgs.GitAccessChecked = true
+
+	// Before anything is created too : the KubeAid the cluster runs must be able to run it. On every
+	// provider, bare metal included, which never reaches SetupCluster.
+	progress.FromCtx(ctx).Describe("Checking the KubeAid version")
+	cloneAndCheckKubeAidFn(ctx, gitAuthMethod, true, !devEnvArgs.SkipMonitoringSetup)
 
 	// No NetBird preflight here: the control-plane endpoint is public
 	// for the whole bootstrap. Hetzner clusters bring the LB up with
@@ -345,8 +351,9 @@ func provisionHetznerInfrastructure(ctx context.Context) {
 }
 
 func bootstrapStepCount(args BootstrapClusterArgs) int {
-	// Checking access to kubeaid-config, then creating the management cluster or preparing kubeaid-config.
-	steps := 2
+	// Checking access to kubeaid-config, checking the KubeAid version, then creating the management
+	// cluster or preparing kubeaid-config.
+	steps := 3
 
 	if globals.CloudProviderName == constants.CloudProviderHetzner {
 		steps++ // Provisioning Hetzner infrastructure.

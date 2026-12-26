@@ -4,7 +4,6 @@
 package prompt
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"github.com/charmbracelet/huh"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/byoh"
-	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -24,10 +22,6 @@ type byohPrompter struct{}
 func newBYOHProvider() *byohPrompter {
 	return &byohPrompter{}
 }
-
-// byohOSVersions are the Ubuntu releases BYOH supports. Each has Kubernetes bundles for only some
-// patch versions; config validation checks the bundle.
-var byohOSVersions = []string{"24.04", "22.04", "26.04"}
 
 func (p *byohPrompter) SummaryLines(cfg *PromptedConfig) []string {
 	// Labels pad to 15 columns, like every other summary line.
@@ -47,9 +41,7 @@ func (p *byohPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCo
 	if cfg.BareMetalEndpointPort == "" {
 		cfg.BareMetalEndpointPort = "6443"
 	}
-	if cfg.BYOHOSVersion == "" {
-		cfg.BYOHOSVersion = byohOSVersions[0]
-	}
+	// The version step asks the Ubuntu release, before the versions.
 	if cfg.BYOHManagementAPIHost == "" {
 		cfg.BYOHManagementAPIHost = outboundIP()
 	}
@@ -61,11 +53,6 @@ func (p *byohPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCo
 				Description("BYOH (Platform9 Cluster API Provider Bring Your Own Host) builds the cluster "+
 					"on Ubuntu hosts you already have, with Cluster API. The hosts must reach this machine "+
 					"during bootstrap; after it, the cluster manages itself."),
-			huh.NewSelect[string]().
-				Title("Ubuntu release on the hosts:").
-				Description("Platform9 publishes Kubernetes bundles per release, for specific Kubernetes patch versions.").
-				Options(huh.NewOptions(byohOSVersions...)...).
-				Value(&cfg.BYOHOSVersion),
 			huh.NewInput().
 				Title("This machine's address, as the hosts see it:").
 				Description("The BYOH agent on every host talks to the management cluster's API here (port 6550).").
@@ -73,10 +60,6 @@ func (p *byohPrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedCo
 				Validate(NonEmpty),
 		).Title("BYOH"),
 	).Run(); err != nil {
-		return err
-	}
-
-	if err := promptBYOHKubernetesVersion(cfg); err != nil {
 		return err
 	}
 
@@ -132,34 +115,19 @@ func outboundIP() string {
 	return addr.IP.String()
 }
 
-// listBYOHBundleVersions is replaced in tests.
-var listBYOHBundleVersions = func(osVersion string) ([]string, error) {
-	return byoh.SupportedKubernetesBundleVersions(context.Background(), byoh.DefaultBundleCheckClient,
-		defaultBYOHBundleRegistry, osVersion, "amd64", constants.MinSupportedK8sVersion)
-}
-
-const defaultBYOHBundleRegistry = "quay.io/platform9"
-
-// promptBYOHKubernetesVersion narrows the Kubernetes version to the ones Platform9 publishes a
-// bundle for on the chosen Ubuntu release : BYOH can't install any other. When the registry can't
-// be reached, the version picked earlier stays, and config validation checks it at bootstrap.
-func promptBYOHKubernetesVersion(cfg *PromptedConfig) error {
-	versions, err := listBYOHBundleVersions(cfg.BYOHOSVersion)
-	if err != nil || len(versions) == 0 {
-		return nil
+// promptBYOHOSVersion asks the hosts' Ubuntu release. It comes before the version step : Platform9
+// publishes Kubernetes bundles per release, so it decides which versions BYOH can install.
+func promptBYOHOSVersion(cfg *PromptedConfig) error {
+	if cfg.BYOHOSVersion == "" {
+		cfg.BYOHOSVersion = byoh.OSVersions[0]
 	}
-	if !slices.Contains(versions, cfg.K8sVersion) {
-		cfg.K8sVersion = versions[0]
-	}
-
 	return ui.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Kubernetes version:").
-				Description(fmt.Sprintf("Platform9 publishes Kubernetes bundles for these versions on Ubuntu %s.",
-					cfg.BYOHOSVersion)).
-				Options(huh.NewOptions(versions...)...).
-				Value(&cfg.K8sVersion),
-		).Title("BYOH — Kubernetes"),
+				Title("Ubuntu release on the BYOH hosts:").
+				Description("Platform9 publishes Kubernetes bundles per release, so it decides the versions offered next.").
+				Options(huh.NewOptions(byoh.OSVersions...)...).
+				Value(&cfg.BYOHOSVersion),
+		),
 	).Run()
 }

@@ -530,3 +530,16 @@ func (rt rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	testReq.URL.Host = strings.TrimPrefix(rt.serverURL, "http://")
 	return rt.base.RoundTrip(testReq)
 }
+
+// A resumed EKS config without its secrets.yaml takes ~/.aws's only profile again, as the version
+// step did, without a question.
+func TestResumedEKSTakesTheOnlyProfileAgain(t *testing.T) {
+	writeAWSFiles(t, "", "[work]\naws_access_key_id = A\n")
+	cfg := &PromptedConfig{CloudProvider: "aws", AWSEKS: true, AWSRegion: "eu-west-1"}
+	require.NoError(t, (&awsPrompter{}).RunCredentialsForm(cfg, nil))
+	assert.Equal(t, "work", cfg.AWSProfile)
+
+	cfg = &PromptedConfig{CloudProvider: "aws", AWSEKS: true, AWSRegion: "eu-west-1", AWSProfile: "prod"}
+	require.NoError(t, (&awsPrompter{}).RunCredentialsForm(cfg, nil))
+	assert.Equal(t, "prod", cfg.AWSProfile, "a profile already picked stays")
+}

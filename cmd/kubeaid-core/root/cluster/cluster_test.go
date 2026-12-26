@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/cmd/kubeaid-core/root/cluster/upgrade"
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 )
@@ -56,9 +57,10 @@ func TestCommandsOutsideTheGuardDoNotPrepareThemselves(t *testing.T) {
 	walk(ClusterCmd)
 }
 
-// Only bootstrap refuses an end-of-life K8s version, or one key for both pushing
-// and ArgoCD. The other commands act on clusters that may have fallen behind, and
-// must still upgrade, recover or delete them.
+// Only bootstrap refuses an end-of-life K8s version, one the provider can't install,
+// or one key for both pushing and ArgoCD. The other commands act on clusters that may
+// have fallen behind, and must still upgrade, recover or delete them. upgrade does check the
+// provider can install the version it moves to : see TestUpgradeChecksTheTargetVersion.
 func TestOnlyBootstrapSetsRejectFlags(t *testing.T) {
 	tests := []struct {
 		name string
@@ -73,14 +75,17 @@ func TestOnlyBootstrapSetsRejectFlags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			originalRejectEOL := parser.RejectEOLK8sVersion
 			originalRejectShared := parser.RejectSharedGitKey
+			originalCheckProvider := parser.CheckProviderK8sVersion
 			originalConfigsDirectory := globals.ConfigsDirectory
 			t.Cleanup(func() {
 				parser.RejectEOLK8sVersion = originalRejectEOL
 				parser.RejectSharedGitKey = originalRejectShared
+				parser.CheckProviderK8sVersion = originalCheckProvider
 				globals.ConfigsDirectory = originalConfigsDirectory
 			})
 			parser.RejectEOLK8sVersion = false
 			parser.RejectSharedGitKey = false
+			parser.CheckProviderK8sVersion = false
 
 			// Empty, so preparing stops at "config files not found" before parsing.
 			globals.ConfigsDirectory = t.TempDir()
@@ -92,6 +97,24 @@ func TestOnlyBootstrapSetsRejectFlags(t *testing.T) {
 			require.ErrorContains(t, tc.hook(cmd, nil), "config files not found")
 			assert.Equal(t, tc.want, parser.RejectEOLK8sVersion)
 			assert.Equal(t, tc.want, parser.RejectSharedGitKey)
+			assert.Equal(t, tc.want, parser.CheckProviderK8sVersion)
 		})
 	}
+}
+
+// upgrade moves the cluster to cluster.k8sVersion : an upgrade to a version the provider can't
+// install would fail partway through the rollout.
+func TestUpgradeChecksTheTargetVersion(t *testing.T) {
+	originalCheckProvider := parser.CheckProviderK8sVersion
+	originalConfigsDirectory := globals.ConfigsDirectory
+	t.Cleanup(func() {
+		parser.CheckProviderK8sVersion = originalCheckProvider
+		globals.ConfigsDirectory = originalConfigsDirectory
+	})
+	globals.ConfigsDirectory = t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	upgrade.UpgradeCmd.SetContext(context.Background())
+	require.ErrorContains(t, ClusterCmd.PersistentPreRunE(upgrade.UpgradeCmd, nil), "config files not found")
+	assert.True(t, parser.CheckProviderK8sVersion)
 }

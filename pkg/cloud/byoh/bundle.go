@@ -81,6 +81,13 @@ const manifestAccept = "application/vnd.oci.image.manifest.v1+json, application/
 // registryRequest sends a request to the registry, with an anonymous pull token for repo when the
 // registry asks for one. It returns the status and (up to 1 MiB of) the body.
 func registryRequest(ctx context.Context, httpClient *http.Client, method, url, repo string) (int, []byte, error) {
+	status, body, _, err := registryRequestWithHeader(ctx, httpClient, method, url, repo)
+	return status, body, err
+}
+
+// registryRequestWithHeader is registryRequest, with the answer's headers, like a tag list's Link.
+func registryRequestWithHeader(ctx context.Context, httpClient *http.Client, method, url, repo string,
+) (int, []byte, http.Header, error) {
 	send := func(token string) (*http.Response, []byte, error) {
 		req, err := http.NewRequestWithContext(ctx, method, url, http.NoBody)
 		if err != nil {
@@ -101,21 +108,21 @@ func registryRequest(ctx context.Context, httpClient *http.Client, method, url, 
 
 	resp, body, err := send("")
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	challenge := resp.Header.Get("WWW-Authenticate")
 	if resp.StatusCode != http.StatusUnauthorized || challenge == "" {
-		return resp.StatusCode, body, nil
+		return resp.StatusCode, body, resp.Header, nil
 	}
 
 	token, err := anonymousToken(ctx, httpClient, challenge, repo)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	if resp, body, err = send(token); err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, body, resp.Header, nil
 }
 
 // anonymousToken follows a `Bearer realm=...,service=...` challenge for pull access to repo.
@@ -174,6 +181,13 @@ func parseChallenge(challenge string) map[string]string {
 	return params
 }
 
+// OSVersions are the Ubuntu releases BYOH supports. Each has Kubernetes bundles for only some
+// patch versions.
+var OSVersions = []string{"24.04", "22.04", "26.04"}
+
+// DefaultBundleRegistry is cloud.byoh.bundleRegistry's default, where Platform9 publishes them.
+const DefaultBundleRegistry = "quay.io/platform9"
+
 // DefaultBundleCheckClient is used by config validation.
 var DefaultBundleCheckClient = &http.Client{Timeout: 15 * time.Second}
 
@@ -185,26 +199,52 @@ func SupportedKubernetesBundleVersions(ctx context.Context, httpClient *http.Cli
 	host, repoAndTag, _ := strings.Cut(KubernetesBundleRef(registry, osVersion, arch, "x"), "/")
 	repo, _, _ := cutLast(repoAndTag, ":")
 
-	tagsURL := fmt.Sprintf("https://%s/v2/%s/tags/list", host, repo)
-	status, body, err := registryRequest(ctx, httpClient, http.MethodGet, tagsURL, repo)
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case status == http.StatusOK:
-	case status == http.StatusNotFound, deniedMeansMissing(host, status):
-		return nil, nil // No bundle repository for this OS at all.
-	default:
-		return nil, fmt.Errorf("listing %s: registry answered %d", tagsURL, status)
-	}
+	// A registry pages a long tag list, with a Link header to the next page.
+	var all []string
+	next := fmt.Sprintf("https://%s/v2/%s/tags/list", host, repo)
+	for page := 0; next != "" && page < maxTagPages; page++ {
+		status, body, header, err := registryRequestWithHeader(ctx, httpClient, http.MethodGet, next, repo)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case status == http.StatusOK:
+		case page == 0 && (status == http.StatusNotFound || deniedMeansMissing(host, status)):
+			return nil, nil // No bundle repository for this OS at all.
+		default:
+			return nil, fmt.Errorf("listing %s: registry answered %d", next, status)
+		}
 
-	var tags struct {
-		Tags []string `json:"tags"`
+		var tags struct {
+			Tags []string `json:"tags"`
+		}
+		if err := json.Unmarshal(body, &tags); err != nil {
+			return nil, fmt.Errorf("decoding the tags of %s: %w", repo, err)
+		}
+		all = append(all, tags.Tags...)
+		next = nextTagsPage(host, header.Get("Link"))
 	}
-	if err := json.Unmarshal(body, &tags); err != nil {
-		return nil, fmt.Errorf("decoding the tags of %s: %w", repo, err)
+	return supportedVersions(all, minimum), nil
+}
+
+// maxTagPages bounds how many pages of tags are read.
+const maxTagPages = 50
+
+// nextTagsPage is the URL of the next page a Link header like `</v2/r/tags/list?n=50&last=x>;
+// rel="next"` points at, or "" when there's none.
+func nextTagsPage(host, link string) string {
+	for _, part := range strings.Split(link, ",") {
+		target, params, ok := strings.Cut(strings.TrimSpace(part), ";")
+		if !ok || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		target = strings.Trim(strings.TrimSpace(target), "<>")
+		if strings.HasPrefix(target, "/") {
+			return "https://" + host + target
+		}
+		return target
 	}
-	return supportedVersions(tags.Tags, minimum), nil
+	return ""
 }
 
 // supportedVersions keeps the vMAJOR.MINOR.PATCH tags (no test or pre-release builds) from

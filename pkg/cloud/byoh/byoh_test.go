@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
@@ -445,7 +446,7 @@ func TestOnboardHosts(t *testing.T) {
 	cpScript := sessions["10.97.0.11"].scripts[0]
 	assert.Contains(t, cpScript, "kubeaid.io/byoh-pool=control-plane")
 	assert.Contains(t, cpScript, base64.StdEncoding.EncodeToString([]byte("kubeconfig-for-kubeaid-cp1")))
-	assert.Contains(t, cpScript, constants.BYOHAgentBundleRepo+":"+constants.BYOHVersion)
+	assert.Contains(t, cpScript, constants.BYOHAgentBundleRepo+":"+compatibility.BYOHVersion())
 	require.Len(t, sessions["10.97.0.21"].scripts, 1)
 	assert.Contains(t, sessions["10.97.0.21"].scripts[0], "kubeaid.io/byoh-pool=workers")
 
@@ -589,4 +590,13 @@ func TestOnboardHostsRejectsDuplicateHostNames(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unique host names")
+}
+
+func TestNextTagsPage(t *testing.T) {
+	assert.Equal(t, "https://quay.io/v2/p/r/tags/list?n=5&last=x",
+		nextTagsPage("quay.io", `</v2/p/r/tags/list?n=5&last=x>; rel="next"`), "relative, as quay sends it")
+	assert.Equal(t, "https://other.example/v2/r/tags/list?last=y",
+		nextTagsPage("quay.io", `<https://other.example/v2/r/tags/list?last=y>; rel="next"`))
+	assert.Empty(t, nextTagsPage("quay.io", ""), "the last page")
+	assert.Empty(t, nextTagsPage("quay.io", `</v2/p/r/tags/list>; rel="prev"`))
 }

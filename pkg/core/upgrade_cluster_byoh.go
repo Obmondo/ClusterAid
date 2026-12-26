@@ -20,6 +20,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/git"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 )
@@ -33,6 +34,9 @@ const minRollingControlPlane = 3
 // at a time. Config validation has already checked that Platform9 publishes that bundle.
 func UpgradeBYOHCluster(ctx context.Context, skipPRWorkflow bool) {
 	provider := mustBYOHProvider(ctx)
+
+	// The cluster's own KubeAid must be able to run the version it moves to.
+	cloneAndCheckKubeAid(ctx, git.GetGitAuthMethod(ctx), false, false)
 
 	bar := progress.New("Upgrading cluster")
 	defer bar.Finish()

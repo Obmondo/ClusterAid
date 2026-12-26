@@ -75,15 +75,14 @@ func TestHetznerHCloud_PromptFlow_AgentAndPushKey(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_AUTH_SOCK="+startSSHAgent(t))
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(2)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-hetzner")
 	c.expectString("What are you setting up?")
+	c.acceptDefault()
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
 	c.acceptDefault()
 
 	c.expectString("joining a NetBird mesh")
@@ -136,14 +135,13 @@ func TestLocal_PromptFlow_PushWithAgent(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_AUTH_SOCK="+startSSHAgent(t))
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-local")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
@@ -179,14 +177,13 @@ func TestLocal_PromptFlow_PushWithTwoAgentKeys(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "SSH_AUTH_SOCK="+startSSHAgent(t, first, second))
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-local")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()

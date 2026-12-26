@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
@@ -73,7 +74,7 @@ func labCluster() *config.BYOHConfig {
 
 func TestAgentVersionAndAPIServers(t *testing.T) {
 	byohConfig := labCluster()
-	assert.Equal(t, constants.BYOHVersion, AgentVersion(byohConfig))
+	assert.Equal(t, compatibility.BYOHVersion(), AgentVersion(byohConfig))
 	assert.Equal(t, "https://10.97.0.1:6550", ManagementAPIServer(byohConfig))
 	assert.Equal(t, "https://10.97.0.250:6443", WorkloadAPIServer(byohConfig))
 
@@ -87,7 +88,7 @@ func TestAgentVersionAndAPIServers(t *testing.T) {
 
 func TestEnsureAgentVersions(t *testing.T) {
 	withBYOHConfig(t, labCluster())
-	want := constants.BYOHVersion
+	want := compatibility.BYOHVersion()
 
 	sessions := map[string]*fakeSession{
 		"10.97.0.11": {agentRunning: true, version: want},                      // up to date
@@ -98,7 +99,7 @@ func TestEnsureAgentVersions(t *testing.T) {
 	assert.Empty(t, sessions["10.97.0.11"].scripts, "an up to date agent is left alone")
 	require.Len(t, sessions["10.97.0.21"].scripts, 1)
 	assert.Contains(t, sessions["10.97.0.21"].scripts[0],
-		constants.BYOHAgentBundleRepo+":"+want+"@"+constants.BYOHAgentBundleDigest, "pinned by digest")
+		constants.BYOHAgentBundleRepo+":"+want+"@"+compatibility.BYOHAgentBundleDigest(), "pinned by digest")
 
 	t.Run("hosts without the agent are left to onboarding", func(t *testing.T) {
 		sessions := map[string]*fakeSession{"10.97.0.11": {}, "10.97.0.21": {}}

@@ -35,6 +35,10 @@ type (
 )
 
 func UpgradeCluster(ctx context.Context, args UpgradeClusterArgs) {
+	// The cluster's own KubeAid, which may be newer than the one clusteraid is built against or a
+	// fork, must be able to run the version it moves to : check what its clone pins.
+	cloneAndCheckKubeAid(ctx, git.GetGitAuthMethod(ctx), false, false)
+
 	// Update the values-capi-cluster.yaml file in the kubeaid-config repo.
 	updateCapiClusterValuesFile(ctx, &args)
 
