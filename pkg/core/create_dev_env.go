@@ -50,6 +50,9 @@ type CreateDevEnvArgs struct {
 	// next-steps panel, which covers how to reach ArgoCD. Left false by
 	// 'devenv create', which has no such panel.
 	ClosingPanelFollows bool
+
+	// Drill is set by RunDrill: the drill publishes its own files, on its own branch.
+	Drill *drillRun
 }
 
 func CreateDevEnv(ctx context.Context, args *CreateDevEnvArgs) {

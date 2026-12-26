@@ -48,6 +48,9 @@ type recoverLeftovers struct {
 	// Leave the k3d cluster out: the run didn't make it.
 	keepManagementCluster bool
 
+	// Offer nothing: the run cleans up after itself.
+	keepAll bool
+
 	once sync.Once
 }
 
@@ -63,6 +66,9 @@ func (l *recoverLeftovers) offerToDelete(ctx context.Context) {
 }
 
 func (l *recoverLeftovers) offer(ctx context.Context) {
+	if l.keepAll {
+		return
+	}
 	found := l.find(ctx)
 	if len(found) == 0 {
 		return

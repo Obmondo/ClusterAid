@@ -37,6 +37,10 @@ type databaseInventory struct {
 
 	// BaseBackups is when each finished base backup in the folder ended, newest first.
 	BaseBackups []time.Time
+
+	// LeaveOut is set in a drill: a database that isn't restored is left out of the copy, where
+	// disaster recovery starts it empty.
+	LeaveOut bool
 }
 
 // Restorable reports whether a point-in-time restore is possible at all.

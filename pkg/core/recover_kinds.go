@@ -29,6 +29,7 @@ type recoverKind string
 const (
 	recoverKindDisasterRecovery recoverKind = "disaster-recovery"
 	recoverKindRestoreInPlace   recoverKind = "restore-in-place"
+	recoverKindDrill            recoverKind = "drill"
 )
 
 // recoverKindChoice is one line of the kind question.
@@ -54,6 +55,10 @@ func recoverKindChoices() []recoverKindChoice {
 			kind: recoverKindRestoreInPlace, name: "Restore in place",
 			detail: "it runs; restore some databases", refusal: restoreInPlaceRefusal, needsCluster: true,
 		},
+		{
+			kind: recoverKindDrill, name: "Drill",
+			detail: "test the backups on a throwaway copy", refusal: drillRefusal,
+		},
 	}
 }
 
@@ -63,7 +68,8 @@ func RecoverKindNames() string {
 	for _, choice := range recoverKindChoices() {
 		names = append(names, string(choice.kind))
 	}
-	return strings.Join(names, " or ")
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " or " + names[last]
 }
 
 // Tests replace these.

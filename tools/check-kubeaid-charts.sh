@@ -19,4 +19,4 @@ mkdir "${dir}/kubeaid"
 tar -xzf "${dir}/kubeaid.tar.gz" -C "${dir}/kubeaid" --strip-components=1 \
     --wildcards '*/argocd-helm-charts/kubeaid-addons/*' '*/argocd-helm-charts/keycloakx/*' '*/argocd-helm-charts/netbird/*'
 
-CLUSTERAID_TEST_KUBEAID_DIR="${dir}/kubeaid" go test -count=1 -run '^TestKubeAid(NetBirdChart|ChartsDatabaseRecovery)$' ./pkg/core/
+CLUSTERAID_TEST_KUBEAID_DIR="${dir}/kubeaid" go test -count=1 -run '^TestKubeAid(NetBirdChart|ChartsDatabaseRecovery|DrillDatabases)$' ./pkg/core/

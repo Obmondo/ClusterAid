@@ -34,13 +34,14 @@ func TestRecoverKindQuestion(t *testing.T) {
 	}
 	restore := "Restore in place    it runs; restore some databases"
 	rebuild := "Disaster recovery   it's gone; rebuild it from backups"
+	drill := "  Drill               test the backups on a throwaway copy"
 
 	for _, test := range []struct {
 		clusterAnswers bool
 		want           []string
 	}{
-		{true, []string{"What do you need?   (the cluster answers)", "> " + restore, "  " + rebuild}},
-		{false, []string{"What do you need?   (the cluster doesn't answer)", "> " + rebuild, "  " + restore}},
+		{true, []string{"What do you need?   (the cluster answers)", "> " + restore, "  " + rebuild, drill}},
+		{false, []string{"What do you need?   (the cluster doesn't answer)", "> " + rebuild, "  " + restore, drill}},
 	} {
 		got := view(test.clusterAnswers, recoverKindChoices())
 		t.Log("\n" + got)
@@ -64,6 +65,9 @@ func TestChooseRecoverKind(t *testing.T) {
 	setUp := func(t *testing.T) *[][]recoverKindChoice {
 		t.Helper()
 		setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+		config.ParsedGeneralConfig.Cloud.Hetzner = &config.HetznerConfig{
+			Mode: constants.HetznerModeHCloud, ControlPlane: config.HetznerControlPlane{HCloud: &config.HCloudControlPlane{}},
+		}
 		savedAnswers, savedAsk := mainClusterAnswersFn, askRecoverKindFn
 		t.Cleanup(func() { mainClusterAnswersFn, askRecoverKindFn = savedAnswers, savedAsk })
 		mainClusterAnswersFn = func(context.Context) bool { return true }
@@ -80,7 +84,7 @@ func TestChooseRecoverKind(t *testing.T) {
 		kind, refusal := chooseRecoverKind(context.Background(), RecoverClusterArgs{})
 		assert.Empty(t, refusal)
 		assert.Equal(t, recoverKindRestoreInPlace, kind)
-		assert.Len(t, (*asked)[0], 2)
+		assert.Len(t, (*asked)[0], 3)
 	})
 
 	t.Run("--yes stays disaster recovery", func(t *testing.T) {
@@ -121,7 +125,7 @@ func TestChooseRecoverKind(t *testing.T) {
 	t.Run("refuses an unknown --kind", func(t *testing.T) {
 		setUp(t)
 		_, refusal := chooseRecoverKind(context.Background(), RecoverClusterArgs{Kind: "rebuild"})
-		assert.Contains(t, refusal, "disaster-recovery or restore-in-place")
+		assert.Contains(t, refusal, "disaster-recovery, restore-in-place or drill")
 	})
 
 	t.Run("refuses a restore in place on Local", func(t *testing.T) {

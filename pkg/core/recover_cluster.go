@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -58,7 +59,7 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 	leftovers := newRecoverLeftovers(args.ManagementClusterName, newConsent(args.Yes))
 	offerToDeleteLeftovers := func() { leftovers.offerToDelete(ctx) }
 	failure.BeforeExit(offerToDeleteLeftovers)
-	stopListening := onInterruptFn(offerToDeleteLeftovers)
+	stopListening := sync.OnceFunc(onInterruptFn(offerToDeleteLeftovers))
 	defer stopListening()
 	defer offerToDeleteLeftovers()
 
@@ -72,6 +73,12 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 		// This run makes no k3d cluster, and one that's here may still manage the running cluster.
 		leftovers.keepManagementCluster = true
 		restoreInPlace(ctx, args)
+
+	case recoverKindDrill:
+		// A drill cleans up after itself, on Ctrl+C too. What's here besides belongs to the live cluster.
+		leftovers.keepAll = true
+		stopListening()
+		runDrill(ctx, drillArgs{managementClusterName: args.ManagementClusterName, yes: args.Yes})
 
 	case recoverKindDisasterRecovery:
 		recoverFromDisaster(ctx, args)

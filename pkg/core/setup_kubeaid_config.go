@@ -55,6 +55,11 @@ after the main cluster has been provisioned - so the operator merges a single PR
 It expects the KubeAid Config repository to be already cloned in the temp directory.
 */
 func SetupKubeAidConfig(ctx context.Context, args SetupKubeAidConfigArgs) {
+	if args.CreateDevEnvArgs != nil && args.Drill != nil {
+		assert.AssertErrNil(ctx, args.Drill.publish(ctx, args.GitAuthMethod), "Failed publishing the drill's files")
+		return
+	}
+
 	slog.InfoContext(ctx, "Setting up KubeAid config repo")
 
 	bar := progress.FromCtx(ctx)

@@ -56,6 +56,7 @@ type databaseRestore struct {
 
 	database backedUpDatabase
 	latest   time.Time
+	leaveOut bool
 }
 
 // recoveryPlan is what recover will do, as recovery-plan.yaml records it.
@@ -88,6 +89,9 @@ func (r databaseRestore) describe() string {
 		return "back to " + exactTime(*r.TargetTime) + " UTC"
 	case restoreEmpty:
 	}
+	if r.leaveOut {
+		return "left out"
+	}
 	return "starts empty: its data is lost"
 }
 
@@ -111,6 +115,7 @@ func newDatabaseRestore(inventory databaseInventory, kind restoreKind) databaseR
 		NewRevision: inventory.Revision + 1,
 		database:    inventory.backedUpDatabase,
 		latest:      inventory.Latest,
+		leaveOut:    inventory.LeaveOut,
 	}
 	if restore.pointInTime() {
 		restore.FromRevision = inventory.Revision
@@ -152,6 +157,9 @@ func restorePointOption(name, when, detail string, point restorePoint) huh.Optio
 // restorePointOptions lists what the database can be restored to, newest first.
 func restorePointOptions(inventory databaseInventory, now time.Time) []huh.Option[restorePoint] {
 	empty := restorePointOption("Start empty", "", "its data is lost", restorePoint{kind: restoreEmpty})
+	if inventory.LeaveOut {
+		empty = restorePointOption("Leave out", "", "don't test this one", restorePoint{kind: restoreEmpty})
+	}
 	if !inventory.Restorable() {
 		return []huh.Option[restorePoint]{empty}
 	}
@@ -277,6 +285,9 @@ func latestPointLines(inventories []databaseInventory, now time.Time) []string {
 	lines := []string{ui.Label(fmt.Sprintf("  %-11s %s", "DATABASE", "LATEST POINT (UTC)"))}
 	for _, inventory := range inventories {
 		latest := "no backup: starts empty"
+		if inventory.LeaveOut {
+			latest = "no backup: left out"
+		}
 		if inventory.Restorable() {
 			latest = fmt.Sprintf("%-14s %s", shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)))
 		}
@@ -300,6 +311,9 @@ func latestQuestion(inventories []databaseInventory, choice *latestChoice) *huh.
 	switch {
 	case slices.ContainsFunc(inventories, func(inventory databaseInventory) bool { return !inventory.Restorable() }):
 		title, latest = "Restore what has a backup to its latest point?", "Yes, and start the rest empty"
+		if inventories[0].LeaveOut {
+			latest = "Yes, and leave the rest out"
+		}
 	case len(inventories) == 1:
 		title, latest, choose = "Restore it to its latest point?", "Yes, to the latest", "No, choose a point"
 	case len(inventories) > 2:
