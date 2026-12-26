@@ -143,6 +143,10 @@ func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
 		return recoveryPlan{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
 	}
 
+	if !yes {
+		fmt.Println(ui.Heading("Disaster recovery") + ": rebuild " + config.ParsedGeneralConfig.Cluster.Name +
+			" from its backups\n")
+	}
 	plan, err := newRecoveryPlan(inventories, yes)
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelled()

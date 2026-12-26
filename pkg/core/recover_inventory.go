@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,13 +35,13 @@ type databaseInventory struct {
 	Earliest time.Time
 	Latest   time.Time
 
-	// BaseBackups is how many finished base backups the folder holds.
-	BaseBackups int
+	// BaseBackups is when each finished base backup in the folder ended, newest first.
+	BaseBackups []time.Time
 }
 
 // Restorable reports whether a point-in-time restore is possible at all.
 func (d databaseInventory) Restorable() bool {
-	return d.BaseBackups > 0
+	return len(d.BaseBackups) > 0
 }
 
 // barmanTimeLayout is how barman writes begin_time and end_time in backup.info.
@@ -62,17 +63,12 @@ func takeDatabaseInventory(ctx context.Context, client awsServices.S3API) ([]dat
 		if err != nil {
 			return nil, fmt.Errorf("reading %s's base backups: %w", database.instance, err)
 		}
-		for _, baseBackup := range baseBackups {
-			if inventory.Earliest.IsZero() || baseBackup.Before(inventory.Earliest) {
-				inventory.Earliest = baseBackup
-			}
-			if baseBackup.After(inventory.Latest) {
-				inventory.Latest = baseBackup
-			}
-		}
-		inventory.BaseBackups = len(baseBackups)
+		slices.SortFunc(baseBackups, func(a, b time.Time) int { return b.Compare(a) })
+		inventory.BaseBackups = baseBackups
 
 		if inventory.Restorable() {
+			inventory.Earliest = baseBackups[len(baseBackups)-1]
+			inventory.Latest = baseBackups[0]
 			newestWAL, err := newestObject(ctx, client, backups.BucketName, folder+"wals/")
 			if err != nil {
 				return nil, fmt.Errorf("reading %s's WAL: %w", database.instance, err)
@@ -112,10 +108,20 @@ func readBaseBackups(ctx context.Context, client awsServices.S3API, bucket, pref
 			return nil, fmt.Errorf("parsing %s: %w", key, err)
 		}
 		if done {
-			ends = append(ends, end)
+			ends = append(ends, wholeSecond(end))
 		}
 	}
 	return ends, nil
+}
+
+// wholeSecond rounds up: a target time has whole seconds, and one before a base backup's end can't
+// be reached from that backup.
+func wholeSecond(t time.Time) time.Time {
+	whole := t.Truncate(time.Second)
+	if whole.Before(t) {
+		whole = whole.Add(time.Second)
+	}
+	return whole
 }
 
 // parseBackupInfo reads a barman backup.info: its end time, and whether the backup finished.
