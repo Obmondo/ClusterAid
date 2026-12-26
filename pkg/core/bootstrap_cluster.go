@@ -565,8 +565,9 @@ func provisionAndSetupMainCluster(ctx context.Context, args ProvisionAndSetupMai
 		GitAuthMethod:    args.GitAuthMethod,
 
 		// Without clusterctl move, Cluster API stays on the management cluster : a BYOH main cluster
-		// then doesn't need the operator or the provider.
-		SkipClusterAPI: globals.CloudProviderName == constants.CloudProviderBYOH && args.SkipClusterctlMove,
+		// then doesn't need the operator or the provider. A drill never moves it either.
+		SkipClusterAPI: args.SkipClusterctlMove &&
+			(globals.CloudProviderName == constants.CloudProviderBYOH || (args.CreateDevEnvArgs != nil && args.Drill != nil)),
 	})
 
 	if !kubernetes.UsingClusterAPI() {

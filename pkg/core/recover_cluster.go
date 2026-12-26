@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -34,6 +35,9 @@ type RecoverClusterArgs struct {
 	// The k3d cluster's name, from --management-cluster-name.
 	ManagementClusterName string
 
+	// What to recover, from --kind. Empty asks, or with Yes, means disaster recovery.
+	Kind string
+
 	SkipPRWorkflow bool
 
 	// Delete what the run leaves on this machine without asking, from --yes.
@@ -49,19 +53,43 @@ var (
 	stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 )
 
-// RecoverCluster rebuilds the cluster from its backups. It reads the sealed-secrets keys into
-// memory, asks how to restore each database, and commits the recovery settings to kubeaid-config.
-// Then it bootstraps the cluster with the keys, restores the newest Velero backup before the apps
-// start, and once they're up, commits kubeaid-config back to normal. However the run ends, it
-// lists what it left on this machine and offers to delete it.
+// RecoverCluster asks what to recover, unless a flag says, and runs that kind. However the run
+// ends, it lists what it left on this machine and offers to delete it.
 func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 	leftovers := newRecoverLeftovers(args.ManagementClusterName, newConsent(args.Yes))
 	offerToDeleteLeftovers := func() { leftovers.offerToDelete(ctx) }
 	failure.BeforeExit(offerToDeleteLeftovers)
-	stopListening := onInterruptFn(offerToDeleteLeftovers)
+	stopListening := sync.OnceFunc(onInterruptFn(offerToDeleteLeftovers))
 	defer stopListening()
 	defer offerToDeleteLeftovers()
 
+	kind, refusal := chooseRecoverKind(ctx, args)
+	if refusal != "" {
+		stopWithoutReport(ctx, refusal)
+		return
+	}
+	switch kind {
+	case recoverKindRestoreInPlace:
+		// This run makes no k3d cluster, and one that's here may still manage the running cluster.
+		leftovers.keepManagementCluster = true
+		restoreInPlace(ctx, args)
+
+	case recoverKindDrill:
+		// A drill cleans up after itself, on Ctrl+C too. What's here besides belongs to the live cluster.
+		leftovers.keepAll = true
+		stopListening()
+		runDrill(ctx, drillArgs{managementClusterName: args.ManagementClusterName, yes: args.Yes})
+
+	case recoverKindDisasterRecovery:
+		recoverFromDisaster(ctx, args)
+	}
+}
+
+// recoverFromDisaster rebuilds the cluster from its backups. It reads the sealed-secrets keys into
+// memory, asks how to restore each database, and commits the recovery settings to kubeaid-config.
+// Then it bootstraps the cluster with the keys, restores the newest Velero backup before the apps
+// start, and once they're up, commits kubeaid-config back to normal.
+func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 	if refusal := recoverRefusal(); refusal != "" {
 		stopWithoutReport(ctx, refusal)
 		return
@@ -150,7 +178,7 @@ func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
 	plan, err := newRecoveryPlan(inventories, yes)
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelled()
-		return recoveryPlan{}, "Cancelled. Nothing was changed."
+		return recoveryPlan{}, cancelledUnchanged
 	}
 	if err != nil {
 		return recoveryPlan{}, "Couldn't ask how to restore the databases: " + err.Error() + ". Nothing was changed."
@@ -166,7 +194,7 @@ func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
 	err = askTypedClusterName(plan.Cluster)
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelled()
-		return recoveryPlan{}, "Cancelled. Nothing was changed."
+		return recoveryPlan{}, cancelledUnchanged
 	}
 	if err != nil {
 		return recoveryPlan{}, "Couldn't ask to confirm the recovery: " + err.Error() + ". Nothing was changed."
@@ -174,8 +202,15 @@ func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
 	return plan, ""
 }
 
-// recoverRefusal says why recover can't run on this cluster's provider, or "" when it can.
+// recoverRefusal says why disaster recovery can't run on this cluster's provider, or "" when it can.
 func recoverRefusal() string {
+	if config.EKSEnabled() {
+		return "`cluster recover` doesn't support EKS clusters yet — re-bootstrap and restore from the Velero backup manually"
+	}
+	if config.AKSEnabled() {
+		return "`cluster recover` doesn't support AKS clusters yet — re-bootstrap and restore manually"
+	}
+
 	switch globals.CloudProviderName {
 	case constants.CloudProviderAWS, constants.CloudProviderAzure:
 		return disasterRecoveryConfigRefusal()

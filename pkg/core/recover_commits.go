@@ -103,6 +103,8 @@ func recoverySettings(plan recoveryPlan) clusterFolderChange {
 
 func setRecoverySettings(ctx context.Context, valuesFile string, restore databaseRestore) error {
 	expression := fmt.Sprintf(".global.postgresql.revision = %d", restore.NewRevision)
+	// An earlier recovery that never got back to normal may have left its settings.
+	expression += ` | del(.global.postgresql.recover)`
 	if restore.pointInTime() {
 		expression += fmt.Sprintf(` | .global.postgresql.recover = {"enabled": true, "revision": %d}`, restore.FromRevision)
 	}

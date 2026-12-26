@@ -211,7 +211,7 @@ clusteraid [command] [flags]
 | `devenv create` | Create the local K3D management cluster |
 | `cluster bootstrap` | Bootstrap a new Kubernetes cluster |
 | `cluster upgrade` | Upgrade a cluster to the Kubernetes version and machine images in `general.yaml` |
-| `cluster recover` | Recover a cluster from a disaster recovery backup |
+| `cluster recover` | Rebuild a cluster from its backups, restore some Postgres databases of a running one, or test the backups in a throwaway copy. Asks which; or `--kind disaster-recovery`, `restore-in-place` or `drill` (see [Recovery drill](docs/operations/recovery-drill.md)) |
 | `cluster status` | Show the nodes, Argo CD apps (synced and healthy), certificates and kubeconfig path (`-o json` for JSON) |
 | `cluster test` | Run Cilium connectivity tests against a cluster (needs `cilium-cli`) |
 | `cluster sync` | Bare metal (KubeOne) only: bring a cluster in line with `general.yaml`, without changing the Kubernetes version |
@@ -229,6 +229,9 @@ clusteraid [command] [flags]
 | `--configs-directory` | Directory with `general.yaml` and `secrets.yaml`. Overrides `--cluster-name` |
 
 ## Cloud providers
+
+Recover in this table is rebuilding the cluster. Restoring databases of a running cluster doesn't depend on the
+provider: it needs `cloud.disasterRecovery.databaseBackups` in `general.yaml`, and isn't there for Local.
 
 | Provider | Bootstrap | Upgrade | Recover | Delete |
 |---|---|---|---|---|
@@ -249,8 +252,8 @@ WIP: in progress, not ready for general use yet.
 `kubeaid-config` repository instead, and CAPA or CAPZ upgrades the control plane and rolls the node groups or
 agent pools.
 
-² `cluster recover` doesn't support managed control planes yet. Bootstrap again and restore from the Velero
-backup by hand.
+² `cluster recover` can't rebuild clusters with managed control planes yet. Bootstrap again and restore from the
+Velero backup by hand.
 
 ³ With `cluster delete management`, because for the local provider the K3D cluster is the cluster.
 

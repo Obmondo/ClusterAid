@@ -115,7 +115,8 @@ reached.
 | `clusteraid can't push to <repo> with your SSH agent's keys` | The first agent key the server knows can't push to the repository. Check with `ssh -T git@github.com`, or switch to a push key as shown below |
 
 If the Argo CD key can push, bootstrap warns and goes on. Turn its write
-access off.
+access off. A [recovery drill](../operations/recovery-drill.md) refuses to start
+until you do.
 
 The push check asks the server for push access without pushing. Branch
 protection or a pre-receive hook can still refuse the real push later.

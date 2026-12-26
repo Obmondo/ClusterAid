@@ -9,31 +9,20 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/Obmondo/clusteraid/pkg/config"
 	configSetup "github.com/Obmondo/clusteraid/pkg/config/setup"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/core"
-	"github.com/Obmondo/clusteraid/pkg/utils/assert"
 )
 
 var RecoverCmd = &cobra.Command{
 	Use: "recover",
 
-	Short: "Recover a KubeAid managed K8s cluster (from a disaster recovery backup)",
+	Short: "Recover a KubeAid managed K8s cluster, or databases in it, from its backups",
 
 	Run: func(cmd *cobra.Command, args []string) {
-		// EKS / AKS recovery isn't wired yet — recover re-runs the bootstrap
-		// and the Velero restore, and neither has been exercised against a
-		// managed control plane. Fail loudly instead of half-recovering.
-		assert.Assert(cmd.Context(), !config.EKSEnabled(),
-			"`cluster recover` doesn't support EKS clusters yet — re-bootstrap and restore from the Velero backup manually",
-		)
-		assert.Assert(cmd.Context(), !config.AKSEnabled(),
-			"`cluster recover` doesn't support AKS clusters yet — re-bootstrap and restore manually",
-		)
-
 		core.RecoverCluster(cmd.Context(), core.RecoverClusterArgs{
 			ManagementClusterName: managementClusterName,
+			Kind:                  recoverKind,
 			SkipPRWorkflow:        skipPRWorkflow,
 			Yes:                   recoverYes,
 		})
@@ -43,6 +32,7 @@ var RecoverCmd = &cobra.Command{
 var (
 	skipPRWorkflow bool
 	recoverYes     bool
+	recoverKind    string
 
 	recoverConfigSource configSetup.KubeAidConfigSource
 )
@@ -62,6 +52,11 @@ func init() {
 	RecoverCmd.PersistentFlags().
 		BoolVar(&skipPRWorkflow, constants.FlagNameSkipPRWorkflow, false,
 			"Skip the PR workflow and let KubeAid Bootstrap Script push changes directly to the default branch",
+		)
+
+	RecoverCmd.PersistentFlags().
+		StringVar(&recoverKind, constants.FlagNameKind, "",
+			"What to recover: "+core.RecoverKindNames()+" (asked when omitted; disaster-recovery with --yes)",
 		)
 
 	RecoverCmd.PersistentFlags().

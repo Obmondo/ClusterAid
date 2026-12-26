@@ -44,7 +44,14 @@ type leftover struct {
 type recoverLeftovers struct {
 	managementClusterName string
 	consent               consent
-	once                  sync.Once
+
+	// Leave the k3d cluster out: the run didn't make it.
+	keepManagementCluster bool
+
+	// Offer nothing: the run cleans up after itself.
+	keepAll bool
+
+	once sync.Once
 }
 
 func newRecoverLeftovers(managementClusterName string, c consent) *recoverLeftovers {
@@ -59,6 +66,9 @@ func (l *recoverLeftovers) offerToDelete(ctx context.Context) {
 }
 
 func (l *recoverLeftovers) offer(ctx context.Context) {
+	if l.keepAll {
+		return
+	}
 	found := l.find(ctx)
 	if len(found) == 0 {
 		return
@@ -112,7 +122,7 @@ func noteLines(notes []string) []string {
 func (l *recoverLeftovers) find(ctx context.Context) []leftover {
 	found := []leftover{}
 
-	if globals.CloudProviderName != constants.CloudProviderLocal {
+	if globals.CloudProviderName != constants.CloudProviderLocal && !l.keepManagementCluster {
 		name := resolveManagementClusterName(l.managementClusterName)
 		if exists, err := k3dClusterExistsFn(ctx, name); err == nil && exists {
 			found = append(found, leftover{

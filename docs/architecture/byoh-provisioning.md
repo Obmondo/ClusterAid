@@ -143,7 +143,8 @@ A host it can't reach, or whose agent it can't rehome, doesn't stop the deletion
 agent are skipped too) : its node isn't reset, and `cluster delete` lists it at the end. Run
 `kubeadm reset -f` on it once it's reachable.
 
-Not supported for BYOH : `cluster recover` and disaster recovery.
+Not supported for BYOH : rebuilding the cluster with `cluster recover --kind disaster-recovery`. Restoring
+databases of the running cluster, with `--kind restore-in-place`, is.
 
 ## Troubleshooting
 

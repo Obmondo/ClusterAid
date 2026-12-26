@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/huh"
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
@@ -47,8 +48,15 @@ type databaseRestore struct {
 	// refuses to archive into a folder that holds backups.
 	NewRevision int `yaml:"newRevision"`
 
+	// For a restore in place: the folder the running database backs up to, the UID of the Cluster to
+	// delete, unset when there was none, and whether its App synced automatically.
+	OldRevision   int       `yaml:"oldRevision,omitempty"`
+	ClusterUID    types.UID `yaml:"clusterUID,omitempty"`
+	AutomaticSync bool      `yaml:"automaticSync,omitempty"`
+
 	database backedUpDatabase
 	latest   time.Time
+	leaveOut bool
 }
 
 // recoveryPlan is what recover will do, as recovery-plan.yaml records it.
@@ -72,10 +80,17 @@ func (r databaseRestore) pointInTime() bool {
 func (r databaseRestore) describe() string {
 	switch r.Restore {
 	case restoreLatest:
+		if r.latest.IsZero() {
+			// A plan read back from kubeaid-config.
+			return "its latest point"
+		}
 		return "latest, " + shortTime(r.latest) + " UTC"
 	case restoreAtTime:
 		return "back to " + exactTime(*r.TargetTime) + " UTC"
 	case restoreEmpty:
+	}
+	if r.leaveOut {
+		return "left out"
 	}
 	return "starts empty: its data is lost"
 }
@@ -100,6 +115,7 @@ func newDatabaseRestore(inventory databaseInventory, kind restoreKind) databaseR
 		NewRevision: inventory.Revision + 1,
 		database:    inventory.backedUpDatabase,
 		latest:      inventory.Latest,
+		leaveOut:    inventory.LeaveOut,
 	}
 	if restore.pointInTime() {
 		restore.FromRevision = inventory.Revision
@@ -141,6 +157,9 @@ func restorePointOption(name, when, detail string, point restorePoint) huh.Optio
 // restorePointOptions lists what the database can be restored to, newest first.
 func restorePointOptions(inventory databaseInventory, now time.Time) []huh.Option[restorePoint] {
 	empty := restorePointOption("Start empty", "", "its data is lost", restorePoint{kind: restoreEmpty})
+	if inventory.LeaveOut {
+		empty = restorePointOption("Leave out", "", "don't test this one", restorePoint{kind: restoreEmpty})
+	}
 	if !inventory.Restorable() {
 		return []huh.Option[restorePoint]{empty}
 	}
@@ -217,10 +236,14 @@ func (d backedUpDatabase) holds() string {
 
 // restorePointQuestion is the list a database's restore is picked from.
 func restorePointQuestion(inventory databaseInventory, now time.Time, picked *restorePoint) *huh.Select[restorePoint] {
+	return restorePointList(inventory, restorePointOptions(inventory, now), picked)
+}
+
+func restorePointList(inventory databaseInventory, options []huh.Option[restorePoint], picked *restorePoint) *huh.Select[restorePoint] {
 	return huh.NewSelect[restorePoint]().
 		Title("Restore it to which point?   (times in UTC)").
 		Description(backupsNote(inventory)).
-		Options(restorePointOptions(inventory, now)...).
+		Options(options...).
 		Value(picked)
 }
 
@@ -262,6 +285,9 @@ func latestPointLines(inventories []databaseInventory, now time.Time) []string {
 	lines := []string{ui.Label(fmt.Sprintf("  %-11s %s", "DATABASE", "LATEST POINT (UTC)"))}
 	for _, inventory := range inventories {
 		latest := "no backup: starts empty"
+		if inventory.LeaveOut {
+			latest = "no backup: left out"
+		}
 		if inventory.Restorable() {
 			latest = fmt.Sprintf("%-14s %s", shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)))
 		}
@@ -285,6 +311,9 @@ func latestQuestion(inventories []databaseInventory, choice *latestChoice) *huh.
 	switch {
 	case slices.ContainsFunc(inventories, func(inventory databaseInventory) bool { return !inventory.Restorable() }):
 		title, latest = "Restore what has a backup to its latest point?", "Yes, and start the rest empty"
+		if inventories[0].LeaveOut {
+			latest = "Yes, and leave the rest out"
+		}
 	case len(inventories) == 1:
 		title, latest, choose = "Restore it to its latest point?", "Yes, to the latest", "No, choose a point"
 	case len(inventories) > 2:
@@ -343,19 +372,22 @@ func planBoxLines(plan recoveryPlan) []string {
 
 // askTypedClusterName is the confirm before a recovery starts. Tests replace it.
 var askTypedClusterName = func(clusterName string) error {
-	var typed string
-	return ui.NewForm(huh.NewGroup(
-		huh.NewInput().
-			Title("Type the cluster's name, " + clusterName + ", to start the recovery").
-			Description("It builds a new cluster from the backups. The old one must be gone: both writing to the same buckets would spoil the backups.").
-			Value(&typed).
-			Validate(func(value string) error {
-				if strings.TrimSpace(value) != clusterName {
-					return errors.New("that isn't " + clusterName)
-				}
-				return nil
-			}),
+	return ui.NewForm(huh.NewGroup(typedClusterNameInput(clusterName,
+		"Type the cluster's name, "+clusterName+", to start the recovery").
+		Description("It builds a new cluster from the backups. The old one must be gone: both writing to the same buckets would spoil the backups."),
 	)).Run()
+}
+
+// typedClusterNameInput accepts only the cluster's name.
+func typedClusterNameInput(clusterName, title string) *huh.Input {
+	return huh.NewInput().
+		Title(title).
+		Validate(func(value string) error {
+			if strings.TrimSpace(value) != clusterName {
+				return errors.New("that isn't " + clusterName)
+			}
+			return nil
+		})
 }
 
 // newRecoveryPlan builds the plan from each database's inventory: by asking, or with --yes,
@@ -363,7 +395,7 @@ var askTypedClusterName = func(clusterName string) error {
 func newRecoveryPlan(inventories []databaseInventory, yes bool) (recoveryPlan, error) {
 	plan := recoveryPlan{
 		Cluster: config.ParsedGeneralConfig.Cluster.Name,
-		Kind:    "disaster-recovery",
+		Kind:    string(recoverKindDisasterRecovery),
 		Created: time.Now().UTC().Truncate(time.Second),
 	}
 

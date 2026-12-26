@@ -20,6 +20,8 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8sAPIErrors "k8s.io/apimachinery/pkg/api/errors"
 	metaV1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1466,4 +1468,89 @@ func TestSyncAllArgoCDAppsReportsEachAppOnce(t *testing.T) {
 	assert.Equal(t, map[string]bool{
 		constants.ArgoCDAppRoot: true, constants.ArgoCDAppSealedSecrets: true, "app-a": true,
 	}, mgr.reported)
+}
+
+// fakeManagedResources is an ArgoCD that renders one App, and answers nothing else.
+type fakeManagedResources struct {
+	application.ApplicationServiceClient
+	items []*argoCDV1Alpha1.ResourceDiff
+	// refreshes are the kinds of refresh asked for before the resources were read.
+	refreshes []string
+}
+
+func (f *fakeManagedResources) Get(_ context.Context, q *application.ApplicationQuery, _ ...grpc.CallOption) (*argoCDV1Alpha1.Application, error) {
+	f.refreshes = append(f.refreshes, q.GetRefresh())
+	return syncedApp(), nil
+}
+
+func (f *fakeManagedResources) ManagedResources(context.Context, *application.ResourcesQuery, ...grpc.CallOption,
+) (*application.ManagedResourcesResponse, error) {
+	return &application.ManagedResourcesResponse{Items: f.items}, nil
+}
+
+// Mutates package state — sequential only.
+func TestGetArgoCDAppTargetResource(t *testing.T) {
+	saved := globals.ArgoCDApplicationClient
+	t.Cleanup(func() { globals.ArgoCDApplicationClient = saved })
+
+	const group, kind = "postgresql.cnpg.io", "Cluster"
+	argoCD := &fakeManagedResources{items: []*argoCDV1Alpha1.ResourceDiff{
+		{Group: group, Kind: kind, Name: "demo-pgsql", TargetState: `{"apiVersion":"postgresql.cnpg.io/v1","kind":"Cluster","spec":{"instances":2}}`},
+		{Group: group, Kind: kind, Name: "to-prune", TargetState: "null"},
+	}}
+	globals.ArgoCDApplicationClient = argoCD
+
+	target, err := GetArgoCDAppTargetResource(context.Background(), "demo-app", group, kind, "demo-pgsql")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"instances": int64(2)}, target.Object["spec"])
+	assert.Equal(t, []string{string(argoCDV1Alpha1.RefreshTypeHard)}, argoCD.refreshes)
+
+	for _, name := range []string{"to-prune", "absent"} {
+		target, err := GetArgoCDAppTargetResource(context.Background(), "demo-app", group, kind, name)
+		require.NoError(t, err)
+		assert.Nil(t, target, name)
+	}
+}
+
+func TestArgoCDAppSyncsAutomatically(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		spec map[string]any
+		want bool
+	}{
+		"no sync policy": {spec: map[string]any{}},
+		"only options":   {spec: map[string]any{"syncPolicy": map[string]any{"syncOptions": []any{"CreateNamespace=true"}}}},
+		"automated":      {spec: map[string]any{"syncPolicy": map[string]any{"automated": map[string]any{"prune": true}}}, want: true},
+		"turned off":     {spec: map[string]any{"syncPolicy": map[string]any{"automated": map[string]any{"enabled": false}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			app := &unstructured.Unstructured{Object: map[string]any{"spec": test.spec}}
+			app.SetGroupVersionKind(argoCDV1Alpha1.ApplicationSchemaGroupVersionKind)
+			app.SetNamespace(constants.NamespaceArgoCD)
+			app.SetName("demo-app")
+
+			got, err := ArgoCDAppSyncsAutomatically(context.Background(), crFake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(app).Build(), "demo-app")
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestArgoCDAppHasAnnotation(t *testing.T) {
+	t.Parallel()
+
+	app := &unstructured.Unstructured{}
+	app.SetGroupVersionKind(argoCDV1Alpha1.ApplicationSchemaGroupVersionKind)
+	app.SetNamespace(constants.NamespaceArgoCD)
+	app.SetName("demo-app")
+	app.SetAnnotations(map[string]string{"demo.example.com/there": ""})
+	kubeClient := crFake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(app).Build()
+
+	for annotation, want := range map[string]bool{"demo.example.com/there": true, "demo.example.com/absent": false} {
+		got, err := ArgoCDAppHasAnnotation(context.Background(), kubeClient, "demo-app", annotation)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, annotation)
+	}
 }
