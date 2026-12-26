@@ -317,7 +317,7 @@ func TestDeleteK3DIfAgreed(t *testing.T) {
 		{
 			name:      "kept when declined",
 			exists:    true,
-			want:      k3dDeletion{outcome: k3dKept, reason: ""},
+			want:      k3dDeletion{outcome: k3dKept, reason: "", declined: true},
 			wantAsked: true,
 		},
 		{

@@ -39,6 +39,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -656,6 +657,7 @@ func confirmRecreate(ctx context.Context, name string) error {
 		"deletes it with everything on it (on Local, that's your cluster and its data), then run this again",
 		name, name)
 	if !stdinIsTerminal() {
+		failure.MarkNotAFailure()
 		return keep
 	}
 
@@ -667,6 +669,7 @@ func confirmRecreate(ctx context.Context, name string) error {
 		return fmt.Errorf("asking whether to delete k3d cluster %s: %w", name, err)
 	}
 	if !recreate {
+		failure.MarkNotAFailure()
 		return keep
 	}
 	return nil

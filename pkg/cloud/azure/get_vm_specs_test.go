@@ -5,6 +5,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -28,6 +29,8 @@ func TestGetVMSpecs(t *testing.T) {
 		want        *cloud.VMSpec
 		wantErr     bool
 		errContains string
+		// unknown is true for a size Azure doesn't have: a mistake in general.yaml.
+		unknown bool
 	}{
 		{
 			name:   "finds matching VM type",
@@ -70,6 +73,7 @@ func TestGetVMSpecs(t *testing.T) {
 			},
 			wantErr:     true,
 			errContains: `VM type "Standard_NonExistent" not found`,
+			unknown:     true,
 		},
 		{
 			name:   "empty VM list returns not-found error",
@@ -79,6 +83,7 @@ func TestGetVMSpecs(t *testing.T) {
 			},
 			wantErr:     true,
 			errContains: "not found",
+			unknown:     true,
 		},
 	}
 
@@ -103,6 +108,7 @@ func TestGetVMSpecs(t *testing.T) {
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.errContains)
+				assert.Equal(t, tc.unknown, errors.Is(err, cloud.ErrUnknownVMType))
 				return
 			}
 			require.NoError(t, err)

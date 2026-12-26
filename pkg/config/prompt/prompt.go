@@ -6,6 +6,7 @@ package prompt
 import (
 	"bufio"
 	"cmp"
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/githubapp"
+	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
@@ -90,6 +92,7 @@ func exitCleanlyOnAbort(
 	save, err := askSaveInterruptedConfig(directory)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "  Cancelled - failed reading save choice: %v\n", err)
+		logger.LogFailureDetail(context.Background(), fmt.Sprintf("Cancelled - failed reading the save choice: %v", err))
 		failure.Exit()
 	}
 	if !save {
@@ -103,14 +106,17 @@ func exitCleanlyOnAbort(
 	// lands here, and a newly named cluster's directory will not exist yet.
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		fmt.Fprintf(os.Stderr, "  Cancelled - failed creating %s: %v\n", directory, err)
+		logger.LogFailureDetail(context.Background(), fmt.Sprintf("Cancelled - failed creating %s: %v", directory, err))
 		failure.Exit()
 	}
 	if err := writeConfigFiles(directory, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "  Cancelled - failed saving partial config: %v\n", err)
+		logger.LogFailureDetail(context.Background(), fmt.Sprintf("Cancelled - failed saving partial config: %v", err))
 		failure.Exit()
 	}
 	if err := writePromptState(directory, state); err != nil {
 		fmt.Fprintf(os.Stderr, "  Cancelled - failed saving prompt state: %v\n", err)
+		logger.LogFailureDetail(context.Background(), fmt.Sprintf("Cancelled - failed saving prompt state: %v", err))
 		failure.Exit()
 	}
 
@@ -190,6 +196,8 @@ func ConfigFromPrompt(configsDirectory, clusterName string, dockerErr error) (re
 	detected := autoDetect()
 	cfg := defaultPromptedConfig(detected)
 	cfg.ConfigsDirectory = configsDirectory
+	// The credentials typed in below stay out of a failure report.
+	failure.AddSecretsIn(cfg)
 
 	// Pre-fill the name the operator gave when choosing where this config
 	// lives, so the directory and cluster.name agree by default rather than

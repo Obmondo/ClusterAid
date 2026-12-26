@@ -742,7 +742,7 @@ func (m *ArgoCDAppManager) syncArgoCDAppWithProgress(
 		verb = "Checking"
 	}
 	release := bar.InProgress(fmt.Sprintf("%s %s ArgoCD app", verb, name))
-	if err := m.syncArgoCDApp(ctx, name, resources); err != nil {
+	if err := m.syncArgoCDAppOrLogWhy(ctx, name, resources); err != nil {
 		release()
 		return err
 	}
@@ -774,7 +774,7 @@ func GetArgoCDAppResources(ctx context.Context, name string) ([]argoCDV1Aplha1.R
 
 func SyncArgoCDApp(ctx context.Context, name string, resources []*argoCDV1Aplha1.SyncOperationResource) error {
 	mgr := newGlobalArgoCDAppManager()
-	return mgr.syncArgoCDApp(ctx, name, resources)
+	return mgr.syncArgoCDAppOrLogWhy(ctx, name, resources)
 }
 
 // syncArgoCDApp is the testable implementation of SyncArgoCDApp.

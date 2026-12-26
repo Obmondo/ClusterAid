@@ -30,7 +30,7 @@ func (m *ArgoCDAppManager) installAndSetupCrossplane(ctx context.Context) error 
 		constants.ArgoCDAppCrossplane,
 		constants.ArgoCDAppCrossplaneProvider,
 	} {
-		if err := m.syncArgoCDApp(ctx, argoCDApp, []*argoCDV1Alpha1.SyncOperationResource{}); err != nil {
+		if err := m.syncArgoCDAppOrLogWhy(ctx, argoCDApp, []*argoCDV1Alpha1.SyncOperationResource{}); err != nil {
 			return err
 		}
 	}

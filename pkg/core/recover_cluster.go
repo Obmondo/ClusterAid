@@ -63,7 +63,7 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 	defer offerToDeleteLeftovers()
 
 	if refusal := recoverRefusal(); refusal != "" {
-		stop(ctx, refusal)
+		stopWithoutReport(ctx, refusal)
 		return
 	}
 	if err := checkKubeAidVersion(ctx, config.ParsedGeneralConfig.Forks.KubeaidFork.Version); err != nil {
@@ -133,6 +133,7 @@ func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
 		return recoveryPlan{}, ""
 	}
 	if !yes && !stdinIsTerminal() {
+		failure.MarkNotAFailure()
 		return recoveryPlan{}, "There's no terminal to ask how to restore each database on, and --yes wasn't set. " +
 			"Nothing was changed. Run recover in a terminal, or with --yes to restore each database to its latest point."
 	}

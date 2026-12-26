@@ -26,5 +26,5 @@ func (a *Azure) GetVMSpecs(ctx context.Context, vmType string) (*cloud.VMSpec, e
 		}
 	}
 
-	return nil, fmt.Errorf("VM type %q not found", vmType)
+	return nil, fmt.Errorf("VM type %q not found: %w", vmType, cloud.ErrUnknownVMType)
 }

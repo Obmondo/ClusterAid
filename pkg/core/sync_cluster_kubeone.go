@@ -306,11 +306,11 @@ func confirmClusterSync(ctx context.Context, bar *progress.Bar, currentVersion s
 				Value(&proceed),
 		),
 	).Run()
-	assert.AssertErrNil(ctx, err,
+	assert.AssertAsked(ctx, err,
 		"Couldn't ask for sync confirmation (no TTY?). Pass --yes to run 'cluster sync' unattended",
 	)
 
-	assert.Assert(ctx, proceed,
+	assert.AssertConsent(ctx, proceed,
 		"Sync declined - nothing was pushed or applied. "+
 			"Rerun when ready, or pass --yes to skip this prompt",
 	)

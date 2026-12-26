@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
@@ -84,7 +85,7 @@ func neutralizeSingleNodePDBs(ctx context.Context) ([]removedPDB, func()) {
 	}
 
 	if !confirmPDBRemoval(bar, blockingPDBs) {
-		assert.Assert(ctx, false, manualPDBInstructions(blockingPDBs))
+		assert.AssertConsent(ctx, false, manualPDBInstructions(blockingPDBs))
 	}
 
 	removed := []removedPDB{}
@@ -115,6 +116,8 @@ func neutralizeSingleNodePDBs(ctx context.Context) ([]removedPDB, func()) {
 
 	guardCtx, stopGuard := context.WithCancel(ctx)
 	go keepPDBsDeleted(guardCtx, clusterClient, removed)
+	// A failed run may wait at the failure report's question: the guard stops first.
+	failure.BeforeExit(stopGuard)
 
 	return removed, stopGuard
 }

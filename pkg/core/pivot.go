@@ -195,6 +195,13 @@ func stop(ctx context.Context, report string) {
 	exitFn()
 }
 
+// stopWithoutReport is stop for a run that ends without failing: the user chose not to go on, or
+// there's nothing this command can do. There's no failure report.
+func stopWithoutReport(ctx context.Context, report string) {
+	failure.MarkNotAFailure()
+	stop(ctx, report)
+}
+
 // ---- reports ------------------------------------------------------------
 
 func webhooksNotReadyReport(m move, err error) string {

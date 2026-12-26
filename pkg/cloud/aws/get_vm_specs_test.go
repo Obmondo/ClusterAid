@@ -5,12 +5,14 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -40,6 +42,8 @@ func TestGetVMSpecs(t *testing.T) {
 		want      *cloud.VMSpec
 		wantErr   bool
 		errMsg    string
+		// unknown is true for a type EC2 doesn't have: a mistake in general.yaml.
+		unknown bool
 	}{
 		{
 			name:   "returns correct CPU and memory",
@@ -73,6 +77,16 @@ func TestGetVMSpecs(t *testing.T) {
 			errMsg:  "describing EC2 instance type",
 		},
 		{
+			name:   "EC2 doesn't have the type",
+			vmType: "m5.hug",
+			ec2Client: &fakeEC2Client{
+				err: &smithy.GenericAPIError{Code: "InvalidInstanceType", Message: "The following supplied instance types do not exist: [m5.hug]"},
+			},
+			wantErr: true,
+			errMsg:  "instance type m5.hug not found",
+			unknown: true,
+		},
+		{
 			name:   "empty InstanceTypes returns error",
 			vmType: "m5.large",
 			ec2Client: &fakeEC2Client{
@@ -82,6 +96,7 @@ func TestGetVMSpecs(t *testing.T) {
 			},
 			wantErr: true,
 			errMsg:  "no instance type info returned",
+			unknown: true,
 		},
 		{
 			name:   "nil VCpuInfo returns error",
@@ -130,6 +145,7 @@ func TestGetVMSpecs(t *testing.T) {
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.errMsg)
+				assert.Equal(t, tc.unknown, errors.Is(err, cloud.ErrUnknownVMType))
 				return
 			}
 			require.NoError(t, err)

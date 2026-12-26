@@ -4,8 +4,6 @@
 package main
 
 import (
-	"log/slog"
-
 	"github.com/spf13/cobra"
 
 	"github.com/Obmondo/clusteraid/cmd/kubeaid-core/root"
@@ -19,9 +17,11 @@ func main() {
 	// REFERENCE : https://github.com/spf13/cobra/pull/2044.
 	cobra.EnableTraverseRunHooks = true
 
+	// A crash is a bug, so it gets a failure report too.
+	defer failure.ReportCrash()
+
 	err := root.RootCmd.Execute()
 	if err != nil {
-		slog.Error(err.Error())
-		failure.Exit()
+		failure.ExitWith(err)
 	}
 }

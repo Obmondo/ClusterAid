@@ -147,7 +147,7 @@ func latestStableK8sRelease() (string, error) {
 func checkK8sNotReleased(k8sVersion string) error {
 	latestRaw, err := latestStableK8sReleaseFn()
 	if err != nil {
-		return utils.WrapError("fetching latest stable K8s release", err)
+		return checkError{utils.WrapError("fetching latest stable K8s release", err)}
 	}
 
 	parsed, err := version.ParseSemantic(k8sVersion)
@@ -157,7 +157,7 @@ func checkK8sNotReleased(k8sVersion string) error {
 
 	latest, err := version.ParseSemantic(latestRaw)
 	if err != nil {
-		return utils.WrapError("parsing latest stable K8s version", err)
+		return checkError{utils.WrapError("parsing latest stable K8s version", err)}
 	}
 
 	if parsed.GreaterThan(latest) {
@@ -175,7 +175,7 @@ func checkK8sLifecycle(ctx context.Context, k8sVersion string) error {
 
 	entries, err := lifecyclesFn()
 	if err != nil {
-		return err
+		return checkError{err}
 	}
 
 	// checkK8sNotReleased already refused a version upstream hasn't released, so a missing minor

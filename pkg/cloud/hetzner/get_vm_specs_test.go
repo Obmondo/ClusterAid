@@ -5,6 +5,7 @@ package hetzner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -39,6 +40,8 @@ func TestGetVMSpecs(t *testing.T) {
 		want        *cloud.VMSpec
 		wantErr     bool
 		wantErrMsg  string
+		// unknown is true for a type Hetzner doesn't have: a mistake in general.yaml.
+		unknown bool
 	}{
 		{
 			name:        "success returns correct specs",
@@ -74,6 +77,7 @@ func TestGetVMSpecs(t *testing.T) {
 			},
 			wantErr:    true,
 			wantErrMsg: "not found",
+			unknown:    true,
 		},
 		{
 			name:        "zero cores and memory",
@@ -106,6 +110,7 @@ func TestGetVMSpecs(t *testing.T) {
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrMsg)
+				assert.Equal(t, tc.unknown, errors.Is(err, cloud.ErrUnknownVMType))
 				return
 			}
 			require.NoError(t, err)

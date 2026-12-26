@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"os"
 	"strings"
@@ -24,7 +23,9 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/githubapp"
+	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
@@ -226,6 +227,7 @@ func confirmReplace(ctx context.Context, branch string, tip *object.Commit) erro
 	subject, _, _ := strings.Cut(tip.Message, "\n")
 	last := fmt.Sprintf("%s %q by %s <%s>", tip.Hash.String()[:8], subject, tip.Author.Name, tip.Author.Email)
 	if !stdinIsTerminal() {
+		failure.MarkNotAFailure()
 		return fmt.Errorf("the last commit on branch %s is %s, and there's no terminal to ask if this run may "+
 			"replace its changes: run this in a terminal, or merge or close its pull request and delete the "+
 			"branch, then run this again", branch, last)
@@ -239,6 +241,7 @@ func confirmReplace(ctx context.Context, branch string, tip *object.Commit) erro
 		return fmt.Errorf("asking whether to replace the last commit on branch %s: %w", branch, err)
 	}
 	if !replace {
+		failure.MarkNotAFailure()
 		return fmt.Errorf("kept %s on branch %s: merge or close its pull request and delete the branch, "+
 			"then run this again", last, branch)
 	}
@@ -561,7 +564,8 @@ func isCommitPresentInBranch(repo *goGit.Repository, commitHash, branchHash plum
 	// Iterate through the commit history of the branch
 	commits, err := repo.Log(&goGit.LogOptions{From: branchHash})
 	if err != nil {
-		log.Fatalf("Failed git logging : %v", err)
+		slog.Error("Failed reading the branch's commit history", logger.Error(err))
+		failure.Exit()
 	}
 
 	for {
