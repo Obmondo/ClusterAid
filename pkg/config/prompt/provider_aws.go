@@ -667,20 +667,12 @@ func promptEKSAccessUntilListed(cfg *PromptedConfig) error {
 		if err == nil {
 			return nil
 		}
-		retry := true
-		if err := ui.NewForm(huh.NewGroup(
-			huh.NewSelect[bool]().
-				Title("Couldn't list EKS's versions in "+cfg.AWSRegion+":").
-				Description(shortError(err)).
-				Options(
-					huh.NewOption("Re-enter the credentials and region", true),
-					huh.NewOption("Continue with upstream's versions (bootstrap checks the one picked)", false),
-				).
-				Value(&retry),
-		)).Run(); err != nil {
+		choice := listingRetry
+		question := listingFailureQuestion("Couldn't list EKS's versions in "+cfg.AWSRegion+":", err, &choice)
+		if err := ui.NewForm(huh.NewGroup(question)).Run(); err != nil {
 			return err
 		}
-		if !retry {
+		if choice == listingContinue {
 			eksVersionsCache[eksVersionsKey(cfg)] = eksListing{err: err}
 			return nil
 		}

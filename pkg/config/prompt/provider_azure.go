@@ -497,20 +497,12 @@ func promptAKSAccessUntilListed(cfg *PromptedConfig) error {
 		if err == nil {
 			return nil
 		}
-		retry := true
-		if err := ui.NewForm(huh.NewGroup(
-			huh.NewSelect[bool]().
-				Title("Couldn't list AKS's versions in "+cfg.AzureLocation+":").
-				Description(shortError(err)).
-				Options(
-					huh.NewOption("Re-enter the credentials and region", true),
-					huh.NewOption("Continue with upstream's versions (bootstrap checks the one picked)", false),
-				).
-				Value(&retry),
-		)).Run(); err != nil {
+		choice := listingRetry
+		question := listingFailureQuestion("Couldn't list AKS's versions in "+cfg.AzureLocation+":", err, &choice)
+		if err := ui.NewForm(huh.NewGroup(question)).Run(); err != nil {
 			return err
 		}
-		if !retry {
+		if choice == listingContinue {
 			aksVersionsCache[aksVersionsKey(cfg)] = aksListing{err: err}
 			return nil
 		}

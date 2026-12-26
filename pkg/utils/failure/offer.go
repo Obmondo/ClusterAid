@@ -40,10 +40,12 @@ var (
 	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
 
+// choice starts at 1: huh scrolls a list down to the option that is its type's zero value, which
+// hides the ones above it.
 type choice int
 
 const (
-	dontSend choice = iota
+	dontSend choice = iota + 1
 	sendIt
 	showReport
 )
@@ -153,11 +155,8 @@ func renderSummary(report *webtee.FailureReport, reportPath string) string {
 		"To fix it, we may quote it in a public GitHub issue,",
 		"without your email. Look at the full report first.",
 	)
-	for i, line := range lines {
-		lines[i] = " " + line
-	}
 
-	summary := ui.RenderNextStepsBox("clusteraid failed", lines)
+	summary := "\n" + ui.RenderBox("clusteraid failed", ui.Accent, lines...) + "\n\n"
 	if reportPath != "" {
 		summary += "Full report: " + displayPath(reportPath) + "\n\n"
 	}
@@ -165,7 +164,7 @@ func renderSummary(report *webtee.FailureReport, reportPath string) string {
 }
 
 func row(name, value string) string {
-	return fmt.Sprintf("  %-9s %s", name, value)
+	return ui.Hang(fmt.Sprintf("  %-9s ", name), value, ui.BoxContentWidth())
 }
 
 // truncateLine keeps the first line of text, cut to fit the summary box.
@@ -191,26 +190,27 @@ func newPrompt(field huh.Field) *huh.Form {
 	return ui.NewForm(huh.NewGroup(field)).WithOutput(os.Stderr).WithTimeout(promptTimeout)
 }
 
+// sendQuestion asks whether to send the report. shown leaves out the offer to show it.
+func sendQuestion(shown bool, answer *choice) *huh.Select[choice] {
+	options := []huh.Option[choice]{huh.NewOption("Send it", sendIt)}
+	if !shown {
+		options = append(options, huh.NewOption("Show me the full report first", showReport))
+	}
+	options = append(options, huh.NewOption("Don't send", dontSend))
+
+	return huh.NewSelect[choice]().
+		Title("Send this report to the KubeAid project?").
+		Options(options...).
+		Value(answer)
+}
+
 // askToSend asks whether to send the report, and shows it in full first if asked to. Cancelling
 // or not answering counts as "Don't send".
 func askToSend(report *webtee.FailureReport) bool {
 	shown := false
 	for {
-		options := []huh.Option[choice]{huh.NewOption("Send it", sendIt)}
-		if !shown {
-			options = append(options, huh.NewOption("Show me the full report first", showReport))
-		}
-		options = append(options, huh.NewOption("Don't send", dontSend))
-
-		// Value before Options: the other way round, huh scrolls the list and hides an option.
 		answer := dontSend
-		err := newPrompt(
-			huh.NewSelect[choice]().
-				Title("Send this report to the KubeAid project?").
-				Value(&answer).
-				Options(options...),
-		).Run()
-		if err != nil {
+		if err := newPrompt(sendQuestion(shown, &answer)).Run(); err != nil {
 			return false
 		}
 		if answer != showReport {
