@@ -227,6 +227,7 @@ func confirmReplace(ctx context.Context, branch string, tip *object.Commit) erro
 	subject, _, _ := strings.Cut(tip.Message, "\n")
 	last := fmt.Sprintf("%s %q by %s <%s>", tip.Hash.String()[:8], subject, tip.Author.Name, tip.Author.Email)
 	if !stdinIsTerminal() {
+		failure.MarkNotAFailure()
 		return fmt.Errorf("the last commit on branch %s is %s, and there's no terminal to ask if this run may "+
 			"replace its changes: run this in a terminal, or merge or close its pull request and delete the "+
 			"branch, then run this again", branch, last)
@@ -240,6 +241,7 @@ func confirmReplace(ctx context.Context, branch string, tip *object.Commit) erro
 		return fmt.Errorf("asking whether to replace the last commit on branch %s: %w", branch, err)
 	}
 	if !replace {
+		failure.MarkNotAFailure()
 		return fmt.Errorf("kept %s on branch %s: merge or close its pull request and delete the branch, "+
 			"then run this again", last, branch)
 	}

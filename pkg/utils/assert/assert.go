@@ -15,9 +15,14 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 )
 
-// Panics if the given error isn't nil.
+// AssertErrNil ends the run when err isn't nil. That's a failure, except for Ctrl+C at a question,
+// which ends it with 130 and without a failure report.
 func AssertErrNil(ctx context.Context, err error, customErrorMessage string, attributes ...any) {
 	if err == nil {
+		return
+	}
+	if errors.Is(err, huh.ErrUserAborted) {
+		failure.ExitWith(err)
 		return
 	}
 
@@ -56,15 +61,10 @@ func AssertConsent(ctx context.Context, value bool, errorMessage string, attribu
 	Assert(ctx, value, errorMessage, attributes...)
 }
 
-// AssertAsked is AssertErrNil for the error from asking the user a question. Ctrl+C ends the run
-// with 130, and a question that couldn't be asked, like without a terminal, isn't a failure
-// either: neither gives a failure report.
+// AssertAsked is AssertErrNil for the error from asking the user a question. One that couldn't be
+// asked, like without a terminal, isn't a failure either, so there's no failure report.
 func AssertAsked(ctx context.Context, err error, customErrorMessage string, attributes ...any) {
 	if err == nil {
-		return
-	}
-	if errors.Is(err, huh.ErrUserAborted) {
-		failure.ExitWith(err)
 		return
 	}
 	failure.MarkNotAFailure()
