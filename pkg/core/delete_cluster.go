@@ -593,16 +593,19 @@ type deletionPrompt struct {
 
 	// The answer that keeps it. Empty means "No, keep it".
 	negative string
+
+	// defaultYes puts the cursor on yes. It's for what the operator only needed for the run.
+	defaultYes bool
 }
 
-// Defaults to no.
+// Defaults to no, unless the prompt says otherwise.
 func askToDelete(prompt deletionPrompt) (bool, error) {
 	negative := prompt.negative
 	if negative == "" {
 		negative = "No, keep it"
 	}
 
-	agreed := false
+	agreed := prompt.defaultYes
 	confirm := ui.NewConfirm().
 		Title(prompt.question).
 		Affirmative(prompt.affirmative).
