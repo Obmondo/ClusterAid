@@ -365,6 +365,6 @@ func (s recoveryScope) planLines(plan recoveryPlan, skipPRWorkflow bool, now tim
 
 // printOverview shows where everything comes back from, before the first question.
 func (s recoveryScope) printOverview() {
-	fmt.Println(ui.Heading("Disaster recovery") + ": rebuild " + config.ParsedGeneralConfig.Cluster.Name + " from its backups\n")
+	fmt.Println(ui.Heading("Rebuild "+config.ParsedGeneralConfig.Cluster.Name) + " from its backups\n")
 	fmt.Println(strings.Join(s.overviewLines(ui.TerminalWidth()), "\n") + "\n")
 }

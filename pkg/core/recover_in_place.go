@@ -61,7 +61,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	if err != nil {
 		stop(ctx, "Couldn't connect to the running cluster, which a restore in place needs: "+err.Error()+". "+
 			"Nothing was changed. If it's only reachable over NetBird, connect to NetBird first. "+
-			"If it's gone, run recover again and pick Disaster recovery.")
+			"If it's gone, run recover again and pick \"The whole cluster\".")
 		return
 	}
 	defer disconnect()
@@ -708,7 +708,7 @@ func restoreStoppedReport(failed databaseRestore, state databaseState, err error
 		fmt.Fprintf(report, "\n  The %s database hasn't been looked at in this run.", restore.Instance)
 	}
 	fmt.Fprintf(report, "\n  kubeaid-config still has the recovery settings. Fix the cause, then run `%s` again and pick "+
-		"Restore in place: it carries on from here, or lets you choose the restore points again.", rerunCommand())
+		"\"Databases only\": it carries on from here, or lets you choose the restore points again.", rerunCommand())
 
 	unsafe := waiting
 	if state == databaseUntouched {

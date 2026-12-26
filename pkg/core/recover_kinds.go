@@ -48,16 +48,16 @@ type recoverKindChoice struct {
 func recoverKindChoices() []recoverKindChoice {
 	return []recoverKindChoice{
 		{
-			kind: recoverKindDisasterRecovery, name: "Disaster recovery",
-			detail: "it's gone; rebuild it from backups", refusal: recoverRefusal,
+			kind: recoverKindDisasterRecovery, name: "The whole cluster",
+			detail: "it's gone: rebuild it from backups", refusal: recoverRefusal,
 		},
 		{
-			kind: recoverKindRestoreInPlace, name: "Restore in place",
-			detail: "it runs; restore some databases", refusal: restoreInPlaceRefusal, needsCluster: true,
+			kind: recoverKindRestoreInPlace, name: "Databases only",
+			detail: "on the running cluster", refusal: restoreInPlaceRefusal, needsCluster: true,
 		},
 		{
-			kind: recoverKindDrill, name: "Drill",
-			detail: "test the backups on a throwaway copy", refusal: drillRefusal,
+			kind: recoverKindDrill, name: "Nothing, just test",
+			detail: "try the backups on a throwaway copy", refusal: drillRefusal,
 		},
 	}
 }
@@ -149,13 +149,13 @@ func recoverKindQuestion(offered []recoverKindChoice, clusterAnswers bool, picke
 		options = append(options, huh.NewOption(fmt.Sprintf("%-19s %s", choice.name, choice.detail), choice.kind))
 	}
 
-	title := "What do you need?   (the cluster doesn't answer)"
+	title := "What do you want to recover?   (the cluster doesn't answer)"
 	if clusterAnswers {
-		title = "What do you need?   (the cluster answers)"
+		title = "What do you want to recover?   (the cluster answers)"
 	}
 	description := ""
 	if !slices.ContainsFunc(offered, func(c recoverKindChoice) bool { return c.kind == recoverKindDisasterRecovery }) {
-		description = "Disaster recovery doesn't work on this cluster yet:\n--kind disaster-recovery says why."
+		description = "Rebuilding the whole cluster doesn't work here yet:\n--kind disaster-recovery says why."
 	}
 	return huh.NewSelect[recoverKind]().
 		Title(title).
