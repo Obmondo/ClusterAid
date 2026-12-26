@@ -145,6 +145,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		bootstrapArgs.BeforeAppSync = restoreNewestVeleroBackup
 	}
 
+	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
 	if len(plan.Databases) > 0 {
 		if err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "recovery settings", recoverySettings(plan)); err != nil {
 			stop(ctx, "Couldn't commit the recovery settings to kubeaid-config: "+err.Error())
@@ -156,13 +157,24 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 			return
 		}
 		bootstrapArgs.AfterAppsUp = func(ctx context.Context) {
-			err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", backToNormal(plan))
+			err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finish())
 			assert.AssertErrNil(ctx, err, "Failed committing kubeaid-config back to normal")
+		}
+		bootstrapArgs.WaitForDatabase = func(ctx context.Context, clusterClient client.Client, instance string) (bool, error) {
+			back, err := run.afterAppSync(ctx, clusterClient, instance)
+			if err != nil {
+				stop(ctx, run.stoppedRebuildReport(instance, err))
+			}
+			return back, err
 		}
 	}
 
 	// Bootstrap the new cluster, putting the keys in before the sealed-secrets controller starts.
 	bootstrapClusterFn(ctx, bootstrapArgs)
+	if len(run.left) > 0 {
+		run.endWithout(ctx, run.leftAfterRebuildReport())
+		return
+	}
 
 	slog.InfoContext(ctx, "Cluster recovered successfully 🎊")
 }

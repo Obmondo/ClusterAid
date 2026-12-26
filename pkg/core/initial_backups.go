@@ -22,7 +22,9 @@ import (
 // something to restore before the first nightly run.
 type initialBackup struct {
 	description string
-	take        func(ctx context.Context, clusterClient client.Client) error
+	// database is the instance it backs up, or empty for the other backups.
+	database string
+	take     func(ctx context.Context, clusterClient client.Client) error
 }
 
 // initialBackups lists the backups this cluster has: Velero only where ClusterAid renders it,
@@ -52,12 +54,14 @@ func initialBackups() []initialBackup {
 		backups = append(backups,
 			initialBackup{
 				description: database.instance + " database base backup",
+				database:    database.instance,
 				take: func(ctx context.Context, clusterClient client.Client) error {
 					return createCNPGBackup(ctx, clusterClient, database.namespace, database.instance)
 				},
 			},
 			initialBackup{
 				description: database.instance + " database dump",
+				database:    database.instance,
 				take:        triggerCRONJob(database.namespace, database.instance+"-pgsql-logical-backup"),
 			},
 		)

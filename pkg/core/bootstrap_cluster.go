@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,6 +43,36 @@ type BootstrapClusterArgs struct {
 	// is still reachable from this machine.
 	BeforeAppSync func(ctx context.Context, clusterClient client.Client)
 	AfterAppsUp   func(ctx context.Context)
+	// WaitForDatabase waits for the database an app starts on, once the app has synced. It reports
+	// false when the operator goes on without that database.
+	WaitForDatabase func(ctx context.Context, clusterClient client.Client, instance string) (back bool, err error)
+}
+
+// databaseWaits runs WaitForDatabase before an app's after-sync hook, and remembers the databases
+// the operator goes on without.
+type databaseWaits struct {
+	wait    func(ctx context.Context, clusterClient client.Client, instance string) (back bool, err error)
+	missing []string
+}
+
+// before returns hook with the wait in front. Without its database, the app can't do what hook waits for.
+func (w *databaseWaits) before(
+	hook func(context.Context) error, clusterClient client.Client, instance string,
+) func(context.Context) error {
+	if w.wait == nil {
+		return hook
+	}
+	return func(ctx context.Context) error {
+		back, err := w.wait(ctx, clusterClient, instance)
+		if err != nil {
+			return err
+		}
+		if !back {
+			w.missing = append(w.missing, instance)
+			return nil
+		}
+		return hook(ctx)
+	}
 }
 
 func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
@@ -147,6 +178,7 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	// cert was issued. orderedApps makes that sequence explicit instead
 	// of leaning on the alphabetical order ArgoCD's List returns.
 	bar.Describe("Syncing ArgoCD applications")
+	databases := &databaseWaits{wait: args.WaitForDatabase}
 	var orderedApps []kubernetes.AppSyncStep
 	if config.VPNClusterEnabled() && globals.CloudProviderName == constants.CloudProviderHetzner {
 		// ccm-hcloud manages LoadBalancers for HCloud nodes and must be up before
@@ -189,12 +221,12 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 		if config.ManagedKeycloakEnabled() {
 			orderedApps = append(orderedApps, kubernetes.AppSyncStep{
 				Name:      constants.ArgoCDAppKeycloakx,
-				AfterSync: keycloakxAfterSync(mainClusterClient),
+				AfterSync: databases.before(keycloakxAfterSync(mainClusterClient), mainClusterClient, constants.PostgresInstanceKeycloak),
 			})
 		}
 		orderedApps = append(orderedApps, kubernetes.AppSyncStep{
 			Name:      constants.ArgoCDAppNetbird,
-			AfterSync: netbirdAfterSync(mainClusterClient),
+			AfterSync: databases.before(netbirdAfterSync(mainClusterClient), mainClusterClient, constants.PostgresInstanceNetBird),
 		})
 	}
 	err = kubernetes.SyncAllArgoCDApps(ctx, args.SkipMonitoringSetup, orderedApps)
@@ -203,6 +235,9 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	if backups := initialBackups(); len(backups) > 0 {
 		bar.Describe("Creating initial backups")
 		for _, backup := range backups {
+			if slices.Contains(databases.missing, backup.database) {
+				continue
+			}
 			release := bar.InProgress("Starting the first " + backup.description)
 			err := backup.take(ctx, mainClusterClient)
 			release()
@@ -229,11 +264,13 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	// surface on first user login — long after clusteraid has exited
 	// and DisableControlPlaneLBPublicInterface has cut off the easy
 	// debug path. No-op on non-VPN clusters.
-	assert.AssertErrNil(
-		ctx,
-		verifyVPNClusterEndpoints(ctx),
-		"VPN cluster endpoint verification failed",
-	)
+	if len(databases.missing) == 0 {
+		assert.AssertErrNil(
+			ctx,
+			verifyVPNClusterEndpoints(ctx),
+			"VPN cluster endpoint verification failed",
+		)
+	}
 
 	if args.AfterAppsUp != nil {
 		bar.Describe("Putting kubeaid-config back to normal")
@@ -242,6 +279,11 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 
 	// Interactive prompts below need clean stdout.
 	bar.Finish()
+
+	// What follows needs Keycloak and NetBird, and ends with the API reachable only over NetBird.
+	if len(databases.missing) > 0 {
+		return
+	}
 
 	// NetBird API-key gate — see netbird.AwaitOperatorToken. When the operator
 	// defers, skip lockdown + the LB disable: without a mesh key they'd have
