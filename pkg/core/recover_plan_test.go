@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3Types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/charmbracelet/huh"
 	goGit "github.com/go-git/go-git/v5"
 	gitObject "github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
@@ -122,7 +124,7 @@ func TestTakeDatabaseInventory(t *testing.T) {
 	modified := func(value string) time.Time { return mustUTC(t, value) }
 	bucket := &fakeBucket{objects: map[string]fakeObject{
 		"cnpg/keycloak/revision-2/base/20261220T020000/backup.info": {body: backupInfo("DONE", "2026-12-20 02:00:30+00:00")},
-		"cnpg/keycloak/revision-2/base/20261221T020000/backup.info": {body: backupInfo("DONE", "2026-12-21 02:00:30+00:00")},
+		"cnpg/keycloak/revision-2/base/20261221T020000/backup.info": {body: backupInfo("DONE", "2026-12-21 02:00:30.25+00:00")},
 		"cnpg/keycloak/revision-2/base/20261222T020000/backup.info": {body: backupInfo("FAILED", "2026-12-22 02:00:30+00:00")},
 		"cnpg/keycloak/revision-2/base/20261221T020000/data.tar":    {},
 		"cnpg/keycloak/revision-2/wals/0000000100000000/01.gz":      {modified: modified("2026-12-21T09:00:00Z")},
@@ -138,7 +140,8 @@ func TestTakeDatabaseInventory(t *testing.T) {
 	keycloak := inventories[0]
 	assert.Equal(t, constants.PostgresInstanceKeycloak, keycloak.instance)
 	assert.Equal(t, 2, keycloak.Revision)
-	assert.Equal(t, 2, keycloak.BaseBackups, "the failed backup doesn't count")
+	assert.Equal(t, []time.Time{mustUTC(t, "2026-12-21T02:00:31Z"), mustUTC(t, "2026-12-20T02:00:30Z")}, keycloak.BaseBackups,
+		"newest first, in whole seconds no earlier than the backup's end, without the failed one")
 	assert.Equal(t, mustUTC(t, "2026-12-20T02:00:30Z"), keycloak.Earliest)
 	assert.Equal(t, mustUTC(t, "2026-12-23T10:41:07Z"), keycloak.Latest, "the newest WAL in its own folder")
 
@@ -152,7 +155,7 @@ func restorableInventory(t *testing.T) databaseInventory {
 	return databaseInventory{
 		backedUpDatabase: backedUpDatabase{constants.PostgresInstanceKeycloak, constants.NamespaceKeycloak},
 		Revision:         2,
-		BaseBackups:      2,
+		BaseBackups:      []time.Time{mustUTC(t, "2026-12-21T02:00:30Z"), mustUTC(t, "2026-12-20T02:00:30Z")},
 		Earliest:         mustUTC(t, "2026-12-20T02:00:30Z"),
 		Latest:           mustUTC(t, "2026-12-23T10:41:07Z"),
 	}
@@ -170,6 +173,112 @@ func TestParseTargetTime(t *testing.T) {
 
 	_, err = parseTargetTime("23/12/2026", inventory)
 	require.ErrorContains(t, err, "YYYY-MM-DD HH:MM:SS")
+}
+
+// focusedView is a question as the operator sees it before pressing a key.
+func focusedView[T comparable](question *huh.Select[T]) string {
+	question.Focus()
+	return question.View()
+}
+
+func databaseWithoutBackup() databaseInventory {
+	return databaseInventory{
+		backedUpDatabase: backedUpDatabase{constants.PostgresInstanceNetBird, constants.NamespaceNetBird}, Revision: 1,
+	}
+}
+
+func TestRestorePointQuestion(t *testing.T) {
+	now := mustUTC(t, "2026-12-23T10:43:00Z")
+	view := func(inventory databaseInventory) string {
+		var picked restorePoint
+		return focusedView(restorePointQuestion(inventory, now, &picked))
+	}
+
+	t.Run("lists every restore point", func(t *testing.T) {
+		got := view(restorableInventory(t))
+		for _, want := range []string{
+			"Restore it to which point?   (times in UTC)",
+			"> Latest          23 Dec 10:41   1 minute ago",
+			"  Backup          21 Dec 02:00   2 days ago",
+			"  Backup          20 Dec 02:00   3 days ago",
+			"  Another time…   any second since 20 Dec 02:00",
+			"  Start empty     its data is lost",
+		} {
+			assert.Contains(t, got, want)
+		}
+	})
+
+	t.Run("lists only the newest backups", func(t *testing.T) {
+		inventory := restorableInventory(t)
+		inventory.BaseBackups = nil
+		for day := range 30 {
+			inventory.BaseBackups = append(inventory.BaseBackups, now.AddDate(0, 0, -day))
+		}
+		got := view(inventory)
+		assert.Contains(t, got, "The 7 newest of 30 backups.")
+		assert.Equal(t, 7, strings.Count(got, "  Backup   "))
+		assert.Contains(t, got, "17 Dec 10:43")
+		assert.Contains(t, got, "Start empty")
+	})
+
+	t.Run("offers only an empty start without a backup", func(t *testing.T) {
+		got := view(databaseWithoutBackup())
+		assert.Contains(t, got, "There's no finished backup in cnpg/netbird/revision-1.")
+		assert.Contains(t, got, "> Start empty")
+		assert.NotContains(t, got, "Latest")
+	})
+}
+
+func TestDatabaseHeading(t *testing.T) {
+	assert.Equal(t, "Database 1 of 2\n\n  KEYCLOAK    logins and users\n",
+		databaseHeading(restorableInventory(t).backedUpDatabase, 1, 2))
+}
+
+func TestLatestPointLines(t *testing.T) {
+	lines := latestPointLines([]databaseInventory{restorableInventory(t), databaseWithoutBackup()}, mustUTC(t, "2026-12-23T10:43:00Z"))
+	assert.Equal(t, []string{
+		"  DATABASE    LATEST POINT (UTC)",
+		"  keycloak    23 Dec 10:41   1 minute ago",
+		"  netbird     no backup: starts empty",
+	}, lines)
+}
+
+func TestLatestQuestion(t *testing.T) {
+	restorable := restorableInventory(t)
+	for _, test := range []struct {
+		name        string
+		inventories []databaseInventory
+		want        []string
+	}{
+		{"one", []databaseInventory{restorable}, []string{"Restore it to its latest", "> Yes, to the latest", "No, choose a point"}},
+		{"both", []databaseInventory{restorable, restorable}, []string{"Restore both", "> Yes, both to the latest", "No, choose for each database"}},
+		{"one without a backup", []databaseInventory{restorable, databaseWithoutBackup()}, []string{"what has a backup", "> Yes, and start the rest empty", "No, choose"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var choice latestChoice
+			got := focusedView(latestQuestion(test.inventories, &choice))
+			for _, want := range test.want {
+				assert.Contains(t, got, want)
+			}
+		})
+	}
+}
+
+func TestAgo(t *testing.T) {
+	for _, test := range []struct {
+		age  time.Duration
+		want string
+	}{
+		{-time.Minute, "just now"},
+		{30 * time.Second, "just now"},
+		{time.Minute, "1 minute ago"},
+		{59 * time.Minute, "59 minutes ago"},
+		{time.Hour, "1 hour ago"},
+		{47 * time.Hour, "1 day ago"},
+		{72 * time.Hour, "3 days ago"},
+	} {
+		assert.Equal(t, test.want, ago(test.age))
+	}
 }
 
 func TestNewRecoveryPlanWithYes(t *testing.T) {
@@ -191,21 +300,55 @@ func TestNewRecoveryPlanWithYes(t *testing.T) {
 	assert.Equal(t, 2, plan.Databases[1].NewRevision, "an empty database needs an empty folder too")
 }
 
-func TestNewRecoveryPlanAsks(t *testing.T) {
-	useRecoveryConfig(t, "42.1.0")
-	saved := askDatabaseRestore
-	t.Cleanup(func() { askDatabaseRestore = saved })
-	target := mustUTC(t, "2026-12-23T09:00:00Z")
-	askDatabaseRestore = func(inventory databaseInventory) (databaseRestore, error) {
+// stubDatabaseQuestions answers the question for all databases at once with allToLatest, and each
+// database's own with a point in time. It returns which databases were asked about.
+func stubDatabaseQuestions(t *testing.T, allToLatest bool, target time.Time) *[]string {
+	t.Helper()
+	savedAll, savedEach := askAllToLatest, askDatabaseRestore
+	t.Cleanup(func() { askAllToLatest, askDatabaseRestore = savedAll, savedEach })
+	asked := &[]string{}
+	askAllToLatest = func([]databaseInventory) (bool, error) {
+		*asked = append(*asked, "all")
+		return allToLatest, nil
+	}
+	askDatabaseRestore = func(inventory databaseInventory, number, total int) (databaseRestore, error) {
+		*asked = append(*asked, fmt.Sprintf("%s %d of %d", inventory.instance, number, total))
 		restore := newDatabaseRestore(inventory, restoreAtTime)
 		restore.TargetTime = &target
 		return restore, nil
 	}
+	return asked
+}
 
-	plan, err := newRecoveryPlan([]databaseInventory{restorableInventory(t)}, false)
-	require.NoError(t, err)
-	assert.Equal(t, &target, plan.Databases[0].TargetTime)
-	assert.Contains(t, strings.Join(planBoxLines(plan), "\n"), "point in time, as of 2026-12-23 09:00:00 UTC · new backups: revision 3")
+func TestNewRecoveryPlanAsks(t *testing.T) {
+	useRecoveryConfig(t, "42.1.0")
+	target := mustUTC(t, "2026-12-23T09:00:07Z")
+	both := []databaseInventory{restorableInventory(t), databaseWithoutBackup()}
+
+	t.Run("all to the latest", func(t *testing.T) {
+		asked := stubDatabaseQuestions(t, true, target)
+		plan, err := newRecoveryPlan(both, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"all"}, *asked)
+		assert.Equal(t, restoreLatest, plan.Databases[0].Restore)
+		assert.Equal(t, restoreEmpty, plan.Databases[1].Restore)
+	})
+
+	t.Run("each database", func(t *testing.T) {
+		asked := stubDatabaseQuestions(t, false, target)
+		plan, err := newRecoveryPlan(both, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"all", "keycloak 1 of 2", "netbird 2 of 2"}, *asked)
+		assert.Equal(t, &target, plan.Databases[0].TargetTime)
+		assert.Contains(t, strings.Join(planBoxLines(plan), "\n"), "KEYCLOAK  back to 23 Dec 09:00:07 UTC")
+	})
+
+	t.Run("nothing to restore", func(t *testing.T) {
+		asked := stubDatabaseQuestions(t, true, target)
+		_, err := newRecoveryPlan([]databaseInventory{databaseWithoutBackup()}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"netbird 1 of 1"}, *asked)
+	})
 }
 
 func TestDatabaseRecoveryRefusal(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,7 +154,7 @@ func TestKubeAidChartsDatabaseRecovery(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(valuesFile, values, 0o600))
 
-			restore := newDatabaseRestore(databaseInventory{backedUpDatabase: app.database, Revision: 3, BaseBackups: 1}, restoreAtTime)
+			restore := newDatabaseRestore(databaseInventory{backedUpDatabase: app.database, Revision: 3, BaseBackups: []time.Time{target}}, restoreAtTime)
 			restore.TargetTime = &target
 			plan := recoveryPlan{Cluster: "demo-cluster", Kind: "disaster-recovery", Databases: []databaseRestore{restore}}
 			cluster := "Cluster/" + app.database.instance + "-pgsql"
