@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
@@ -44,6 +45,7 @@ func checkingProviderVersions(t *testing.T, on bool) {
 func TestCheckKubeAidCanRun(t *testing.T) {
 	ctx := context.Background()
 	checkingProviderVersions(t, true)
+	builtIn := compatibility.MustLoad().KubeAid
 
 	t.Run("a KubeAid that can run it", func(t *testing.T) {
 		err := checkKubeAidCanRun(ctx, kubeAidCheck{
@@ -59,8 +61,8 @@ func TestCheckKubeAidCanRun(t *testing.T) {
 			Provider: constants.CloudProviderAWS, K8sVersion: "v1.37.4", KubePrometheus: "v0.19.0",
 		})
 		require.EqualError(t, err, "KubeAid 39.0.0 pins Cluster API v1.11.11, which stops below Kubernetes v1.35, "+
-			"the oldest this clusteraid runs : set forks.kubeaid.version to a newer KubeAid release, like 42.0.0 "+
-			"(Cluster API v1.13.8)", "no cluster.k8sVersion helps : KubeAid 39.0.0's v1.11 stops at v1.34")
+			"the oldest this clusteraid runs : set forks.kubeaid.version to a newer KubeAid release, like "+
+			builtIn.Release+" (Cluster API "+builtIn.ClusterAPI+")", "no cluster.k8sVersion helps : KubeAid 39.0.0's v1.11 stops at v1.34")
 	})
 
 	t.Run("a Cluster API refuses a Kubernetes newer than it supports", func(t *testing.T) {
