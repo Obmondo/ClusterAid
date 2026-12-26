@@ -52,3 +52,11 @@ spec:
       namespace: argocd
       jqPathExpressions:
         - '.metadata.labels."argocd.argoproj.io/instance"'
+    # create-token lists the kubeaid-agent tokens under the AppProject's roles, and git doesn't
+    # have them. This keeps the App Synced. A sync that applies the AppProject still drops them
+    # from spec, but ArgoCD checks tokens against status.jwtTokensByRole, which it keeps.
+    - group: argoproj.io
+      kind: AppProject
+      name: kubeaid
+      jqPathExpressions:
+        - .spec.roles[]?.jwtTokens

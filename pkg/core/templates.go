@@ -4,10 +4,14 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"embed"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 
@@ -19,8 +23,10 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	corenetbird "github.com/Obmondo/clusteraid/pkg/core/netbird"
 	"github.com/Obmondo/clusteraid/pkg/globals"
+	"github.com/Obmondo/clusteraid/pkg/utils"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
+	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 )
 
 //go:embed templates/*
@@ -150,6 +156,20 @@ type TemplateValues struct {
 	// sealed-secret templates.
 	ObmondoCertFileContents string
 	ObmondoKeyFileContents  string
+
+	// ObmondoMonitoring mirrors config.ObmondoIntegrationEnabled. Gates the
+	// kubeaid-agent role on the kubeaid AppProject in values-argocd.
+	ObmondoMonitoring bool
+
+	// KubeAidAppProjectTakesRoles reports whether the pinned KubeAid's argo-cd
+	// chart takes kubeaidAppProject.roles. Without it, values-argocd turns the
+	// chart's AppProject off and ships a copy that has the role.
+	KubeAidAppProjectTakesRoles bool
+
+	// ArgoCDProjectRoleToken is the kubeaid-agent project JWT, sealed into
+	// sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml by
+	// sealProjectRoleToken after InstallAndSetupArgoCD issues (or reuses) it.
+	ArgoCDProjectRoleToken string
 
 	// KeycloakAdminPassword is the plaintext password templated into
 	// the keycloak-admin SealedSecret. Populated only when
@@ -376,6 +396,9 @@ func getTemplateValues(ctx context.Context) *TemplateValues {
 	// validateConfigs — re-read here to fail with context if they became
 	// unreadable between parse and render.
 	if config.ObmondoIntegrationEnabled() {
+		templateValues.ObmondoMonitoring = true
+		templateValues.KubeAidAppProjectTakesRoles = kubeAidAppProjectTakesRoles(ctx, utils.GetKubeAidDir())
+
 		obmondo := config.ParsedGeneralConfig.Obmondo
 
 		cn, certErr := cert.ReadCN(obmondo.CertPath)
@@ -983,4 +1006,23 @@ func getEmbeddedSecretTemplateNames() []string {
 	}
 
 	return embeddedTemplateNames
+}
+
+// kubeAidAppProjectTakesRoles reports whether the argo-cd chart in the KubeAid clone at
+// kubeAidDir renders kubeaidAppProject.roles. That clone is checked out at forks.kubeaid.version,
+// the revision ArgoCD installs the chart from.
+func kubeAidAppProjectTakesRoles(ctx context.Context, kubeAidDir string) bool {
+	templatePath := path.Join(kubeAidDir, "argocd-helm-charts/argo-cd/templates/appproject-kubeaid.yaml")
+	content, err := os.ReadFile(templatePath)
+	switch {
+	// The bare-metal provider renders its KubeOne config before KubeAid is cloned. The copy
+	// works with every KubeAid version.
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	case err != nil:
+		slog.WarnContext(ctx, "Couldn't read KubeAid's kubeaid AppProject template; shipping a copy with the kubeaid-agent role",
+			slog.String("path", templatePath), logger.Error(err))
+		return false
+	}
+	return bytes.Contains(content, []byte(".Values.kubeaidAppProject.roles"))
 }

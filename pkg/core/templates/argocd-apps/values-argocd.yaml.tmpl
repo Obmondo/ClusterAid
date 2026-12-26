@@ -1,10 +1,66 @@
 ---
-{{- if (gt (len .ExtraKnownHosts) 0) }}
+{{- /* With the Obmondo integration on, the kubeaid AppProject's kubeaid-agent
+       role lives in git, so an Argo CD sync doesn't remove it. KubeAid
+       releases whose argo-cd chart takes kubeaidAppProject.roles get only the
+       role. Older ones get the chart's AppProject turned off and a copy with
+       the role in extraObjects. Both role blocks below must match each other
+       and upsertProjectRole in pkg/utils/kubernetes/argo.go. The role's token
+       is sealed separately, in
+       sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml. */}}
+{{- $copyAppProject := and .ObmondoMonitoring (not .KubeAidAppProjectTakesRoles) }}
+{{- if .ObmondoMonitoring }}
+kubeaidAppProject:
+{{- if .KubeAidAppProjectTakesRoles }}
+  roles:
+    - name: kubeaid-agent
+      description: Role kubeaid-agent to perform necessary operations via KubeAid Agent
+      groups:
+        - kubeaid-agent
+      policies:
+        - p, proj:kubeaid:kubeaid-agent, applications, get, kubeaid/*, allow
+        - p, proj:kubeaid:kubeaid-agent, applications, sync, kubeaid/*, allow
+{{- else }}
+  enabled: false
+{{- end }}
+{{- end }}
+{{- if or (gt (len .ExtraKnownHosts) 0) $copyAppProject }}
 argo-cd:
+{{- if gt (len .ExtraKnownHosts) 0 }}
   configs:
     ssh:
       extraHosts: |
 {{- range $i, $extraKnownHost := $.ExtraKnownHosts }}
 {{- $extraKnownHost | nindent 8 }}
+{{- end }}
+{{- end }}
+{{- if $copyAppProject }}
+  extraObjects:
+    - apiVersion: argoproj.io/v1alpha1
+      kind: AppProject
+      metadata:
+        name: kubeaid
+        namespace: argocd
+      spec:
+        description: A list of Kubeaid ArgoCD applications
+        clusterResourceWhitelist:
+          - group: '*'
+            kind: '*'
+        destinations:
+          - name: '*'
+            namespace: '*'
+            server: '*'
+        namespaceResourceWhitelist:
+          - group: '*'
+            kind: '*'
+        sourceRepos:
+          - '*'
+        roles:
+          - name: kubeaid-agent
+            description: Role kubeaid-agent to perform necessary operations via KubeAid Agent
+            groups:
+              - kubeaid-agent
+            policies:
+              - p, proj:kubeaid:kubeaid-agent, applications, get, kubeaid/*, allow
+              - p, proj:kubeaid:kubeaid-agent, applications, sync, kubeaid/*, allow
 {{- end }}
 {{- end }}

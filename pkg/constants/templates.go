@@ -456,6 +456,11 @@ var (
 	// spec.template.data through Go templating. Included whenever
 	// obmondo.monitoring is true.
 	AlertmanagerMainTemplateName = "sealed-secrets/monitoring/alertmanager-main.yaml.tmpl"
+
+	// Argo CD project-role JWT for kubeaid-agent. Not part of the regular
+	// render: the token exists only after InstallAndSetupArgoCD, and
+	// SetupCluster seals this one file then.
+	ArgoCDProjectRoleSecretTemplateName = "sealed-secrets/obmondo/argocd-project-role-kubeaid-agent.yaml.tmpl"
 )
 
 // Config template names.
