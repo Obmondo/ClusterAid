@@ -69,6 +69,10 @@ func CheckoutToDefaultBranchAndFetchUpdates(ctx context.Context,
 	if err != nil && !errors.Is(err, goGit.NoErrAlreadyUpToDate) {
 		assert.AssertErrNil(ctx, err, "Failed fetching latest changes")
 	}
+
+	// The fetch moves only the branch: without this, a commit made straight on it would undo what was
+	// fetched.
+	removeUnstagedChanges(ctx, repo, workTree)
 	slog.InfoContext(ctx, "Fetched latest changes")
 }
 
