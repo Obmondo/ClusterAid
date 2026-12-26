@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	k3dConfigTypes "github.com/k3d-io/k3d/v5/pkg/config/v1alpha5"
+	k3dRuntimeErrors "github.com/k3d-io/k3d/v5/pkg/runtimes/errors"
 	k3dTypes "github.com/k3d-io/k3d/v5/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,8 +60,13 @@ type fakeK3DRuntime struct {
 	clusterCreateErr error
 	clusterDeleteErr error
 
+	clusterStartErr error
+	stopped         bool
+	state           createState
+
 	createCalled     bool
 	deleteCalled     bool
+	startCalled      bool
 	createConfigPath string
 	deletedName      string
 
@@ -83,6 +89,15 @@ func (f *fakeK3DRuntime) ClusterDelete(_ context.Context, name string) error {
 	f.deleteCalled = true
 	f.deletedName = name
 	return f.clusterDeleteErr
+}
+
+func (f *fakeK3DRuntime) CreateState(_ context.Context, _ string) (createState, error) {
+	return f.state, nil
+}
+
+func (f *fakeK3DRuntime) ClusterStart(_ context.Context, _ string) (bool, error) {
+	f.startCalled = true
+	return f.stopped, f.clusterStartErr
 }
 
 func (f *fakeK3DRuntime) WriteKubeconfig(_ context.Context, clusterName string, outputPath string) error {
@@ -123,8 +138,15 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 		clusterListErr     error
 		clusterCreateErr   error
 		writeKubeconfigErr error
+		clusterStartErr    error
+		stopped            bool
+		state              createState
+		// terminal and recreate answer the question for a cluster without its load balancer.
+		terminal, recreate bool
+		wantDeleteCalled   bool
 		configPathOverride string
 		wantCreateCalled   bool
+		wantStartCalled    bool
 		wantErr            bool
 		wantInConfig       []string
 		wantNoConfigFile   bool
@@ -145,6 +167,48 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 				{Name: "test-cluster"},
 			},
 			wantCreateCalled: false,
+			wantStartCalled:  true,
+		},
+		{
+			// An earlier run stopped while creating it: its nodes are started, not recreated.
+			name:            "existing cluster with stopped nodes — starts them",
+			clusters:        []*k3dTypes.Cluster{{Name: "test-cluster"}},
+			stopped:         true,
+			wantStartCalled: true,
+		},
+		{
+			// A create stopped part way: no server, or a load balancer never configured.
+			name:             "half-created cluster — deleted, then created",
+			state:            createStopped,
+			wantDeleteCalled: true,
+			wantCreateCalled: true,
+		},
+		{
+			// It may be a finished cluster whose load balancer container was removed.
+			name:    "no load balancer, no terminal to ask on — kept",
+			state:   createNoLoadBalancer,
+			wantErr: true,
+		},
+		{
+			name:     "no load balancer, the operator keeps it",
+			state:    createNoLoadBalancer,
+			terminal: true,
+			wantErr:  true,
+		},
+		{
+			name:             "no load balancer, the operator says delete it — deleted, then created",
+			state:            createNoLoadBalancer,
+			terminal:         true,
+			recreate:         true,
+			wantDeleteCalled: true,
+			wantCreateCalled: true,
+		},
+		{
+			name:            "existing cluster that won't start — error, nothing deleted",
+			clusters:        []*k3dTypes.Cluster{{Name: "test-cluster"}},
+			clusterStartErr: fmt.Errorf("server didn't come up"),
+			wantStartCalled: true,
+			wantErr:         true,
 		},
 		{
 			name: "cluster exists among multiple — skips creation",
@@ -242,7 +306,14 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 				clusterListErr:     tc.clusterListErr,
 				clusterCreateErr:   tc.clusterCreateErr,
 				writeKubeconfigErr: tc.writeKubeconfigErr,
+				clusterStartErr:    tc.clusterStartErr,
+				stopped:            tc.stopped,
+				state:              tc.state,
 			}
+			origTerminal, origAsk := stdinIsTerminal, askToRecreate
+			t.Cleanup(func() { stdinIsTerminal, askToRecreate = origTerminal, origAsk })
+			stdinIsTerminal = func() bool { return tc.terminal }
+			askToRecreate = func(string) (bool, error) { return tc.recreate, nil }
 
 			// Override fixControlPlaneNodeLabelsFn to avoid needing a real cluster.
 			origFixFn := fixControlPlaneNodeLabelsFn
@@ -258,6 +329,10 @@ func TestCreateK3DClusterWithParams(t *testing.T) {
 
 			err := createK3DClusterWithParams(context.Background(), "test-cluster", params)
 			assert.Equal(t, tc.wantCreateCalled, rt.createCalled)
+			assert.Equal(t, tc.wantDeleteCalled, rt.deleteCalled, "only a half-created cluster is deleted")
+			if tc.wantStartCalled {
+				assert.True(t, rt.startCalled)
+			}
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -674,4 +749,57 @@ func TestGenerateK3DClusterConfigFileBindsTheBYOHAPI(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(contents, &k3dConfig))
 	assert.Equal(t, "10.97.0.1", k3dConfig.ExposeAPI.HostIP)
 	assert.Equal(t, "6550", k3dConfig.ExposeAPI.HostPort)
+}
+
+// Only a create that never finished is deleted : on Local the cluster is the user's own.
+func TestCreateStateOf(t *testing.T) {
+	node := func(role k3dTypes.Role) *k3dTypes.Node { return &k3dTypes.Node{Role: role} }
+	// As k3d returns it : the runtime's error, wrapped twice.
+	lbNotWritten := fmt.Errorf("runtime failed to read loadbalancer config: %w",
+		fmt.Errorf("could not find the file: %w", k3dRuntimeErrors.ErrRuntimeFileNotFound))
+
+	serverAndLB := []*k3dTypes.Node{node(k3dTypes.ServerRole), node(k3dTypes.LoadBalancerRole)}
+	tests := []struct {
+		name     string
+		nodes    []*k3dTypes.Node
+		lbErr    error
+		want     createState
+		readsLBs int
+	}{
+		{name: "only k3d's helpers, no server", nodes: []*k3dTypes.Node{node(k3dTypes.RegistryRole), node("tools")}, want: createStopped},
+		{name: "server, load balancer never configured", nodes: serverAndLB, lbErr: lbNotWritten, want: createStopped, readsLBs: 1},
+		{name: "finished cluster", nodes: serverAndLB, readsLBs: 1},
+		{name: "finished cluster, config read fails otherwise", nodes: serverAndLB, lbErr: errors.New("docker unreachable"), readsLBs: 1},
+		{name: "server without a load balancer", nodes: []*k3dTypes.Node{node(k3dTypes.ServerRole), node(k3dTypes.AgentRole)}},
+		{name: "load balancer named but not there", nodes: []*k3dTypes.Node{{
+			Role: k3dTypes.ServerRole, RuntimeLabels: map[string]string{k3dTypes.LabelServerLoadBalancer: "k3d-acme-serverlb"},
+		}}, want: createNoLoadBalancer},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			got := createStateOf(tc.nodes, func() error { reads++; return tc.lbErr })
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.readsLBs, reads, "the load balancer's config is read only when there's one")
+		})
+	}
+}
+
+func TestHasStoppedNodeAndOwnRegistries(t *testing.T) {
+	running := &k3dTypes.Node{Role: k3dTypes.ServerRole, State: k3dTypes.NodeState{Running: true}}
+	stopped := &k3dTypes.Node{Role: k3dTypes.AgentRole}
+	registry := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme"}
+
+	assert.False(t, hasStoppedNode([]*k3dTypes.Node{running}))
+	assert.True(t, hasStoppedNode([]*k3dTypes.Node{running, stopped}))
+
+	assert.Empty(t, ownRegistries([]*k3dTypes.Node{running, stopped}, "mgmt-acme"))
+	assert.Equal(t, []*k3dTypes.Node{registry}, ownRegistries([]*k3dTypes.Node{running, registry, stopped}, "mgmt-acme"))
+
+	// Only the registry named after this cluster, and only while no other network uses it.
+	ours := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme", Networks: []string{"bridge", "k3d-mgmt-acme"}}
+	shared := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "mgmt-acme", Networks: []string{"bridge", "k3d-other"}}
+	someoneElses := &k3dTypes.Node{Role: k3dTypes.RegistryRole, Name: "registry.local", Networks: []string{"bridge"}}
+	assert.Equal(t, []*k3dTypes.Node{ours}, ownRegistries([]*k3dTypes.Node{ours, someoneElses}, "mgmt-acme"))
+	assert.Empty(t, ownRegistries([]*k3dTypes.Node{shared}, "mgmt-acme"))
 }

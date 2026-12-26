@@ -347,6 +347,38 @@ func TestEnsureSealedSecretsHealthy_KeyMismatch_TriggersRecopy(t *testing.T) {
 	assert.Len(t, allMain.Items, 2, "missing key should have been copied during recovery")
 }
 
+// A rerun after the k3d cluster was recreated, or after a key renewal: main has a key mgmt doesn't.
+// That's fine, as long as every mgmt key is on main.
+func TestEnsureSealedSecretsHealthy_ExtraKeyOnMainIsFine(t *testing.T) {
+	mgmtKey := makeSealedSecretsKey("sealed-secrets-keynew", map[string][]byte{"tls.key": []byte("new")})
+	mainOld := makeSealedSecretsKey("sealed-secrets-keyold", map[string][]byte{"tls.key": []byte("old")})
+	mainNew := makeSealedSecretsKey("sealed-secrets-keynew", map[string][]byte{"tls.key": []byte("new")})
+
+	mgmt := newFakeClient(t, mgmtKey)
+	main := newFakeClient(t, mainOld, mainNew, healthyDeployment())
+	withReinstallStub(t, func(_ context.Context) error {
+		t.Fatal("reinstall should not be called")
+		return nil
+	})
+
+	require.NoError(t, EnsureSealedSecretsHealthy(context.Background(), mgmt, main))
+}
+
+// Same count on both sides, but not the same keys: the missing one is copied.
+func TestEnsureSealedSecretsHealthy_SameCountDifferentKeys_Recopies(t *testing.T) {
+	mgmtKey := makeSealedSecretsKey("sealed-secrets-keynew", map[string][]byte{"tls.key": []byte("new")})
+	mainOld := makeSealedSecretsKey("sealed-secrets-keyold", map[string][]byte{"tls.key": []byte("old")})
+
+	mgmt := newFakeClient(t, mgmtKey)
+	main := newFakeClient(t, mainOld, healthyDeployment())
+	withReinstallStub(t, func(_ context.Context) error { return nil })
+
+	require.NoError(t, EnsureSealedSecretsHealthy(context.Background(), mgmt, main))
+	missing, err := sealedSecretsKeysMissingOnMain(context.Background(), []coreV1.Secret{*mgmtKey}, main)
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+}
+
 func TestEnsureSealedSecretsHealthy_UnhealthyDeployment_TriggersReinstall(t *testing.T) {
 	mgmtKey := makeSealedSecretsKey("sealed-secrets-keyabc", map[string][]byte{"tls.key": []byte("a")})
 	mainKey := makeSealedSecretsKey("sealed-secrets-keyabc", map[string][]byte{"tls.key": []byte("a")})

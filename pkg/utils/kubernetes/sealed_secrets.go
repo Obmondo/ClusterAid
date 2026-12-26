@@ -10,7 +10,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,8 +21,6 @@ import (
 	sealedSecretsV1Aplha1 "github.com/bitnami-labs/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
 	"github.com/bitnami-labs/sealed-secrets/pkg/kubeseal"
 	"github.com/google/renameio"
-	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/cli/values"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -71,19 +68,7 @@ var (
 // Kubernetes cluster. Honours the standard skip-if-deployed fast path —
 // re-runs against a healthy install are cheap no-ops.
 func InstallSealedSecrets(ctx context.Context) error {
-	settings := cli.New()
-	actionConfig := &action.Configuration{}
-	err := actionConfig.Init(
-		settings.RESTClientGetter(),
-		settings.Namespace(),
-		os.Getenv("HELM_DRIVER"),
-		logHelmSDK,
-	)
-	if err != nil {
-		return fmt.Errorf("failed initializing helm action config: %w", err)
-	}
-
-	if err := installSealedSecretsWithFactory(ctx, &realHelmFactory{cfg: actionConfig}); err != nil {
+	if err := HelmInstallOrUpgrade(ctx, sealedSecretsHelmArgs()); err != nil {
 		return fmt.Errorf("failed installing sealed secrets helm chart: %w", err)
 	}
 	return nil
@@ -102,19 +87,11 @@ func InstallSealedSecrets(ctx context.Context) error {
 // release stuck in "deployed" with missing resources. Upgrade has no
 // such restriction.
 func ReinstallSealedSecrets(ctx context.Context) error {
-	settings := cli.New()
-	actionConfig := &action.Configuration{}
-	err := actionConfig.Init(
-		settings.RESTClientGetter(),
-		settings.Namespace(),
-		os.Getenv("HELM_DRIVER"),
-		logHelmSDK,
-	)
+	factory, err := newHelmFactory()
 	if err != nil {
-		return fmt.Errorf("failed initializing helm action config: %w", err)
+		return err
 	}
-
-	if err := upgradeSealedSecretsWithFactory(ctx, &realHelmFactory{cfg: actionConfig}); err != nil {
+	if err := helmUpgradeWithFactory(ctx, factory, sealedSecretsHelmArgs()); err != nil {
 		return fmt.Errorf("failed upgrading sealed secrets helm chart: %w", err)
 	}
 	return nil
@@ -141,27 +118,6 @@ func sealedSecretsHelmArgs() *HelmInstallArgs {
 			},
 		},
 	}
-}
-
-// installSealedSecretsWithFactory is the testable core of InstallSealedSecrets.
-// A prior run can leave the release "failed" (install Wait timed out before the
-// controller went Ready); recover such releases via helm upgrade.
-func installSealedSecretsWithFactory(ctx context.Context, factory HelmActionFactory) error {
-	args := sealedSecretsHelmArgs()
-	err := helmInstallWithFactory(ctx, factory, args)
-
-	var existsErr *ErrReleaseExistsNonDeployed
-	if errors.As(err, &existsErr) && existsErr.RecoverableByUpgrade() {
-		slog.WarnContext(ctx, "sealed-secrets release in a non-deployed state — recovering via helm upgrade",
-			slog.String("status", string(existsErr.Status)))
-		return helmUpgradeWithFactory(ctx, factory, args)
-	}
-	return err
-}
-
-// upgradeSealedSecretsWithFactory is the testable core of ReinstallSealedSecrets.
-func upgradeSealedSecretsWithFactory(ctx context.Context, factory HelmActionFactory) error {
-	return helmUpgradeWithFactory(ctx, factory, sealedSecretsHelmArgs())
 }
 
 // GenerateSealedSecret takes the path to a Kubernetes Secret file. It replaces the contents of

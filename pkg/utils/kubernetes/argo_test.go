@@ -724,6 +724,32 @@ func TestSyncArgoCDAppReissuesSync(t *testing.T) {
 	}
 }
 
+// An App that never gets Synced stops the sync once argoCDAppTimeout passes, naming it, rather than
+// waiting forever. A caller's own deadline is kept.
+func TestSyncArgoCDAppTimesOut(t *testing.T) {
+	origBackoff, origRetry, origTimeout := argoCDSyncInProgressBackoff, argoCDSyncRetryInterval, argoCDAppTimeout
+	t.Cleanup(func() {
+		argoCDSyncInProgressBackoff, argoCDSyncRetryInterval, argoCDAppTimeout = origBackoff, origRetry, origTimeout
+	})
+	argoCDSyncInProgressBackoff, argoCDSyncRetryInterval = time.Millisecond, time.Millisecond
+	argoCDAppTimeout = 50 * time.Millisecond
+
+	client := &fakeArgoCDAppClient{
+		syncResponse: &argoCDV1Alpha1.Application{},
+		getResponses: []fakeGetResponse{{app: appWithOverallStatus(argoCDV1Alpha1.SyncStatusCodeOutOfSync)}},
+	}
+	err := NewArgoCDAppManager(client, nil).syncArgoCDApp(context.Background(), "my-app", nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), "ArgoCD App my-app didn't get synced")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	bounded, stop := withArgoCDAppTimeout(ctx)
+	defer stop()
+	deadline, _ := bounded.Deadline()
+	assert.Greater(t, time.Until(deadline), 59*time.Minute, "the caller's deadline is kept")
+}
+
 // TestIsArgoCDTransientTransportError pins which errors syncArgoCDApp
 // will treat as recoverable port-forward failures vs. fatal returns.
 func TestIsArgoCDTransientTransportError(t *testing.T) {
