@@ -7,7 +7,8 @@
 ## Goal
 
 Make the Kubernetes version step of `clusteraid config generate` offer only versions the chosen
-provider can install, with one **Latest** row in place of Early Adopter and Bleeding Edge. The
+provider can install, with one **Early Adopter** row, on a real patch, in place of the old Early Adopter and
+Bleeding Edge, and each row's risk shown: the newest version isn't always the best one. The
 release candidate row from #198 is out of scope here and can follow separately.
 
 ## What's wrong today
@@ -106,16 +107,17 @@ The lookups run under a spinner, as they can take a few seconds.
 
 ### 3. The rows
 
-| Row | Version | Shown |
-|---|---|---|
-| **Latest** | the newest minor the provider has, at its newest patch | always |
-| **Balanced** (1.N-1) ★ default | newest patch | with its end-of-life date |
-| **Proven** (1.N-2) | newest patch | with its end-of-life date, marked when under 90 days away |
-| *Not offered* | the newer minor upstream has released, and an older one AKS, EKS or BYOH no longer has ("… any more") | a dimmed line under the table, which can't be picked, with every reason that applies |
+| Row | Risk | Version | Shown |
+|---|---|---|---|
+| **Early Adopter** | Medium | the newest minor the provider has, at its newest patch | always |
+| **Balanced** (1.N-1) ★ default | Low | newest patch | with its end-of-life date |
+| **Proven** (1.N-2) | Lowest | newest patch | with its end-of-life date, marked when under 90 days away |
+| *Not offered* | | the newer minor upstream has released, and an older one AKS, EKS or BYOH no longer has ("… any more") | dimmed under the table, which can't be picked, with every reason that applies |
 
-- **Latest** is the only row whose next upgrade is a new minor.
+- **Early Adopter** is the only row whose next upgrade is a new minor. #198 proposed the name "Latest", but that reads like the recommended pick.
+- **A `.0` isn't offered.** The first fixes come with `.1`, so a minor whose only release is its `.0` is listed under the table instead. A config already on that minor keeps its row, so the picker never offers a running cluster only a downgrade, and so does the last minor left. Both are marked **High**. Validation still accepts a `.0`.
 - Balanced and Proven keep their names, and the default stays Balanced on N-1. No config stores the row names, so nothing depends on them.
-- When Balanced is under 90 days from its end of life, Latest is preselected instead. Bare metal and BYOH lag a minor, so their Balanced is 1.35 today, which ends in February.
+- When Balanced is under 90 days from its end of life, Early Adopter is preselected instead, and its note says so. Bare metal and BYOH lag a minor, so their Balanced is 1.35 today, which ends in February.
 - End-of-life minors are never offered.
 - On "Looks good? No" or a resumed config, the config's own patch stays when its row is kept, unless it's newer than the newest patch the provider is known to have, as a self-managed AWS AMI may carry exactly that patch. Only where any upstream patch installs (Hetzner, self-managed Azure and AWS, bare metal): on BYOH, AKS, EKS, local-k3d and local-k0s the row's patch is used.
 - After the pick, the config's kube-prometheus version stays if it supports the version, else it moves to the newest one that does.
@@ -126,21 +128,28 @@ The lookups run under a spinner, as they can take a few seconds.
 Example for local-k0s today:
 
 ```
-Profile     Version   End of life  Note
-Latest      v1.37.4   2027-10-28
-Balanced ★  v1.36.8   2027-06-28
-Proven      v1.35.12  2027-02-28   end of life in under 90 days
+Profile        Version   Risk    End of life  Note
+Early Adopter  v1.37.4   Medium  2027-10-28   newest, least tested
+Balanced ★     v1.36.8   Low     2027-06-28   fixes only
+Proven         v1.35.12  Lowest  2027-02-28   under 90 days left
 
-  1.38 isn't offered : k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38 yet.
+  1.38 isn't offered :
+    - only 1.38.0 is out, without the first fixes, which come with 1.38.1
+    - k0s hasn't released 1.38 yet
+    - no kube-prometheus release supports 1.38 yet
 ```
 
 for Hetzner, until KubeAid's Cluster API supports 1.38:
 
 ```
-  1.38 isn't offered : KubeAid's Cluster API supports Kubernetes up to v1.37, and KubeAid's CAPH v1.1.14 supports Kubernetes up to v1.37, and no kube-prometheus release supports 1.38 yet.
+  1.38 isn't offered :
+    - only 1.38.0 is out, without the first fixes, which come with 1.38.1
+    - KubeAid's Cluster API supports Kubernetes up to v1.37
+    - KubeAid's CAPH v1.1.14 supports Kubernetes up to v1.37
+    - no kube-prometheus release supports 1.38 yet
 ```
 
-and for local-k3d, once K3s has a 1.38 image but kube-prometheus doesn't support 1.38:
+and for local-k3d, once 1.38.1 is out and K3s has an image for it, but kube-prometheus doesn't support 1.38:
 
 ```
   1.38 isn't offered : no kube-prometheus release supports 1.38 yet.
@@ -235,11 +244,11 @@ How a new minor reaches users:
 4. We release ClusterAid. The pre-bump hook stops a release while the file is out of date.
 5. `config generate` on the new release offers the new minor.
 
-**The user's own KubeAid.** The file states the KubeAid release this ClusterAid is built against, and `config generate` sets `forks.kubeaid.version` to it, so the table's limits and the KubeAid version always match. A loaded config on an older Obmondo KubeAid release is moved forward to it, with a note that on a running cluster that's a KubeAid upgrade. It only moves forward: a newer release, a branch, a pre-release or a fork's version stays as it is.
+**The user's own KubeAid.** The file states the KubeAid release this ClusterAid is built against, and `config generate` sets a new config's `forks.kubeaid.version` to it, so the table's limits and the KubeAid version match. For a loaded config on an older Obmondo KubeAid release it asks whether to move to it, and keeps the config's by default: on a running cluster that upgrades KubeAid and its apps. A newer release, a branch, a pre-release or a fork's version stays as it is, without asking.
 
-`cluster bootstrap`, `cluster upgrade` and `config check` refuse a newer Obmondo KubeAid release, patches included, and say to update ClusterAid. A fork's tags aren't compared, as they're its own. A newer KubeAid can pin a newer Cluster API or CAPH, so the table's limits could be wrong either way. It doesn't hold anyone back for long: the daily workflow opens a PR for each new KubeAid release, and a ClusterAid release ships it, like a new Kubernetes version. The message never suggests rolling KubeAid back, since every ArgoCD app's `targetRevision` comes from that field.
+`cluster bootstrap`, `cluster upgrade` and `config check` warn about a newer Obmondo KubeAid release, patches included: it may expect other chart values than this ClusterAid writes. They don't refuse it. KubeAid releases more often than ClusterAid (25 releases from 22 Sep to 22 Dec 2026, 14 of them between ClusterAid's 13 Oct and 27 Nov releases), so refusing would often keep a cluster on a current KubeAid from upgrading. The clone check below still refuses pins that can't run the version. A fork's tags aren't compared, as they're its own. The message never suggests rolling KubeAid back, since every ArgoCD app's `targetRevision` comes from that field.
 
-A user can still pin an older release, a branch or a fork, which isn't compared. `cluster bootstrap` clones it on every provider, bare metal and local included, before anything is created, and checks it vendors the kube-prometheus version it builds (skipped with `--skip-monitoring-setup`), and on BYOH that it has BYOH (`checkKubeAidHasBYOH`). `cluster upgrade` clones it on the Cluster API providers only (bare metal's KubeOne and local k0s upgrades don't), and skips those two checks, as it doesn't deploy them. On the Cluster API providers both read its own `capi-cluster/values.yaml` pins (Cluster API and the infrastructure provider). They refuse early when the pins can't run the version, for example "KubeAid 39.0.0 pins Cluster API v1.11.11, which stops below Kubernetes v1.35, the oldest this clusteraid runs : set forks.kubeaid.version to a newer KubeAid release, like 42.0.0 (Cluster API v1.13.8)". A Cluster API or CAPH release line this ClusterAid has no row for is refused too, with what to do: use a newer ClusterAid, or set `forks.kubeaid.version` to a KubeAid release on a line it knows. When the pins can't be read, it warns on screen and carries on. That costs no network call beyond the clone.
+A user can pin another release, a branch or a fork. `cluster bootstrap` clones it on every provider, bare metal and local included, before anything is created, and checks it vendors the kube-prometheus version it builds (skipped with `--skip-monitoring-setup`), and on BYOH that it has BYOH (`checkKubeAidHasBYOH`). `cluster upgrade` clones it on the Cluster API providers only (bare metal's KubeOne and local k0s upgrades don't), and skips those two checks, as it doesn't deploy them. On the Cluster API providers both read its own `capi-cluster/values.yaml` pins (Cluster API and the infrastructure provider). They refuse early when the pins can't run the version, for example "KubeAid 39.0.0 pins Cluster API v1.11.11, which stops below Kubernetes v1.35, the oldest this clusteraid runs : set forks.kubeaid.version to a newer KubeAid release, like 42.0.0 (Cluster API v1.13.8)". A Cluster API or CAPH release line this ClusterAid has no row for is refused too, with what to do: use a newer ClusterAid, or set `forks.kubeaid.version` to a KubeAid release on a line it knows. When the pins can't be read, it warns on screen and carries on. That costs no network call beyond the clone.
 
 `config check` doesn't clone, so for another KubeAid release or a fork it warns that the version wasn't checked against its Cluster API or CAPH, and that bootstrap and upgrade check them.
 
@@ -265,21 +274,21 @@ In earlier commits of #202, not on main, and fixed there:
 - **A minor with no known patch skipped the caps.** When `stable-1.38.txt` failed and endoflife.date had no 1.38 yet, 1.38 was neither offered nor refused. The caps now go through every minor upstream has.
 - **The provider check ran on every command**, with network calls, and could lock `recover` or `delete` out of a running cluster. Then it skipped `cluster upgrade`, which changes the version. Section 4 has where it runs now.
 - **BYOH got upstream's rows**, though none had a Platform9 bundle. Then the bundles of any Ubuntu release, moved to the hosts' release's later. Section 2 has the fix.
-- **A loaded config's KubeAid was moved to the built-in release either way**, so a newer release or a branch went back. It only moves an older release forward now.
+- **A loaded config's KubeAid was moved to the built-in release either way**, so a newer release or a branch went back. It only offers to move an older release forward now.
 - **The KubeAid release was GitHub's "latest"**, which isn't always the newest by version. The generator now takes the highest release.
 
 ## Code touched
 
 - `pkg/config/prompt/prompt.go`: step order, then delete `adjustLocalK8sVersion`.
-- `pkg/config/prompt/k8s_profile.go`: build the rows from `K8sVersions`, and preselect Latest when Balanced is near its end of life.
-- `pkg/config/prompt/resume.go`, `state_helpers.go`: move a loaded older KubeAid release forward, and ask the questions before the table again for a run saved by an older ClusterAid.
+- `pkg/config/prompt/k8s_profile.go`: build the rows from `K8sVersions`, and preselect Early Adopter when Balanced is near its end of life.
+- `pkg/config/prompt/resume.go`, `state_helpers.go`: offer to move a loaded older KubeAid release forward, and ask the questions before the table again for a run saved by an older ClusterAid.
 - `pkg/config/prompt/autodetect.go`: `detectK8sVersion` stays only as the fallback when the versions can't be looked up; the preselected row comes from the rows.
 - `prompt.go`, `provider_azure.go`, `provider_aws.go`, `provider_byoh.go`: Azure's and AWS's control plane (and AKS's or EKS's credentials and region) and BYOH's Ubuntu release are asked in the version step, before the table.
 - New: `pkg/config/parser/k8s_versions.go`, with `AvailableK8sVersions` and the provider check, and tests with stubbed sources.
 - New: `pkg/cloud/azure/aks_versions.go` and `pkg/cloud/aws/eks_versions.go`: AKS's and EKS's versions in a region.
 - `pkg/config/parser/k8s_eol.go`, `validate.go`: validate against `K8sVersions`, and fetch end-of-life data live where it's needed.
 - `cmd/kubeaid-core/root/cluster/`: `cluster upgrade` validates the version it moves to. `cmd/kubeaid-core/root/config/check.go`: warns when another KubeAid's pins weren't checked.
-- New: `pkg/repository/url/obmondo.go`: tells Obmondo's KubeAid from a fork, for the newer-release refusal in `validate.go` (`checkKubeAidNotNewer`).
+- New: `pkg/repository/url/obmondo.go`: tells Obmondo's KubeAid from a fork, for the newer-release warning in `validate.go` (`warnNewerKubeAid`).
 - `cmd/kubeaid-core/root/config/generate.go`: fetches the end-of-life data live.
 - `pkg/utils/kubernetes/k0s/k0s.go`: `NewestRelease`. `pkg/cloud/byoh/bundle.go`: the bundles per Ubuntu release, across every page of tags.
 - New: `pkg/compatibility/capi_cluster_values.go`: reads the clone's `capi-cluster` pins. `pkg/core/templates.go`, `byoh_lifecycle.go`: the BYOH pins come from the compatibility file.
@@ -294,7 +303,7 @@ In earlier commits of #202, not on main, and fixed there:
 ## Open questions
 
 1. Should Hetzner offer a new minor before KubeAid's Cluster API supports it, maybe greyed out with an override flag? Or stay hard-capped?
-2. Should the default be Latest instead of N-1, once Latest only shows versions the provider can install? (For now it's Latest only when Balanced is near its end of life.)
+2. Should the default be Early Adopter instead of N-1, now that it only shows versions the provider can install? (For now it is only when Balanced is near its end of life.)
 3. Should KubeAid bump Cluster API on a schedule? Its Helm cron could do it the way it already bumps LinuxAid in `values.yaml`, opening a PR for review, since the CAPA, CAPZ and CAPH versions have to move with it.
 4. Should `MaxKubeOneSupportedK8sVersion` move into the compatibility file too? Its range won't move while bare metal stays on KubeOne v1.14, but it would put every limit in one place.
 5. Should AKS's rows show AKS's own end-of-support dates, as EKS's do? Today they show upstream's, and say so.
