@@ -182,7 +182,11 @@ What happens:
 
 1. The CLI clones your config repository and creates the K3D cluster.
 2. It installs Sealed Secrets, renders the cluster's configuration into the
-   clone, and pushes it to a new branch named `kubeaid-<cluster>-<timestamp>`.
+   clone, and pushes it to the branch `kubeaid-<folder>-setup`, after the cluster's
+   folder in the repo (`k8s/<folder>/`, the cluster name unless you set
+   `forks.kubeaidConfig.directory`). A run after one that stopped adds its commit
+   on top of that branch, so its open pull request is reused. When someone else
+   made the branch's last commit, the run asks before replacing their changes.
 3. It opens the pull request on GitHub and merges it. When it can't, for
    example with a build of your own or when the branch needs a review, it
    prints a box with the link and waits. Open the link, merge the pull request

@@ -5,8 +5,11 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 
 	goGit "github.com/go-git/go-git/v5"
 	gitConfig "github.com/go-git/go-git/v5/config"
@@ -15,7 +18,6 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/assert"
-	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 )
 
@@ -91,9 +93,39 @@ func checkoutDefaultBranch(ctx context.Context,
 	slog.InfoContext(ctx, "Checked out to the default branch")
 }
 
-// Discards all the changes in the current branch and checks out to the default branch first. Then,
-// checks out to a new branhc with the given name.
-// If a branch with that name already exists, then panics.
+// PRBranch is the branch a command's pull request comes from, the same every run: a rerun after a
+// stopped run updates that run's pull request rather than opening a second one. directory is the
+// cluster's folder in the config repo (forks.kubeaidConfig.directory), unique in that repo where the
+// cluster name may not be. purpose keeps the commands of one cluster apart, so an upgrade can't
+// overwrite an open bootstrap pull request.
+func PRBranch(directory, purpose string) string {
+	return "kubeaid-" + RefSafe(directory) + "-" + purpose
+}
+
+// RefSafe turns s, like a folder name, into something git takes inside a branch name : any rune but
+// a letter, digit, '.', '_' or '-' becomes '-', and so does "..", which git refuses. When s had to
+// change, a short hash of it is added, so "prod eu" and "prod-eu" don't share a branch.
+func RefSafe(s string) string {
+	safe := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return '-'
+	}, s)
+	for strings.Contains(safe, "..") {
+		safe = strings.ReplaceAll(safe, "..", "-")
+	}
+	safe = strings.Trim(safe, ".-")
+	if safe != s {
+		safe += "-" + fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:8]
+	}
+	return safe
+}
+
+// CreateAndCheckoutToBranch checks out a new branch with the given name, from the default branch, and
+// fetches the one an earlier run may have pushed to origin : the commit goes on top of it (see
+// prBranchParents), so the push needs no force.
 func CreateAndCheckoutToBranch(ctx context.Context,
 	repo *goGit.Repository,
 	branch string,
@@ -108,15 +140,16 @@ func CreateAndCheckoutToBranch(ctx context.Context,
 	// already fetched). All changes in the current branch get discarded.
 	checkoutDefaultBranch(ctx, repo, workTree, authMethod)
 
-	// Error out if the branch already exists.
-	branchRef, err := repo.Reference(plumbing.ReferenceName("refs/heads/"+branch), true)
-	if err == nil && branchRef != nil {
-		slog.ErrorContext(ctx, "Branch already exists")
-		failure.Exit()
+	assert.AssertErrNil(ctx, fetchPRBranch(ctx, repo, branch, authMethod), "Failed fetching the pull request branch")
+
+	branchRef := plumbing.NewBranchReferenceName(branch)
+	if _, err := repo.Reference(branchRef, false); err == nil {
+		slog.InfoContext(ctx, "Starting over the branch an earlier run left")
+		assert.AssertErrNil(ctx, repo.Storer.RemoveReference(branchRef), "Failed removing the earlier run's branch")
 	}
 
-	err = workTree.Checkout(&goGit.CheckoutOptions{
-		Branch: plumbing.ReferenceName("refs/heads/" + branch),
+	err := workTree.Checkout(&goGit.CheckoutOptions{
+		Branch: branchRef,
 		Keep:   false,
 		Create: true,
 	})

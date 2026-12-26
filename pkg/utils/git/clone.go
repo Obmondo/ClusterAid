@@ -69,12 +69,7 @@ func CloneRepo(ctx context.Context, url string, authMethod transport.AuthMethod,
 	}
 
 	// When the repo is already cloned.
-	if _, err := os.ReadDir(path); err == nil {
-		repo, err := goGit.PlainOpen(path)
-		if err != nil && errors.Is(err, goGit.ErrRepositoryNotExists) {
-			assert.AssertErrNil(ctx, err, "Failed opening existing git repo")
-		}
-
+	if repo := openClone(ctx, path); repo != nil {
 		workTree, err := repo.Worktree()
 		assert.AssertErrNil(ctx, err, "Failed getting repo worktree")
 
@@ -166,6 +161,28 @@ func CloneRepo(ctx context.Context, url string, authMethod transport.AuthMethod,
 	}
 
 	return repo
+}
+
+// openClone opens the clone at path, or returns nil when there's none to reuse. A clone with no
+// repository or no HEAD is deleted: an earlier run stopped while cloning, or before its first commit
+// to an empty repo, and cloning again starts it over. Any other error stops the run as it is.
+func openClone(ctx context.Context, path string) *goGit.Repository {
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	repo, err := goGit.PlainOpen(path)
+	if err == nil {
+		_, err = repo.Head()
+		if err == nil {
+			return repo
+		}
+	}
+	if !errors.Is(err, goGit.ErrRepositoryNotExists) && !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		assert.AssertErrNil(ctx, err, "Failed opening the existing clone", slog.String("path", path))
+	}
+	slog.WarnContext(ctx, "Cloning again: an earlier run left this clone unfinished", logger.Error(err))
+	assert.AssertErrNil(ctx, os.RemoveAll(path), "Failed removing the unfinished clone")
+	return nil
 }
 
 // clonePinnedRef shallow-clones url at pinnedRef into path and returns
@@ -318,6 +335,9 @@ func fetchPinnedRefSpec(ctx context.Context,
 // Initializes a repository locally, at the given path.
 // Adds the given remote repository as 'origin'.
 // Then creates and pushes an empty commit.
+//
+// It's built next to dirPath and moved there once pushed : a run that stops before the push leaves no
+// clone that looks finished while the remote is still empty, and the next run starts over.
 func initRepo(ctx context.Context,
 	dirPath,
 	originURL string,
@@ -325,8 +345,11 @@ func initRepo(ctx context.Context,
 ) *goGit.Repository {
 	slog.InfoContext(ctx, "Detected remote repository is empty! Initializing repo locally")
 
+	building := dirPath + ".init"
+	assert.AssertErrNil(ctx, os.RemoveAll(building), "Failed removing what an earlier run left of the new repo")
+
 	// Initialize repository locally.
-	repo, err := goGit.PlainInitWithOptions(dirPath, &goGit.PlainInitOptions{
+	repo, err := goGit.PlainInitWithOptions(building, &goGit.PlainInitOptions{
 		InitOptions: goGit.InitOptions{
 			DefaultBranch: plumbing.Main,
 		},
@@ -366,5 +389,10 @@ func initRepo(ctx context.Context,
 	releasePushTouch()
 	assert.AssertErrNil(ctx, err, "Failed pushing commit to upstream")
 
+	// A clone of the empty remote may have left an empty directory there : nothing to keep.
+	assert.AssertErrNil(ctx, os.RemoveAll(dirPath), "Failed clearing the clone's directory")
+	assert.AssertErrNil(ctx, os.Rename(building, dirPath), "Failed moving the new repo into place")
+	repo, err = goGit.PlainOpen(dirPath)
+	assert.AssertErrNil(ctx, err, "Failed opening the new repo")
 	return repo
 }

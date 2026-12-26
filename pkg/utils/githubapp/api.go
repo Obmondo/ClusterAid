@@ -292,10 +292,11 @@ func openPR(ctx context.Context, repo repoRef, base, head, title string) (*githu
 	return pr, err
 }
 
-// OpenAndMergePR opens a pull request from head into base and merges it. prURL is set once the pull
-// request exists. The error is ErrNotMerged, with GitHub's reason, when it's open but GitHub won't
-// merge it, for example when branch protection wants a review.
-func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prURL string, err error) {
+// OpenAndMergePR opens a pull request from head into base and merges it, only while head is still at
+// headSHA, the commit just pushed : GitHub refuses the merge when someone pushed to it since. prURL is
+// set once the pull request exists. The error is ErrNotMerged, with GitHub's reason, when it's open
+// but GitHub won't merge it, for example when branch protection wants a review.
+func OpenAndMergePR(ctx context.Context, repoURL, base, head, headSHA, title string) (prURL string, err error) {
 	repo, err := parseRepo(repoURL)
 	if err != nil {
 		return "", err
@@ -312,7 +313,7 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prU
 	}
 	// A merge commit keeps clusteraid's own commit on base. A repo that allows none gets a squash
 	// merge, which WaitUntilPRMerged finds by content.
-	options := &github.PullRequestOptions{MergeMethod: "merge"}
+	options := &github.PullRequestOptions{MergeMethod: "merge", SHA: headSHA}
 	// Right after the pull request opens, GitHub may still be working out if it can merge it: its state
 	// is unknown, or a merge says it isn't mergeable. Anything else, like a required review, won't
 	// change by waiting.
@@ -321,14 +322,19 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prU
 		if err != nil {
 			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, reason(err))
 		}
-		if why, ok := waitsForPeople[pull.GetMergeableState()]; ok {
-			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, why)
-		}
-		if pull.GetMergeableState() == "unknown" && attempt < mergeAttempts {
+		// A state GitHub worked out for the head before the push says nothing about the one just pushed.
+		stale := staleHead(pull, headSHA)
+		if (stale != nil || pull.GetMergeableState() == "unknown") && attempt < mergeAttempts {
 			if err := pause(ctx); err != nil {
 				return prURL, err
 			}
 			continue
+		}
+		if stale != nil {
+			return prURL, stale
+		}
+		if why, ok := waitsForPeople[pull.GetMergeableState()]; ok {
+			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, why)
 		}
 
 		_, _, err = client.PullRequests.Merge(ctx, repo.owner, repo.name, pr.GetNumber(), "", options)
@@ -344,7 +350,7 @@ func OpenAndMergePR(ctx context.Context, repoURL, base, head, title string) (prU
 			return prURL, nil
 		case ctx.Err() != nil:
 			return prURL, ctx.Err()
-		case attempt >= mergeAttempts || !strings.Contains(strings.ToLower(reason(err)), "not mergeable"):
+		case attempt >= mergeAttempts || !mergeMayWork(reason(err)):
 			return prURL, fmt.Errorf("%w: %s", ErrNotMerged, reason(err))
 		}
 		if err := pause(ctx); err != nil {
@@ -361,6 +367,33 @@ var waitsForPeople = map[string]string{
 	"behind":  "branch protection wants the branch up to date with the base first",
 	"dirty":   "it has merge conflicts",
 	"draft":   "it's a draft",
+}
+
+// staleHead is ErrNotMerged when GitHub shows another commit than headSHA at the head of pull : right
+// after a push to an open pull request, it may still show the one before, and a merge pinned to
+// headSHA would be refused.
+func staleHead(pull *github.PullRequest, headSHA string) error {
+	head := pull.GetHead().GetSHA()
+	if headSHA == "" || head == headSHA {
+		return nil
+	}
+	return fmt.Errorf("%w: GitHub shows commit %s on the pull request, not %s, the one just pushed",
+		ErrNotMerged, shortSHA(head), shortSHA(headSHA))
+}
+
+// mergeMayWork reports whether a merge GitHub refused for why may work after a pause : GitHub is still
+// working out if it can merge, or hasn't caught up with the push yet.
+func mergeMayWork(why string) bool {
+	why = strings.ToLower(why)
+	return strings.Contains(why, "not mergeable") || strings.Contains(why, "head branch was modified")
+}
+
+// shortSHA is a commit hash as people read it.
+func shortSHA(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
 }
 
 func pause(ctx context.Context) error {

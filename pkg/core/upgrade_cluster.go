@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
-	"time"
 
 	argoCDV1Aplha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	yqCmdLib "github.com/mikefarah/yq/v4/cmd"
@@ -131,10 +130,7 @@ func updateCapiClusterValuesFile(ctx context.Context, args *UpgradeClusterArgs) 
 	targetBranchName := defaultBranchName
 	if !args.SkipPRWorkflow {
 		// Create and checkout to a new branch.
-		newBranchName := fmt.Sprintf("kubeaid-%s-%d",
-			config.ParsedGeneralConfig.Cluster.Name,
-			time.Now().Unix(),
-		)
+		newBranchName := git.PRBranch(config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory, "upgrade")
 		git.CreateAndCheckoutToBranch(ctx, repo, newBranchName, workTree, gitAuthMethod)
 
 		targetBranchName = newBranchName

@@ -107,13 +107,20 @@ func InstallAndSetupArgoCD(ctx context.Context, clusterDir string, clusterClient
 
 	   NOTE : We need to retry, since raw.githubusercontent.com doesn't respond sometimes.
 	*/
+	crdCtx, cancel := context.WithTimeout(ctx, argoCDAppProjectCRDTimeout)
+	defer cancel()
 	for {
-		err := ApplyManifestFromURL(ctx, clusterClient,
+		err := ApplyManifestFromURL(crdCtx, clusterClient,
 			"https://raw.githubusercontent.com/argoproj/argo-cd/refs/heads/master/manifests/crds/appproject-crd.yaml")
 		if err == nil {
 			break
 		}
-		time.Sleep(10 * time.Second)
+		slog.WarnContext(ctx, "Failed applying the ArgoCD AppProject CRD, retrying in 10 seconds", logger.Error(err))
+		select {
+		case <-crdCtx.Done():
+			return fmt.Errorf("applying the ArgoCD AppProject CRD from raw.githubusercontent.com: %w", err)
+		case <-time.After(10 * time.Second):
+		}
 	}
 
 	if err := labelAppProjectCRDForHelm(ctx, clusterClient); err != nil {
@@ -210,6 +217,11 @@ func InstallAndSetupArgoCD(ctx context.Context, clusterDir string, clusterClient
 // Port-forwards the ArgoCD server and creates an ArgoCD client.
 // Returns the ArgoCD client.
 func NewArgoCDClient(ctx context.Context, clusterClient client.Client) (apiclient.Client, error) {
+	// The port-forward needs a Ready argocd-server : a reconnect, or a rerun, can find its Pod
+	// rescheduled or its node restarting.
+	if err := WaitForArgoCDServer(ctx, clusterClient, argoCDServerTimeout()); err != nil {
+		return nil, err
+	}
 	slog.InfoContext(ctx, "Creating ArgoCD client")
 
 	// Create ArgoCD client (without auth token).
@@ -333,16 +345,8 @@ func RecreateArgoCDApplicationClient(ctx context.Context, clusterClient client.C
 		}
 	}
 
-	// The port-forward usually dies because argocd-server's Pod went away.
-	timeout := argoCDServerReconnectTimeout
-	if globals.CloudProviderName == constants.CloudProviderBYOH {
-		timeout = byohArgoCDServerReconnectTimeout
-	}
-	if err := WaitForArgoCDServer(ctx, clusterClient, timeout); err != nil {
-		return err
-	}
-
-	// Port-forward ArgoCD and create ArgoCD client.
+	// Port-forward ArgoCD and create ArgoCD client. The port-forward usually dies because
+	// argocd-server's Pod went away : NewArgoCDClient waits for it.
 	argoCDClient, err := NewArgoCDClient(ctx, clusterClient)
 	if err != nil {
 		return fmt.Errorf("failed creating ArgoCD client: %w", err)
@@ -353,12 +357,34 @@ func RecreateArgoCDApplicationClient(ctx context.Context, clusterClient client.C
 	return nil
 }
 
-// How long a reconnect waits for argocd-server : long enough for its Pod to be rescheduled, or on
-// BYOH, for its node's host to be reinstalled.
+// How long a new ArgoCD client waits for argocd-server : long enough for its Pod to be rescheduled,
+// or on BYOH, for its node's host to be reinstalled.
 var (
 	argoCDServerReconnectTimeout     = 5 * time.Minute
 	byohArgoCDServerReconnectTimeout = 30 * time.Minute
 )
+
+func argoCDServerTimeout() time.Duration {
+	if globals.CloudProviderName == constants.CloudProviderBYOH {
+		return byohArgoCDServerReconnectTimeout
+	}
+	return argoCDServerReconnectTimeout
+}
+
+// How long the waits without a caller's deadline get: an App's sync, or for it to be Healthy, is
+// long enough for Rook Ceph's first sync. A rerun picks up where it stopped.
+var (
+	argoCDAppTimeout           = 30 * time.Minute
+	argoCDAppProjectCRDTimeout = 5 * time.Minute
+)
+
+// withArgoCDAppTimeout bounds ctx by argoCDAppTimeout, unless the caller set a deadline already.
+func withArgoCDAppTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, argoCDAppTimeout)
+}
 
 func newGlobalArgoCDAppManager() *ArgoCDAppManager {
 	mgr := &ArgoCDAppManager{
@@ -423,11 +449,13 @@ func SyncAllArgoCDApps(ctx context.Context,
 // application (e.g. talk to Keycloak admin API once the
 // keycloakx App is fully up).
 func WaitForArgoCDAppHealthy(ctx context.Context, name string) error {
+	ctx, cancel := withArgoCDAppTimeout(ctx)
+	defer cancel()
 	mgr := newGlobalArgoCDAppManager()
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("ArgoCD App %s isn't Healthy: %w. Check it in ArgoCD, then run this again", name, ctx.Err())
 		default:
 		}
 
@@ -751,6 +779,8 @@ func SyncArgoCDApp(ctx context.Context, name string, resources []*argoCDV1Aplha1
 
 // syncArgoCDApp is the testable implementation of SyncArgoCDApp.
 func (m *ArgoCDAppManager) syncArgoCDApp(ctx context.Context, name string, resources []*argoCDV1Aplha1.SyncOperationResource) error {
+	ctx, cancel := withArgoCDAppTimeout(ctx)
+	defer cancel()
 	ctx = logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
 		slog.String("app-name", name),
 	})
@@ -810,15 +840,17 @@ For now, please restart them manually. Later, we'll make ClusterAid do it.
 
 	attempts := syncRetryAttempts{}
 	for {
-		// A caller bounds the sync with a context deadline : an App that never gets Synced
-		// otherwise keeps this loop going forever.
+		// Bounded by withArgoCDAppTimeout, or the caller's own deadline.
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("ArgoCD App %s didn't get synced: %w", name, err)
+			return fmt.Errorf("ArgoCD App %s didn't get synced: %w. Check it in ArgoCD, then run this again", name, err)
 		}
 
 		_, err := m.client.Sync(ctx, applicationSyncRequest)
 		if err != nil {
 			retry, fatalErr := m.classifyAndHandleSyncError(ctx, err, name, appNamespace, &attempts)
+			if fatalErr != nil && ctx.Err() != nil {
+				continue // The check above says which App ran out of time.
+			}
 			if fatalErr != nil {
 				return fatalErr
 			}

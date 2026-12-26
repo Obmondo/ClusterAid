@@ -6,14 +6,20 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/cli/values"
+	kubefake "helm.sh/helm/v3/pkg/kube/fake"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/storage"
+	"helm.sh/helm/v3/pkg/storage/driver"
 )
 
 type fakeListResponse struct {
@@ -76,6 +82,9 @@ type fakeHelmFactory struct {
 	upgrader    *fakeUpgradeRunner
 	chartToLoad *chart.Chart
 	chartErr    error
+	// marked is the release MarkFailed got, markErr what it returns.
+	marked  *release.Release
+	markErr error
 }
 
 func (f *fakeHelmFactory) NewInstall(_, _ string) HelmInstallRunner { return f.installer }
@@ -86,6 +95,11 @@ func (f *fakeHelmFactory) NewUpgrade(_ string) HelmUpgradeRunner {
 	return f.upgrader
 }
 func (f *fakeHelmFactory) NewList(_ string) HelmListRunner { return f.lister }
+
+func (f *fakeHelmFactory) MarkFailed(rel *release.Release) error {
+	f.marked = rel
+	return f.markErr
+}
 
 func (f *fakeHelmFactory) LoadChart(_ string) (*chart.Chart, error) {
 	return f.chartToLoad, f.chartErr
@@ -257,7 +271,7 @@ func TestHelmInstallWithFactory(t *testing.T) {
 				makeRelease(relName, ns, release.StatusPendingInstall),
 			},
 			wantErr:         true,
-			wantErrContains: "install-only",
+			wantErrContains: "already exists in state",
 		},
 		{
 			name: "failed — install errors directing caller at upgrade",
@@ -265,7 +279,7 @@ func TestHelmInstallWithFactory(t *testing.T) {
 				makeRelease(relName, ns, release.StatusFailed),
 			},
 			wantErr:         true,
-			wantErrContains: "install-only",
+			wantErrContains: "already exists in state",
 		},
 		{
 			name:          "non-nil Values — merges and passes to installer",
@@ -448,9 +462,11 @@ func TestHelmInstallOrUpgradeWithFactory(t *testing.T) {
 		chartErr        error
 		installErr      error
 		upgradeErr      error
+		markErr         error
 		values          *values.Options
 		wantInstalled   bool
 		wantUpgraded    bool
+		wantMarked      bool
 		wantValsKey     string
 		wantErr         bool
 		wantErrContains string
@@ -488,14 +504,41 @@ func TestHelmInstallOrUpgradeWithFactory(t *testing.T) {
 			wantUpgraded: true,
 		},
 		{
-			// pending-* holds a release lock upgrade can't clear -- surface
-			// the install-only error instead of attempting recovery.
-			name: "pending-install -- not recovered, error propagates",
+			// A run stopped mid-install, like on Ctrl+C: marked failed, then upgraded.
+			name: "pending-install -- marked failed, recovers via upgrade",
 			releases: []*release.Release{
 				makeRelease(relName, ns, release.StatusPendingInstall),
 			},
+			chartToLoad:  minimalChart(),
+			wantUpgraded: true,
+			wantMarked:   true,
+		},
+		{
+			name: "pending-upgrade -- marked failed, recovers via upgrade",
+			releases: []*release.Release{
+				makeRelease(relName, ns, release.StatusPendingUpgrade),
+			},
+			chartToLoad:  minimalChart(),
+			wantUpgraded: true,
+			wantMarked:   true,
+		},
+		{
+			name: "pending-install -- marking it failed fails, no upgrade",
+			releases: []*release.Release{
+				makeRelease(relName, ns, release.StatusPendingInstall),
+			},
+			markErr:         errors.New("forbidden"),
+			wantMarked:      true,
 			wantErr:         true,
-			wantErrContains: "install-only",
+			wantErrContains: "left by an earlier run",
+		},
+		{
+			name: "uninstalling -- not recovered, error propagates",
+			releases: []*release.Release{
+				makeRelease(relName, ns, release.StatusUninstalling),
+			},
+			wantErr:         true,
+			wantErrContains: "already exists in state",
 		},
 		{
 			// A non-recovery error from the install path (e.g. a
@@ -549,6 +592,7 @@ func TestHelmInstallOrUpgradeWithFactory(t *testing.T) {
 				upgrader:    upgrader,
 				chartToLoad: tc.chartToLoad,
 				chartErr:    tc.chartErr,
+				markErr:     tc.markErr,
 			}
 
 			err := helmInstallOrUpgradeWithFactory(context.Background(), factory, &HelmInstallArgs{
@@ -562,15 +606,42 @@ func TestHelmInstallOrUpgradeWithFactory(t *testing.T) {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErrContains)
 				assert.Equal(t, tc.wantUpgraded, upgrader.called, "upgrade attempt state should match expectation on the error path")
+				assert.Equal(t, tc.wantMarked, factory.marked != nil)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantInstalled, installer.called)
 			assert.Equal(t, tc.wantUpgraded, upgrader.called)
+			assert.Equal(t, tc.wantMarked, factory.marked != nil, "only a pending release is marked failed")
 			if tc.wantValsKey != "" {
 				require.NotNil(t, upgrader.vals)
 				assert.Contains(t, upgrader.vals, tc.wantValsKey)
 			}
 		})
 	}
+}
+
+// Against Helm's own upgrade: it refuses a pending release, and takes it once MarkFailed ran.
+func TestMarkFailedLetsHelmUpgradeAPendingRelease(t *testing.T) {
+	cfg := &action.Configuration{
+		Releases:     storage.Init(driver.NewMemory()),
+		KubeClient:   &kubefake.PrintingKubeClient{Out: io.Discard},
+		Capabilities: chartutil.DefaultCapabilities,
+		Log:          func(string, ...any) {},
+	}
+	stuck := &release.Release{
+		Name: "sealed-secrets", Namespace: "sealed-secrets", Version: 1, Chart: minimalChart(),
+		Info: &release.Info{Status: release.StatusPendingInstall},
+	}
+	require.NoError(t, cfg.Releases.Create(stuck))
+
+	upgrade := action.NewUpgrade(cfg)
+	upgrade.Namespace = "sealed-secrets"
+	_, err := upgrade.Run("sealed-secrets", minimalChart(), nil)
+	require.Error(t, err, "Helm refuses a pending release")
+
+	require.NoError(t, (&realHelmFactory{cfg: cfg}).MarkFailed(stuck))
+	upgraded, err := upgrade.Run("sealed-secrets", minimalChart(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, release.StatusDeployed, upgraded.Info.Status)
 }

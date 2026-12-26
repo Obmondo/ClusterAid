@@ -6,6 +6,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ func TestCreateBackup(t *testing.T) {
 		name            string
 		backupName      string
 		interceptCreate func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error
+		exists          bool
 		wantErr         bool
 		wantErrSubstr   string
 	}{
@@ -51,6 +53,12 @@ func TestCreateBackup(t *testing.T) {
 		{
 			name:       "creates a Velero Backup with another name",
 			backupName: "pre-upgrade-backup",
+		},
+		{
+			// An earlier run, stopped after this step, created it already.
+			name:       "Backup that exists already is fine",
+			backupName: "init",
+			exists:     true,
 		},
 		{
 			name:       "Create failure returns error",
@@ -69,6 +77,11 @@ func TestCreateBackup(t *testing.T) {
 
 			builder := crFake.NewClientBuilder().
 				WithScheme(scheme)
+			if tc.exists {
+				builder = builder.WithObjects(&veleroV1.Backup{ObjectMeta: metaV1.ObjectMeta{
+					Name: tc.backupName, Namespace: constants.NamespaceVelero,
+				}})
+			}
 
 			if tc.interceptCreate != nil {
 				builder = builder.WithInterceptorFuncs(interceptor.Funcs{
@@ -94,6 +107,40 @@ func TestCreateBackup(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.backupName, backup.Name)
 			assert.Equal(t, constants.NamespaceVelero, backup.Namespace)
+		})
+	}
+}
+
+// A rerun takes the init backup again only when the one an earlier run took failed.
+func TestCreateBackupRetakesAFailedOne(t *testing.T) {
+	t.Parallel()
+	scheme := newVeleroTestScheme(t)
+
+	for _, tc := range []struct {
+		phase       veleroV1.BackupPhase
+		wantBackups int
+	}{
+		{veleroV1.BackupPhaseCompleted, 1},
+		{veleroV1.BackupPhaseInProgress, 1},
+		{veleroV1.BackupPhaseFailed, 2},
+		{veleroV1.BackupPhasePartiallyFailed, 2},
+	} {
+		phase, wantBackups := tc.phase, tc.wantBackups
+		t.Run(string(phase), func(t *testing.T) {
+			t.Parallel()
+			fakeClient := crFake.NewClientBuilder().WithScheme(scheme).WithObjects(&veleroV1.Backup{
+				ObjectMeta: metaV1.ObjectMeta{Name: "init", Namespace: constants.NamespaceVelero},
+				Status:     veleroV1.BackupStatus{Phase: phase},
+			}).Build()
+
+			require.NoError(t, CreateBackup(context.Background(), "init", fakeClient))
+
+			backups := &veleroV1.BackupList{}
+			require.NoError(t, fakeClient.List(context.Background(), backups))
+			require.Len(t, backups.Items, wantBackups)
+			for _, backup := range backups.Items {
+				assert.True(t, strings.HasPrefix(backup.Name, "init"), backup.Name)
+			}
 		})
 	}
 }

@@ -96,7 +96,7 @@ func SyncClusterUsingKubeOne(ctx context.Context, args SyncKubeOneClusterArgs) {
 		config.ParsedGeneralConfig.Cluster.Name,
 	)
 	manifestChanged := pushKubeOneManifestChanges(
-		ctx, repo, gitAuthMethod, commitMessage, args.SkipPRWorkflow,
+		ctx, repo, gitAuthMethod, commitMessage, "sync", args.SkipPRWorkflow,
 	)
 	if !manifestChanged {
 		slog.InfoContext(
