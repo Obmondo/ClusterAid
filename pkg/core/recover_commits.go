@@ -93,11 +93,7 @@ func recoverySettings(plan recoveryPlan) clusterFolderChange {
 			return err
 		}
 
-		rendered, err := plan.render()
-		if err != nil {
-			return fmt.Errorf("rendering %s: %w", recoveryPlanFile, err)
-		}
-		return os.WriteFile(path.Join(clusterDir, recoveryPlanFile), rendered, 0o600)
+		return writePlan(clusterDir, plan)
 	}
 }
 
@@ -161,13 +157,8 @@ func raiseLocalRevisions(ctx context.Context, plan recoveryPlan) error {
 // backToNormal is commit 2: the recover settings and the plan file go; the new backup folders stay.
 func backToNormal(plan recoveryPlan) clusterFolderChange {
 	return func(ctx context.Context, clusterDir, relativeDir string, workTree *goGit.Worktree) error {
-		for _, restore := range plan.Databases {
-			if !restore.pointInTime() {
-				continue
-			}
-			if err := yqEdit(ctx, path.Join(clusterDir, appValuesFile(restore.database)), "del(.global.postgresql.recover)"); err != nil {
-				return err
-			}
+		if err := removeRecoverSettings(ctx, clusterDir, plan); err != nil {
+			return err
 		}
 
 		if _, err := os.Stat(path.Join(clusterDir, recoveryPlanFile)); errors.Is(err, fs.ErrNotExist) {
@@ -179,4 +170,16 @@ func backToNormal(plan recoveryPlan) clusterFolderChange {
 		}
 		return nil
 	}
+}
+
+func removeRecoverSettings(ctx context.Context, clusterDir string, plan recoveryPlan) error {
+	for _, restore := range plan.Databases {
+		if !restore.pointInTime() {
+			continue
+		}
+		if err := yqEdit(ctx, path.Join(clusterDir, appValuesFile(restore.database)), "del(.global.postgresql.recover)"); err != nil {
+			return err
+		}
+	}
+	return nil
 }

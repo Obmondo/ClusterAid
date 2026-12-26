@@ -163,6 +163,7 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 	savedPick, savedAgain, savedConfirm := askInPlaceRestore, askChooseAgain, askInPlaceConfirm
 	savedPoll, savedSeen, savedDelete := restorePollInterval, gitChangeSeenTimeout, databaseDeleteTimeout
 	savedRestore, savedRestart := databaseRestoreTimeout, appRestartTimeout
+	savedFailed, savedPoint, savedLogs := askAfterFailedRestore, askAnotherPoint, lastLoggedErrorFn
 	t.Cleanup(func() {
 		connectToRunningClusterFn, readUnfinishedPlanFn, readDatabaseInventoryFn = savedConnect, savedUnfinished, savedInventory
 		backupFolderEmptyFn, createBaseBackupFn, argoCDAppTargetFn = savedEmpty, savedBackup, savedTarget
@@ -171,7 +172,13 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 		askInPlaceRestore, askChooseAgain, askInPlaceConfirm = savedPick, savedAgain, savedConfirm
 		restorePollInterval, gitChangeSeenTimeout, databaseDeleteTimeout = savedPoll, savedSeen, savedDelete
 		databaseRestoreTimeout, appRestartTimeout = savedRestore, savedRestart
+		askAfterFailedRestore, askAnotherPoint, lastLoggedErrorFn = savedFailed, savedPoint, savedLogs
 	})
+	askAfterFailedRestore = func(databaseRestore, bool, bool) (failedRestoreChoice, error) {
+		t.Fatal("asked about a failed restore")
+		return "", nil
+	}
+	lastLoggedErrorFn = func(context.Context, string, string) (string, error) { return "", nil }
 	restorePollInterval = time.Millisecond
 	gitChangeSeenTimeout, databaseDeleteTimeout = 100*time.Millisecond, 500*time.Millisecond
 	databaseRestoreTimeout, appRestartTimeout = 100*time.Millisecond, 500*time.Millisecond
@@ -184,7 +191,7 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 				kind = cluster.GetKind()
 				// Kubernetes cleans up what the Cluster owns; its volumes are left to the CLI here.
 				secret := &coreV1.Secret{ObjectMeta: metaV1.ObjectMeta{Namespace: obj.GetNamespace(), Name: obj.GetName() + "-app"}}
-				if err := c.Delete(ctx, secret); err != nil {
+				if err := c.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
 					return err
 				}
 			}
@@ -437,6 +444,7 @@ func TestRestoreInPlaceStopsWhenTheRunningDatabaseTookTheNewFolder(t *testing.T)
 
 func TestRestoreInPlaceStopsAtTheFirstFailure(t *testing.T) {
 	w := setUpInPlaceTest(t)
+	askAfterFailedRestore = func(databaseRestore, bool, bool) (failedRestoreChoice, error) { return stopHere, nil }
 	w.pick(t, constants.PostgresInstanceKeycloak, constants.PostgresInstanceNetBird)
 	w.brokenRestore = constants.PostgresInstanceKeycloak
 
@@ -454,6 +462,7 @@ func TestRestoreInPlaceStopsAtTheFirstFailure(t *testing.T) {
 // A database ArgoCD made from something else than commit 1 isn't reported as restored.
 func TestRestoreInPlaceChecksWhatCameBack(t *testing.T) {
 	w := setUpInPlaceTest(t)
+	askAfterFailedRestore = func(databaseRestore, bool, bool) (failedRestoreChoice, error) { return stopHere, nil }
 	syncArgoCDAppFn = func(ctx context.Context, _ string, _ []*argoCDV1Aplha1.SyncOperationResource) error {
 		return w.client.Create(ctx, databaseCluster(testKeycloak, newUID(testKeycloak), 3, 0, ""))
 	}
@@ -641,7 +650,7 @@ func TestAutomaticSyncCommits(t *testing.T) {
 	assert.Equal(t, map[string]any{"prune": true, "enabled": false}, automated())
 	assert.Equal(t, map[string]any{automaticSyncOffAnnotation: "true"}, subMap(t, readYAML(t, file), "metadata")["annotations"])
 
-	require.NoError(t, restoredInPlace(plan)(context.Background(), clusterDir, "k8s/demo-cluster", workTree))
+	require.NoError(t, (&databaseRestores{plan: plan}).finishInPlace()(context.Background(), clusterDir, "k8s/demo-cluster", workTree))
 	assert.Equal(t, map[string]any{"prune": true}, automated())
 	assert.Equal(t, map[string]any{"name": "keycloakx"}, readYAML(t, file)["metadata"], "nothing of the marker is left")
 }

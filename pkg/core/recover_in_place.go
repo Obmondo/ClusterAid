@@ -105,17 +105,22 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	}
 
 	bar.Describe("Restoring the databases")
-	for i, restore := range plan.Databases {
-		state, err := restoreDatabaseInPlace(ctx, clusterClient, restore)
+	run := &databaseRestores{clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
+	for i := range plan.Databases {
+		state, err := restoreDatabaseInPlace(ctx, clusterClient, run.plan.Databases[i])
+		if err != nil && state == databaseDeleting {
+			state, err = run.settleInPlace(ctx, i, err)
+		}
 		if err != nil {
-			stop(ctx, restoreStoppedReport(restore, state, err, plan.Databases[i+1:]))
+			stop(ctx, restoreStoppedReport(run.plan.Databases[i], state, err, run.plan.Databases[i+1:]))
 			return
 		}
 	}
+	plan = run.restored()
 	backupNotes := startBaseBackups(ctx, clusterClient, plan)
 
 	bar.Describe("Putting kubeaid-config back to normal")
-	err = commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", restoredInPlace(plan))
+	err = commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finishInPlace())
 	if err != nil {
 		stop(ctx, "The databases are restored and their apps are Healthy, but kubeaid-config isn't back to normal: "+
 			err.Error()+". Run recover again: it carries on from here.")
@@ -128,6 +133,10 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	}
 
 	bar.Finish()
+	if len(run.left) > 0 {
+		run.endWithout(ctx, run.leftInPlaceReport())
+		return
+	}
 	fmt.Println(ui.RenderDoneBox("Restored in "+progress.FormatDuration(time.Since(started)),
 		restoredBoxLines(plan, backupNotes)...))
 }
@@ -652,16 +661,31 @@ func automaticSyncApps(plan recoveryPlan) []string {
 	return apps
 }
 
-// restoredInPlace is commit 2: backToNormal, with the automatic sync that was turned off back on.
-func restoredInPlace(plan recoveryPlan) clusterFolderChange {
+// finishInPlace is commit 2: the automatic sync that was turned off goes back on for the apps whose
+// database is restored, along with finish.
+func (r *databaseRestores) finishInPlace() clusterFolderChange {
 	return func(ctx context.Context, clusterDir, relativeDir string, workTree *goGit.Worktree) error {
-		for _, app := range automaticSyncApps(plan) {
+		for _, app := range automaticSyncApps(r.restored()) {
 			if err := yqEdit(ctx, path.Join(clusterDir, appManifestFile(app)), automaticSyncOn); err != nil {
 				return err
 			}
 		}
-		return backToNormal(plan)(ctx, clusterDir, relativeDir, workTree)
+		return r.finish()(ctx, clusterDir, relativeDir, workTree)
 	}
+}
+
+// settleInPlace settles a database that didn't come back, then starts its app on it.
+func (r *databaseRestores) settleInPlace(ctx context.Context, index int, problem error) (databaseState, error) {
+	outcome, err := r.settle(ctx, index, problem)
+	if err != nil || outcome == restoreLeft {
+		return databaseDeleting, err
+	}
+	database := r.plan.Databases[index].database
+	bar := progress.FromCtx(ctx)
+	bar.Substep("Restored the " + database.instance + " database")
+	release := bar.InProgress("Starting " + databaseApp(database) + " on the restored database")
+	defer release()
+	return databaseBack, startAppOnRestoredDatabase(ctx, r.clusterClient, database)
 }
 
 func turnAutomaticSyncBackOn(ctx context.Context, plan recoveryPlan) error {

@@ -370,11 +370,17 @@ func noSecretsOf(ctx context.Context, clusterClient client.Client, database back
 
 // recreateDatabase syncs the App, which makes the database again, and waits until it has recovered.
 func recreateDatabase(ctx context.Context, clusterClient client.Client, restore databaseRestore) error {
-	database, app := restore.database, databaseApp(restore.database)
+	app := databaseApp(restore.database)
 	if err := syncArgoCDAppFn(ctx, app, nil); err != nil {
 		return fmt.Errorf("syncing the %s app: %w", app, err)
 	}
+	return waitForRestoredDatabase(ctx, clusterClient, restore)
+}
 
+// waitForRestoredDatabase waits until the database has recovered, or Kubernetes gave up on it.
+func waitForRestoredDatabase(ctx context.Context, clusterClient client.Client, restore databaseRestore) error {
+	database, started := restore.database, time.Now()
+	var gaveUp error
 	err := waitFor(ctx, databaseRestoreTimeout, func(ctx context.Context) (bool, error) {
 		cluster, err := getDatabaseCluster(ctx, clusterClient, database)
 		if err != nil {
@@ -387,11 +393,17 @@ func recreateDatabase(ctx context.Context, clusterClient client.Client, restore 
 			return false, fmt.Errorf("%s isn't the database kubeaid-config asks for: %w", database.clusterName(), err)
 		}
 		ready, phase := databaseReady(cluster)
-		if !ready {
-			return false, fmt.Errorf("CNPG says %q", phase)
+		if ready {
+			return true, nil
 		}
-		return true, nil
+		if gaveUp = restoreGaveUp(ctx, clusterClient, database, cluster.GetUID()); gaveUp != nil {
+			return true, nil
+		}
+		return false, fmt.Errorf("CNPG says %q", phase)
 	})
+	if gaveUp != nil {
+		err = fmt.Errorf("after %s, %w", progress.FormatDuration(time.Since(started)), gaveUp)
+	}
 	if err != nil {
 		return fmt.Errorf("the database %s/%s didn't come back: %w. Its pods' logs say why: "+
 			"kubectl logs -n %s -l %s=%s --all-containers", database.namespace, database.clusterName(), err,
@@ -400,15 +412,21 @@ func recreateDatabase(ctx context.Context, clusterClient client.Client, restore 
 	return nil
 }
 
-// startAppOnRestoredDatabase gives the App the new database's login, which CNPG makes anew with
-// every Cluster, and waits until the App is Healthy with it.
-func startAppOnRestoredDatabase(ctx context.Context, clusterClient client.Client, database backedUpDatabase) error {
+// giveAppNewLogin has the App's pods start again with the new database's login, which CNPG makes
+// anew with every Cluster.
+func giveAppNewLogin(ctx context.Context, clusterClient client.Client, database backedUpDatabase) error {
 	if database.instance == constants.PostgresInstanceNetBird {
 		if err := patchNetBirdDSNFn(ctx, clusterClient); err != nil {
 			return err
 		}
 	}
-	if err := restartPodsUsing(ctx, clusterClient, database.namespace, database.credentialsSecret()); err != nil {
+	return restartPodsUsing(ctx, clusterClient, database.namespace, database.credentialsSecret())
+}
+
+// startAppOnRestoredDatabase gives the App the new database's login, and waits until the App is
+// Healthy with it.
+func startAppOnRestoredDatabase(ctx context.Context, clusterClient client.Client, database backedUpDatabase) error {
+	if err := giveAppNewLogin(ctx, clusterClient, database); err != nil {
 		return err
 	}
 	if err := waitForAppHealthyFn(ctx, databaseApp(database)); err != nil {
