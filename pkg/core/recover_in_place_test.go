@@ -29,6 +29,7 @@ import (
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
+	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -342,6 +343,20 @@ func TestRestoreInPlaceNetBird(t *testing.T) {
 	assert.Equal(t, oldUID(testKeycloak), w.uidOf(t, testKeycloak))
 }
 
+func TestClusterNotReachedReport(t *testing.T) {
+	useRecoveryConfig(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+
+	missing := clusterNotReachedReport(kubernetes.CheckClusterReachable(context.Background(), filepath.Join(t.TempDir(), "main.yaml"), time.Second))
+	t.Log("\n" + missing)
+	assert.Contains(t, missing, "This machine has no kubeconfig for it")
+	assert.NotContains(t, missing, "stat ")
+	assert.NotContains(t, missing, "NetBird")
+
+	silent := clusterNotReachedReport(errors.New("timed out"))
+	assert.Contains(t, silent, "connect to NetBird first")
+	assert.Contains(t, silent, "pick \"The whole cluster\"")
+}
+
 func TestRestoreInPlaceChangesNothingBeforeCommit1(t *testing.T) {
 	for name, test := range map[string]struct {
 		arrange    func(t *testing.T, w *inPlaceWorld)
@@ -353,7 +368,7 @@ func TestRestoreInPlaceChangesNothingBeforeCommit1(t *testing.T) {
 			arrange: func(*testing.T, *inPlaceWorld) {
 				connectToRunningClusterFn = func(context.Context) (client.Client, func(), error) { return nil, nil, errors.New("timed out") }
 			},
-			wantReport: "timed out. Nothing was changed",
+			wantReport: "can't be reached. Nothing was changed.\n  timed out.",
 		},
 		"no terminal": {
 			arrange:    func(*testing.T, *inPlaceWorld) { stdinIsTerminal = func() bool { return false } },

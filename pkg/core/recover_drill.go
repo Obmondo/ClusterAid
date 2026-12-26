@@ -253,7 +253,8 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 		return drillPlan{}, "A k3d cluster named " + k3dName + " already runs on this machine. Pick another name."
 	}
 
-	inventories, err := takeDatabaseInventoryFn(ctx)
+	var inventories []databaseInventory
+	showWhile(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
 	if err != nil {
 		return refuse("Couldn't read the database backups", err)
 	}

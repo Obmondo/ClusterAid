@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -185,11 +186,13 @@ func checkSecretsForDrill(ctx context.Context) (secretsCheck, error) {
 	}
 	defer leaveScratch()
 
-	keyBackups, err := readSealedSecretsKeyBackupsFn(ctx)
+	var keyBackups []kubernetes.SealedSecretsKeyBackup
+	showWhile(os.Stderr, readingKeyBackups, func() { keyBackups, err = readSealedSecretsKeyBackupsFn(ctx) })
 	if err != nil {
 		return secretsCheck{}, err
 	}
-	folder, err := readClusterFolderFn(ctx)
+	var folder clusterFolder
+	showWhile(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
 	if err != nil {
 		return secretsCheck{}, fmt.Errorf("reading kubeaid-config: %w", err)
 	}

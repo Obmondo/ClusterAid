@@ -54,6 +54,14 @@ var (
 	stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 )
 
+// What recover says while it reads, which can take a while.
+const (
+	lookingForUnfinished   = "Looking for an unfinished recovery in kubeaid-config"
+	readingKeyBackups      = "Reading the sealed-secrets key backups"
+	readingDatabaseBackups = "Reading the database backups"
+	readingClusterFolder   = "Reading the cluster's folder in kubeaid-config"
+)
+
 // RecoverCluster asks what to recover, unless a flag says, and runs that kind. However the run
 // ends, it lists what it left on this machine and offers to delete it.
 func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
@@ -100,20 +108,25 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
-	unfinished, refusal := unfinishedRebuild(ctx)
+	var unfinished *recoveryPlan
+	var refusal string
+	showWhile(os.Stderr, lookingForUnfinished, func() { unfinished, refusal = unfinishedRebuild(ctx) })
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
 	}
 	// Once the recovery settings are merged, the servers there may be the new ones.
 	if unfinished == nil {
-		if refusal := oldServersRefusal(ctx); refusal != "" {
+		showWhile(os.Stderr, "Checking that the old servers are off", func() { refusal = oldServersRefusal(ctx) })
+		if refusal != "" {
 			stopWithoutReport(ctx, refusal)
 			return
 		}
 	}
 
-	backups, err := readSealedSecretsKeyBackupsFn(ctx)
+	var backups []kubernetes.SealedSecretsKeyBackup
+	var err error
+	showWhile(os.Stderr, readingKeyBackups, func() { backups, err = readSealedSecretsKeyBackupsFn(ctx) })
 	if err != nil {
 		stop(ctx, "Couldn't read the sealed-secrets key backups: "+err.Error()+". Nothing was changed.")
 		return
@@ -193,13 +206,15 @@ func planRecovery(
 	}
 
 	var inventories []databaseInventory
+	var err error
 	if unfinished == nil && len(backedUpDatabases()) > 0 {
-		var err error
-		if inventories, err = takeDatabaseInventoryFn(ctx); err != nil {
+		showWhile(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
+		if err != nil {
 			return recoveryPlan{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
 		}
 	}
-	folder, err := readClusterFolderFn(ctx)
+	var folder clusterFolder
+	showWhile(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
 	if err != nil {
 		return recoveryPlan{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}
