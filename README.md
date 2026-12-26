@@ -211,7 +211,7 @@ clusteraid [command] [flags]
 | `devenv create` | Create the local K3D management cluster |
 | `cluster bootstrap` | Bootstrap a new Kubernetes cluster |
 | `cluster upgrade` | Upgrade a cluster to the Kubernetes version and machine images in `general.yaml` |
-| `cluster recover` | Rebuild a cluster from its backups, restore some Postgres databases of a running one, or test the backups in a throwaway copy. Asks which; or `--kind disaster-recovery`, `restore-in-place` or `drill` (see [Recovery drill](docs/operations/recovery-drill.md)) |
+| `cluster recover` | Rebuild a cluster from its backups, restore some Postgres databases of a running one, or test the backups in a throwaway copy. Asks for the cluster and what to recover; or use `--cluster-name` and `--kind disaster-recovery`, `restore-in-place` or `drill` (see [Recovery drill](docs/operations/recovery-drill.md)) |
 | `cluster status` | Show the nodes, Argo CD apps (synced and healthy), certificates and kubeconfig path (`-o json` for JSON) |
 | `cluster test` | Run Cilium connectivity tests against a cluster (needs `cilium-cli`) |
 | `cluster sync` | Bare metal (KubeOne) only: bring a cluster in line with `general.yaml`, without changing the Kubernetes version |

@@ -32,16 +32,16 @@ func TestRecoverKindQuestion(t *testing.T) {
 		var picked recoverKind
 		return focusedView(recoverKindQuestion(offered, clusterAnswers, &picked))
 	}
-	restore := "Restore in place    it runs; restore some databases"
-	rebuild := "Disaster recovery   it's gone; rebuild it from backups"
-	drill := "  Drill               test the backups on a throwaway copy"
+	restore := "Databases only      on the running cluster"
+	rebuild := "The whole cluster   it's gone: rebuild it from backups"
+	drill := "  Nothing, just test  try the backups on a throwaway copy"
 
 	for _, test := range []struct {
 		clusterAnswers bool
 		want           []string
 	}{
-		{true, []string{"What do you need?   (the cluster answers)", "> " + restore, "  " + rebuild, drill}},
-		{false, []string{"What do you need?   (the cluster doesn't answer)", "> " + rebuild, "  " + restore, drill}},
+		{true, []string{"What do you want to recover?   (the cluster answers)", "> " + restore, "  " + rebuild, drill}},
+		{false, []string{"What do you want to recover?   (the cluster doesn't answer)", "> " + rebuild, "  " + restore, drill}},
 	} {
 		got := view(test.clusterAnswers, recoverKindChoices())
 		t.Log("\n" + got)
