@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -111,7 +112,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
-	plan, refusal := planRecovery(ctx, args.Yes)
+	plan, refusal := planRecovery(ctx, args, backups)
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
@@ -153,31 +154,35 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 	slog.InfoContext(ctx, "Cluster recovered successfully 🎊")
 }
 
-// planRecovery asks how to restore each database the backups bucket holds, shows the plan and,
-// without --yes, has the operator type the cluster's name. It returns a refusal when the run
-// must stop; nothing has been changed by then.
-func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
-	if len(backedUpDatabases()) == 0 {
-		return recoveryPlan{}, ""
-	}
-	if !yes && !stdinIsTerminal() {
+// planRecovery shows where everything comes back from, asks how to restore each database the
+// backups bucket holds, shows the plan and, without --yes, has the operator type the cluster's
+// name. It returns a refusal when the run must stop; nothing has been changed by then.
+func planRecovery(
+	ctx context.Context, args RecoverClusterArgs, keyBackups []kubernetes.SealedSecretsKeyBackup,
+) (recoveryPlan, string) {
+	if !args.Yes && !stdinIsTerminal() {
 		failure.MarkNotAFailure()
-		return recoveryPlan{}, "There's no terminal to ask how to restore each database on, and --yes wasn't set. " +
+		return recoveryPlan{}, "There's no terminal to confirm the recovery on, and --yes wasn't set. " +
 			"Nothing was changed. Run recover in a terminal, or with --yes to restore each database to its latest point."
 	}
 
-	inventories, err := takeDatabaseInventoryFn(ctx)
+	var inventories []databaseInventory
+	if len(backedUpDatabases()) > 0 {
+		var err error
+		if inventories, err = takeDatabaseInventoryFn(ctx); err != nil {
+			return recoveryPlan{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
+		}
+	}
+	folder, err := readClusterFolderFn(ctx)
 	if err != nil {
-		return recoveryPlan{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
+		return recoveryPlan{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}
 
-	if !yes {
-		fmt.Println(ui.Heading("Disaster recovery") + ": rebuild " + config.ParsedGeneralConfig.Cluster.Name +
-			" from its backups\n")
-	}
-	plan, err := newRecoveryPlan(inventories, yes)
+	scope := newRecoveryScope(keyBackups, inventories, folder)
+	scope.printOverview()
+	plan, err := newRecoveryPlan(inventories, args.Yes)
 	if errors.Is(err, huh.ErrUserAborted) {
-		exitCancelled()
+		exitCancelledFn()
 		return recoveryPlan{}, cancelledUnchanged
 	}
 	if err != nil {
@@ -187,13 +192,14 @@ func planRecovery(ctx context.Context, yes bool) (recoveryPlan, string) {
 		return recoveryPlan{}, refusal
 	}
 
-	fmt.Println(ui.RenderBox("Recovery plan", ui.Accent, planBoxLines(plan)...))
-	if yes {
+	fmt.Println(ui.RenderBox("Recovery plan: rebuild "+plan.Cluster, ui.Accent,
+		scope.planLines(plan, args.SkipPRWorkflow, time.Now(), ui.BoxContentWidth())...))
+	if args.Yes {
 		return plan, ""
 	}
 	err = askTypedClusterName(plan.Cluster)
 	if errors.Is(err, huh.ErrUserAborted) {
-		exitCancelled()
+		exitCancelledFn()
 		return recoveryPlan{}, cancelledUnchanged
 	}
 	if err != nil {
@@ -261,7 +267,7 @@ func readSealedSecretsKeyBackups(ctx context.Context) ([]kubernetes.SealedSecret
 
 	backups := make([]kubernetes.SealedSecretsKeyBackup, 0, len(objects))
 	for _, object := range objects {
-		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: object.Name, Content: object.Content})
+		backups = append(backups, kubernetes.SealedSecretsKeyBackup{Name: object.Name, Content: object.Content, Taken: object.Modified})
 	}
 	return backups, nil
 }

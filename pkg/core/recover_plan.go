@@ -325,10 +325,8 @@ func latestQuestion(inventories []databaseInventory, choice *latestChoice) *huh.
 		Value(choice)
 }
 
-// askAllToLatest shows every database's latest point and asks for them all at once. Tests replace it.
+// askAllToLatest asks for all databases at once, below a list of their latest points. Tests replace it.
 var askAllToLatest = func(inventories []databaseInventory) (bool, error) {
-	fmt.Println(strings.Join(latestPointLines(inventories, time.Now()), "\n") + "\n")
-
 	var choice latestChoice
 	if err := ui.NewForm(huh.NewGroup(latestQuestion(inventories, &choice))).Run(); err != nil {
 		return false, err
@@ -354,27 +352,11 @@ func askTargetTime(inventory databaseInventory) (time.Time, error) {
 	return parseTargetTime(typed, inventory)
 }
 
-// planBoxLines is the plan, as the box before the confirm shows it.
-func planBoxLines(plan recoveryPlan) []string {
-	field := func(label, value string) string {
-		return ui.Hang(ui.Field(label, 10, ""), value, ui.BoxContentWidth())
-	}
-
-	lines := []string{field("Kind", "disaster recovery: a new cluster, from the backups")}
-	for _, restore := range plan.Databases {
-		lines = append(lines, field(strings.ToUpper(restore.Instance), restore.describe()))
-	}
-	return append(lines,
-		field("Merges", "2: recovery settings now, then back to normal once the apps are up"),
-		field("Plan file", "k8s/"+config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory+"/"+recoveryPlanFile),
-	)
-}
-
 // askTypedClusterName is the confirm before a recovery starts. Tests replace it.
 var askTypedClusterName = func(clusterName string) error {
 	return ui.NewForm(huh.NewGroup(typedClusterNameInput(clusterName,
-		"Type the cluster's name, "+clusterName+", to start the recovery").
-		Description("It builds a new cluster from the backups. The old one must be gone: both writing to the same buckets would spoil the backups."),
+		"Type "+clusterName+" to start").
+		Description("The old cluster must be off: both writing to the same buckets would spoil the backups."),
 	)).Run()
 }
 

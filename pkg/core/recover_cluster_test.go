@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/charmbracelet/huh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -29,10 +30,12 @@ func setUpRecoverTest(t *testing.T, provider string) (*[]string, *[]BootstrapClu
 	origProvider, origSecrets, origTemp := globals.CloudProviderName, config.ParsedSecretsConfig, constants.TempDirectory
 	origRead, origBootstrap, origInterrupt := readSealedSecretsKeyBackupsFn, bootstrapClusterFn, onInterruptFn
 	origExists, origDelete, origRemove := k3dClusterExistsFn, deleteK3DClusterFn, removeAllFn
+	origClusterFolder, origConfirm, origTerminal := readClusterFolderFn, askTypedClusterName, stdinIsTerminal
 	t.Cleanup(func() {
 		globals.CloudProviderName, config.ParsedSecretsConfig, constants.TempDirectory = origProvider, origSecrets, origTemp
 		readSealedSecretsKeyBackupsFn, bootstrapClusterFn, onInterruptFn = origRead, origBootstrap, origInterrupt
 		k3dClusterExistsFn, deleteK3DClusterFn, removeAllFn = origExists, origDelete, origRemove
+		readClusterFolderFn, askTypedClusterName, stdinIsTerminal = origClusterFolder, origConfirm, origTerminal
 	})
 
 	globals.CloudProviderName = provider
@@ -46,6 +49,8 @@ func setUpRecoverTest(t *testing.T, provider string) (*[]string, *[]BootstrapClu
 	readSealedSecretsKeyBackupsFn = func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
 		return []kubernetes.SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte("{}")}}, nil
 	}
+	readClusterFolderFn = func(context.Context) (clusterFolder, error) { return clusterFolder{}, nil }
+	askTypedClusterName = func(string) error { t.Fatal("asked to confirm"); return nil }
 	bootstraps := &[]BootstrapClusterArgs{}
 	bootstrapClusterFn = func(_ context.Context, args BootstrapClusterArgs) {
 		*bootstraps = append(*bootstraps, args)
@@ -139,7 +144,7 @@ func TestRecoverClusterHandsTheKeysToTheBootstrap(t *testing.T) {
 	withDisasterRecovery("42.0.0")
 
 	report := runStopping(t, messages, func() {
-		RecoverCluster(context.Background(), RecoverClusterArgs{ManagementClusterName: "mgmt-acme"})
+		RecoverCluster(context.Background(), RecoverClusterArgs{ManagementClusterName: "mgmt-acme", Yes: true})
 	})
 
 	assert.Empty(t, report)
@@ -363,6 +368,59 @@ func TestRecoverClusterStopsBeforeAnyChange(t *testing.T) {
 
 		assert.Contains(t, report, "Hetzner bare-metal clusters")
 		assert.Empty(t, *commits)
+		assert.Empty(t, *bootstraps)
+	})
+}
+
+// A cluster without database backups is rebuilt only once its name is typed, too.
+func TestRecoverClusterConfirmsWithoutDatabaseBackups(t *testing.T) {
+	setUp := func(t *testing.T) (*[]string, *[]BootstrapClusterArgs) {
+		t.Helper()
+		messages, bootstraps := setUpRecoverTest(t, constants.CloudProviderAWS)
+		withDisasterRecovery("42.0.0")
+		stdinIsTerminal = func() bool { return true }
+		return messages, bootstraps
+	}
+	run := func(t *testing.T, messages *[]string) string {
+		t.Helper()
+		return runStopping(t, messages, func() {
+			RecoverCluster(context.Background(), RecoverClusterArgs{Kind: string(recoverKindDisasterRecovery)})
+		})
+	}
+
+	t.Run("confirmed", func(t *testing.T) {
+		messages, bootstraps := setUp(t)
+		asked := ""
+		askTypedClusterName = func(name string) error { asked = name; return nil }
+
+		assert.Empty(t, run(t, messages))
+		assert.Equal(t, config.ParsedGeneralConfig.Cluster.Name, asked)
+		assert.Len(t, *bootstraps, 1)
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		messages, bootstraps := setUp(t)
+		cancelled := stubCancel(t)
+		askTypedClusterName = func(string) error { return huh.ErrUserAborted }
+
+		run(t, messages)
+		assert.Equal(t, 1, *cancelled)
+		assert.Empty(t, *bootstraps)
+	})
+
+	t.Run("no terminal", func(t *testing.T) {
+		messages, bootstraps := setUp(t)
+		stdinIsTerminal = func() bool { return false }
+
+		assert.Contains(t, run(t, messages), "--yes")
+		assert.Empty(t, *bootstraps)
+	})
+
+	t.Run("kubeaid-config can't be read", func(t *testing.T) {
+		messages, bootstraps := setUp(t)
+		readClusterFolderFn = func(context.Context) (clusterFolder, error) { return clusterFolder{}, errors.New("no key") }
+
+		assert.Contains(t, run(t, messages), "no key. Nothing was changed.")
 		assert.Empty(t, *bootstraps)
 	})
 }

@@ -55,23 +55,31 @@ func readGzippedBlobs(ctx context.Context, downloader blobDownloader, containerN
 
 	blobs := make([]objectstore.GzippedObject, 0, len(topLevel))
 	for _, name := range topLevel {
-		content, err := readGzippedBlob(ctx, downloader, containerName, name)
+		blob, err := readGzippedBlob(ctx, downloader, containerName, name)
 		if err != nil {
 			return nil, fmt.Errorf("reading blob %s: %w", name, err)
 		}
-		blobs = append(blobs, objectstore.GzippedObject{Name: name, Content: content})
+		blobs = append(blobs, blob)
 	}
 
 	slog.InfoContext(ctx, "Read gzipped blobs from container", slog.Int("blobs", len(blobs)))
 	return blobs, nil
 }
 
-func readGzippedBlob(ctx context.Context, downloader blobDownloader, containerName, name string) ([]byte, error) {
+func readGzippedBlob(ctx context.Context, downloader blobDownloader, containerName, name string) (objectstore.GzippedObject, error) {
 	response, err := downloader.DownloadStream(ctx, containerName, name, nil)
 	if err != nil {
-		return nil, fmt.Errorf("downloading blob content: %w", err)
+		return objectstore.GzippedObject{}, fmt.Errorf("downloading blob content: %w", err)
 	}
 	defer response.Body.Close()
 
-	return objectstore.Gunzip(response.Body)
+	content, err := objectstore.Gunzip(response.Body)
+	if err != nil {
+		return objectstore.GzippedObject{}, err
+	}
+	object := objectstore.GzippedObject{Name: name, Content: content}
+	if response.LastModified != nil {
+		object.Modified = *response.LastModified
+	}
+	return object, nil
 }

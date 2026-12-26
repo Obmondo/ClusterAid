@@ -263,6 +263,7 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 	for i := range inventories {
 		inventories[i].LeaveOut = true
 	}
+	fmt.Println(strings.Join(latestPointLines(inventories, time.Now()), "\n") + "\n")
 	picked, err := newRecoveryPlan(inventories, false)
 	if err != nil {
 		return refuse("Couldn't ask how to restore the databases", err)

@@ -11,6 +11,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Obmondo/clusteraid/pkg/constants"
 )
@@ -19,6 +20,9 @@ import (
 type GzippedObject struct {
 	Name    string
 	Content []byte
+
+	// Modified is when the object was written, or zero when the store doesn't say.
+	Modified time.Time
 }
 
 // MaxGunzippedSize caps how much of one object, once gunzipped, is read into memory. A key backup
