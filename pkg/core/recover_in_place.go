@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"slices"
@@ -59,14 +60,13 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 
 	clusterClient, disconnect, err := connectToRunningClusterFn(ctx)
 	if err != nil {
-		stop(ctx, "Couldn't connect to the running cluster, which a restore in place needs: "+err.Error()+". "+
-			"Nothing was changed. If it's only reachable over NetBird, connect to NetBird first. "+
-			"If it's gone, run recover again and pick \"The whole cluster\".")
+		stop(ctx, clusterNotReachedReport(err))
 		return
 	}
 	defer disconnect()
 
-	unfinished, err := readUnfinishedPlanFn(ctx, recoverKindRestoreInPlace)
+	var unfinished *recoveryPlan
+	showWhile(os.Stderr, lookingForUnfinished, func() { unfinished, err = readUnfinishedPlanFn(ctx, recoverKindRestoreInPlace) })
 	if err != nil {
 		stop(ctx, "Couldn't check kubeaid-config for an unfinished recovery: "+err.Error()+". Nothing was changed.")
 		return
@@ -152,6 +152,18 @@ func stopBeforeMergeNote(plan recoveryPlan) string {
 			"  spec.syncPolicy.automated.enabled from the app in kubeaid-config."
 	}
 	return note
+}
+
+// clusterNotReachedReport is for "Databases only" without a cluster to restore them on.
+func clusterNotReachedReport(err error) string {
+	why := err.Error() + "."
+	fix := "connect to NetBird first if the cluster is only reachable over it, then run recover again."
+	if errors.Is(err, fs.ErrNotExist) {
+		why = "This machine has no kubeconfig for it: " + constants.OutputPathMainClusterKubeconfig + " doesn't exist."
+		fix = "save its kubeconfig there, then run recover again."
+	}
+	return fmt.Sprintf("\"Databases only\" needs the running cluster, and %s can't be reached. Nothing was changed.\n  %s\n"+
+		"\n  If it's running: %s\n  If it's gone:    run recover again and pick \"The whole cluster\".", clusterName(), why, fix)
 }
 
 // connectToRunningCluster checks that the cluster answers, then connects to it and its ArgoCD. The
@@ -361,7 +373,8 @@ func pickDatabaseInPlace(ctx context.Context, clusterClient client.Client, datab
 		leave = restorePointOption("Leave as is", "", "it keeps running", restorePoint{})
 	}
 
-	inventory, err := readDatabaseInventoryFn(ctx, database, revision)
+	var inventory databaseInventory
+	showWhile(os.Stderr, readingDatabaseBackups, func() { inventory, err = readDatabaseInventoryFn(ctx, database, revision) })
 	if err != nil {
 		return databaseRestore{}, false, fmt.Errorf("reading the database backups: %w", err)
 	}

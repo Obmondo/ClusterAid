@@ -185,7 +185,9 @@ func (r *databaseRestores) choose(ctx context.Context, index int, problem error)
 		if choice == startEmpty {
 			return choice, newDatabaseRestore(inventory, restoreEmpty), nil
 		}
-		inventory, err = readDatabaseInventoryFn(ctx, restore.database, restore.OldRevision)
+		showWhile(os.Stderr, readingDatabaseBackups, func() {
+			inventory, err = readDatabaseInventoryFn(ctx, restore.database, restore.OldRevision)
+		})
 		if err == nil && !inventory.Restorable() {
 			err = errors.New("they hold no point to restore to")
 		}

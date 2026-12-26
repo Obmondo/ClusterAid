@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/huh"
@@ -334,6 +335,15 @@ func TestRecoverClusterCommitsAroundTheRebuild(t *testing.T) {
 	require.NotNil(t, (*bootstraps)[0].AfterAppsUp)
 	(*bootstraps)[0].AfterAppsUp(context.Background())
 	assert.Equal(t, []string{"recovery settings", "back to normal after the recovery"}, *commits)
+}
+
+// Reading the backups takes a while, so each read says what it is and leaves nothing on screen.
+func TestShowWhile(t *testing.T) {
+	var screen strings.Builder
+	showWhile(&screen, readingDatabaseBackups, func() {
+		assert.Equal(t, "↻ "+readingDatabaseBackups, screen.String())
+	})
+	assert.True(t, strings.HasSuffix(screen.String(), "\033[2K\r"))
 }
 
 func TestRecoverClusterStopsBeforeAnyChange(t *testing.T) {
