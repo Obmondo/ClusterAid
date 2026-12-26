@@ -230,7 +230,7 @@ func TestLocalK0s_PromptFlow(t *testing.T) {
 
 	// The versions k0s has released. Latest is the second option, after the preselected one.
 	c.expectString("K8s version profile:")
-	c.expectString("Latest")
+	c.expectString("Early Adopter")
 	c.selectOption(1)
 
 	// A cluster someone keeps, so it's asked what the cloud providers are: NetBird, security and

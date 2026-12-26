@@ -327,10 +327,8 @@ func (s *promptSession) loadExistingConfigIfRequested() error {
 	}
 
 	if loadedConfig {
-		if from, moved := moveToBuiltInKubeAid(s.cfg, s.detected.KubeAidVersion); moved {
-			fmt.Printf("  forks.kubeaid.version was %s : it's now %s, the KubeAid release this clusteraid is "+
-				"built against, as the Kubernetes versions offered are its. On a cluster that already runs, "+
-				"that's a KubeAid upgrade.\n", from, s.cfg.KubeaidVersion)
+		if err := offerKubeAidUpgrade(s.cfg, s.detected.KubeAidVersion); err != nil {
+			return fmt.Errorf("asking about the KubeAid release: %w", err)
 		}
 	}
 

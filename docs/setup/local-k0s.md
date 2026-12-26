@@ -84,7 +84,10 @@ minor version k0s hasn't released yet is listed under the table as not
 offered:
 
 ```text
-  1.38 isn't offered : k0s hasn't released 1.38 yet.
+  1.38 isn't offered :
+    - only 1.38.0 is out, without the first fixes, which come with 1.38.1
+    - k0s hasn't released 1.38 yet
+    - no kube-prometheus release supports 1.38 yet
 ```
 
 When GitHub can't be reached, the rows are upstream's, without a `.0`, and

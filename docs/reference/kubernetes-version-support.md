@@ -17,14 +17,18 @@ Every `cluster` command validates the Kubernetes version in `general.yaml`. It m
 **New clusters.** `config generate` asks for the provider first, then offers the versions that provider can
 install:
 
-| Row | Version |
-|---|---|
-| **Latest** | the newest minor the provider has, at its newest patch. Its next upgrade is a new minor version. |
-| **Balanced** ★ | the minor before it, preselected. Fixes only, until its end-of-life date. |
-| **Proven** | the minor before that. |
+| Row | Risk | Version |
+|---|---|---|
+| **Early Adopter** | Medium | the newest minor the provider has, at its newest patch. The newest version isn't always the best one: fewer clusters have run it, and its next upgrade is a new minor version. |
+| **Balanced** ★ | Low | the minor before it, preselected. Fixes only, until its end-of-life date. |
+| **Proven** | Lowest | the minor before that. |
 
-Any row is marked when its end of life is under 90 days away. When that's Balanced's, Latest is preselected
-instead.
+A new minor isn't offered while its `.0` is the only release, as the first fixes come with `.1`. A config
+already on that minor keeps its row, with a **High** risk, and so does a `.0` when the provider has nothing else.
+Validation still accepts a `.0`.
+
+Any row is marked when its end of life is under 90 days away. When that's Balanced's, Early Adopter is
+preselected instead, and its note says so.
 
 Where each provider's versions come from:
 
@@ -53,9 +57,11 @@ main and the pinned release's branch. Rows that drop off a table are kept.
 
 Support for a new Kubernetes minor comes with a clusteraid release: the daily refresh opens a pull request for
 each new KubeAid release, and a clusteraid release ships it. `config generate` sets `forks.kubeaid.version` to
-the KubeAid release clusteraid is built against. A loaded config on an older release moves to it too, and says
-so, as the versions it offers are that release's. A newer release, a branch or a fork's version stays. `cluster bootstrap`, `cluster upgrade` and `config check`
-refuse a newer KubeAid release, and say to update clusteraid. A fork's versions aren't compared.
+the KubeAid release clusteraid is built against. For a loaded config on an older release it asks first, and keeps the
+config's by default, as moving a running cluster upgrades KubeAid and its apps. A newer release, a branch or a
+fork's version stays. `cluster bootstrap`, `cluster upgrade` and `config check` warn about a KubeAid release
+newer than the one clusteraid is built against, as it may expect other chart values. A fork's versions aren't
+compared.
 
 `cluster bootstrap` and `cluster upgrade` also check the KubeAid they clone (`forks.kubeaid.version`, or your
 fork), against the versions its own `argocd-helm-charts/capi-cluster/values.yaml` pins, before they create or
@@ -67,8 +73,7 @@ clone it : for a KubeAid other than the one clusteraid is built against, it warn
 the cluster needs, so a Cluster API line this clusteraid doesn't know can't lock out a running cluster.
 
 A newer minor upstream has released but the provider can't install yet is listed under the table with the
-reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38
-yet": every reason that applies is listed. End-of-life dates come from
+reason, like "1.38 isn't offered : k0s hasn't released 1.38 yet": every reason that applies is listed. End-of-life dates come from
 [endoflife.date](https://endoflife.date/kubernetes), with the copy built into the binary as the fallback
 offline. Offline, the rows come from that copy too, and say so. `cluster bootstrap` refuses a version past its
 end-of-life date: `v1.35` reaches it on 2027-02-28.

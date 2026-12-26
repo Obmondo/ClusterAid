@@ -152,8 +152,8 @@ func parseMinorVersion(version string) (int, error) {
 }
 
 // detectKubeAidVersion is the KubeAid release this clusteraid is built and tested against : the
-// version limits it knows, like the Cluster API cap, are that release's. A newer KubeAid comes
-// with a newer clusteraid.
+// version limits it knows, like the Cluster API cap, are that release's. A newer KubeAid
+// works too, with a warning.
 func detectKubeAidVersion() string {
 	file, err := compatibility.Load()
 	if err != nil {

@@ -23,15 +23,18 @@ import (
 // K8sProfile is one row of the K8s version picker : the newest minor version the provider can
 // install, or one of the two before it.
 type K8sProfile struct {
-	// Name is the row's place : "latest", "balanced" or "proven". The select's value.
+	// Name is the row's place : "early-adopter", "balanced" or "proven". The select's value.
 	Name string
-	// Label is what the operator sees : "Latest", "Balanced" or "Proven".
+	// Label is what the operator sees : "Early Adopter", "Balanced" or "Proven".
 	Label string
 	// Version is the newest patch the provider has for the row's minor version, like "v1.37.4".
 	Version string
 	// EOL is the minor version's end-of-life date, "" when unknown.
 	EOL string
-	// Note says what the row means for upgrades, or that its end of life is near.
+	// Risk is how likely the version is to bring problems, from "Lowest" to "High".
+	Risk string
+	// Note says what the row means, or that its end of life is near. The table fits an 80-column
+	// terminal, so it's 20 characters at most.
 	Note string
 	// NearEOL is set when its end of life is under 90 days away.
 	NearEOL bool
@@ -40,6 +43,9 @@ type K8sProfile struct {
 // k8sProfileDefaultName is the row preselected : the minor version before the newest, like the
 // "latest minus one" config generate has always picked.
 const k8sProfileDefaultName = "balanced"
+
+// k8sProfileEarlyAdopterName is the row on the newest minor version offered.
+const k8sProfileEarlyAdopterName = "early-adopter"
 
 // k8sProfileRows is how many minor versions are offered : the newest and the two before it.
 const k8sProfileRows = 3
@@ -81,6 +87,7 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 			err, fallback)
 		return fallback, nil
 	}
+	versions.HoldBackFirstReleases(current)
 	profiles := buildK8sProfiles(versions)
 	if len(profiles) == 0 {
 		// A fallback version would be one the provider is known not to install : say why instead.
@@ -154,7 +161,8 @@ func pickK8sProfile(provider, localDistribution, byohOS, kubeAidTag, current, fa
 }
 
 // buildK8sProfiles is a row for the newest minor version the provider can install and for each
-// of the two before it, leaving out the ones past their end of life. Pure, for the tests.
+// of the two before it, leaving out the ones past their end of life. The newer the row, the higher
+// its risk : the newest version isn't always the best one. Pure, for the tests.
 func buildK8sProfiles(versions parser.K8sVersions) []K8sProfile {
 	profiles := []K8sProfile{}
 	for _, minor := range versions.Minors() {
@@ -164,22 +172,29 @@ func buildK8sProfiles(versions parser.K8sVersions) []K8sProfile {
 		profile := K8sProfile{Version: versions.Newest[minor], EOL: versions.EOL[minor]}
 		switch len(profiles) {
 		case 0:
-			profile.Name, profile.Label = "latest", "Latest"
-			profile.Note = "next upgrade is a new minor version"
+			profile.Name, profile.Label = k8sProfileEarlyAdopterName, "Early Adopter"
+			profile.Risk, profile.Note = "Medium", "newest, least tested"
 		case 1:
-			profile.Name, profile.Label = "balanced", "Balanced"
-			profile.Note = "fixes only, until end of life"
+			profile.Name, profile.Label = k8sProfileDefaultName, "Balanced"
+			profile.Risk, profile.Note = "Low", "fixes only"
 		default:
 			profile.Name, profile.Label = "proven", "Proven"
-			profile.Note = "fixes only, until end of life"
+			profile.Risk, profile.Note = "Lowest", "fixes only"
+		}
+		if parser.IsFirstRelease(profile.Version) {
+			profile.Risk, profile.Note = "High", "no fixes yet"
 		}
 		if profile.NearEOL = versions.NearEOL(minor); profile.NearEOL {
-			profile.Note = "end of life in under 90 days"
+			profile.Note = "under 90 days left"
 		}
 		profiles = append(profiles, profile)
 		if len(profiles) == k8sProfileRows {
 			break
 		}
+	}
+	// Preselected in Balanced's place : say why, as it's the riskier row.
+	if len(profiles) > 1 && profiles[1].NearEOL && !profiles[0].NearEOL {
+		profiles[0].Note = "Balanced ends soon"
 	}
 	return profiles
 }
@@ -225,7 +240,7 @@ func huhOptionsForProfiles(profiles []K8sProfile) []huh.Option[string] {
 
 	opts := make([]huh.Option[string], 0, len(sorted))
 	for _, p := range sorted {
-		opts = append(opts, huh.NewOption(fmt.Sprintf("%-10s (%s)", p.Label, p.Version), p.Name))
+		opts = append(opts, huh.NewOption(fmt.Sprintf("%-13s (%s)", p.Label, p.Version), p.Name))
 	}
 	return opts
 }
@@ -233,7 +248,7 @@ func huhOptionsForProfiles(profiles []K8sProfile) []huh.Option[string] {
 // renderK8sProfileTable lays the rows out as a table that fits an 80-column terminal, the
 // default row starred and highlighted.
 func renderK8sProfileTable(profiles []K8sProfile) string {
-	header := []string{"Profile", "Version", "End of life", "Note"}
+	header := []string{"Profile", "Version", "Risk", "End of life", "Note"}
 
 	defaultRow := -1
 	defaultName := defaultPickedProfile(profiles)
@@ -248,7 +263,7 @@ func renderK8sProfileTable(profiles []K8sProfile) string {
 		if eol == "" {
 			eol = "not known yet"
 		}
-		rows = append(rows, []string{label, p.Version, eol, p.Note})
+		rows = append(rows, []string{label, p.Version, p.Risk, eol, p.Note})
 	}
 
 	headerStyle := lipgloss.NewStyle().Bold(true).Padding(0, 1)
@@ -275,12 +290,20 @@ func renderK8sProfileTable(profiles []K8sProfile) string {
 
 // renderUnavailableK8sMinors is a dimmed line under the table for each newer minor version
 // upstream has released and the provider can't install yet, like
-// "1.38 isn't offered : k0s hasn't released 1.38 yet."
+// "1.38 isn't offered : k0s hasn't released 1.38 yet." Several reasons are listed one per line.
 func renderUnavailableK8sMinors(versions parser.K8sVersions) string {
 	dim := lipgloss.NewStyle().Faint(true)
 	out := ""
 	for _, minor := range versions.UnavailableMinors() {
-		out += "\n" + dim.Render(fmt.Sprintf("  %s isn't offered : %s.", minor, versions.Unavailable[minor]))
+		reasons := versions.UnavailableReasons(minor)
+		if len(reasons) == 1 {
+			out += "\n" + dim.Render(fmt.Sprintf("  %s isn't offered : %s.", minor, reasons[0]))
+			continue
+		}
+		out += "\n" + dim.Render(fmt.Sprintf("  %s isn't offered :", minor))
+		for _, reason := range reasons {
+			out += "\n" + dim.Render("    - "+reason)
+		}
 	}
 	return out
 }

@@ -464,23 +464,51 @@ func completedPromptStateFromValues(cfg *PromptedConfig) promptState {
 	}
 }
 
-// moveToBuiltInKubeAid moves a loaded forks.kubeaid.version that's an older KubeAid release to
-// builtIn, the release clusteraid is built against : the versions config generate offers are that
-// release's. Only forward : a newer release would roll every ArgoCD app back (bootstrap refuses it,
-// and says to update clusteraid), and a branch, a tag that isn't a release, or a fork's version is
-// the operator's choice. It returns the version it replaced.
-func moveToBuiltInKubeAid(cfg *PromptedConfig, builtIn string) (string, bool) {
-	from := cfg.KubeaidVersion
+// kubeAidOlderThan reports whether cfg's forks.kubeaid.version is an older KubeAid release than
+// builtIn, the one clusteraid is built against. A branch, a tag that isn't a release, or a fork's
+// version isn't compared : it's the operator's choice.
+func kubeAidOlderThan(cfg *PromptedConfig, builtIn string) bool {
 	if !repourl.IsObmondoKubeAid(cfg.KubeaidForkURL) {
-		return "", false
+		return false
 	}
-	loaded, errLoaded := releaseversion.StrictNewVersion(strings.TrimPrefix(from, "v"))
+	loaded, errLoaded := releaseversion.StrictNewVersion(strings.TrimPrefix(cfg.KubeaidVersion, "v"))
 	target, errTarget := releaseversion.StrictNewVersion(strings.TrimPrefix(builtIn, "v"))
-	if errLoaded != nil || errTarget != nil || loaded.Prerelease() != "" || !loaded.LessThan(target) {
-		return "", false
+	return errLoaded == nil && errTarget == nil && loaded.Prerelease() == "" && loaded.LessThan(target)
+}
+
+// confirmKubeAidUpgrade asks whether a loaded config on an older KubeAid release moves to builtIn.
+// It keeps the config's by default : on a running cluster, moving upgrades every ArgoCD app.
+// Replaced in tests.
+var confirmKubeAidUpgrade = func(from, builtIn string) (bool, error) {
+	upgrade := false
+	err := ui.NewForm(
+		huh.NewGroup(
+			ui.NewConfirm().
+				Title(fmt.Sprintf("Move this config from KubeAid %s to %s?", from, builtIn)).
+				Description("On a cluster that already runs, that upgrades KubeAid and its apps.\n" +
+					"The Kubernetes versions offered next are the ones KubeAid " + builtIn + " supports:\n" +
+					"if you keep " + from + ", bootstrap and upgrade check the one you pick against it.").
+				Affirmative("Move to " + builtIn).
+				Negative("Keep " + from).
+				Value(&upgrade),
+		),
+	).Run()
+	return upgrade, err
+}
+
+// offerKubeAidUpgrade asks before moving a loaded config on an older KubeAid release to builtIn.
+func offerKubeAidUpgrade(cfg *PromptedConfig, builtIn string) error {
+	if !kubeAidOlderThan(cfg, builtIn) {
+		return nil
 	}
-	cfg.KubeaidVersion = builtIn
-	return from, true
+	upgrade, err := confirmKubeAidUpgrade(cfg.KubeaidVersion, builtIn)
+	if err != nil {
+		return err
+	}
+	if upgrade {
+		cfg.KubeaidVersion = builtIn
+	}
+	return nil
 }
 
 func firstNonEmpty(candidate string, fallback string) string {

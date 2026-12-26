@@ -122,7 +122,10 @@ minor version K3s had no image for when this clusteraid was built is listed
 under the table as not offered, with why:
 
 ```text
-  1.38 isn't offered : this clusteraid has no K3s 1.38 image yet, as K3s had none when it was built.
+  1.38 isn't offered :
+    - only 1.38.0 is out, without the first fixes, which come with 1.38.1
+    - this clusteraid has no K3s 1.38 image yet, as K3s had none when it was built
+    - no kube-prometheus release supports 1.38 yet
 ```
 
 If `cluster.k8sVersion` is edited to an older patch K3s has no image for, the

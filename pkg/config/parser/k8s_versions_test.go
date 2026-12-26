@@ -4,6 +4,7 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -554,30 +555,88 @@ func TestK8sVersionsNearEOL(t *testing.T) {
 	assert.False(t, v.NearEOL("1.38"), "unknown")
 }
 
-func TestCheckKubeAidNotNewer(t *testing.T) {
+// KubeAid releases more often than clusteraid, so a newer one mustn't block a cluster.
+func TestWarnNewerKubeAid(t *testing.T) {
 	ctx := context.Background()
-	prevCheck, prevFn := CheckProviderK8sVersion, compatibilityFn
-	t.Cleanup(func() { CheckProviderK8sVersion, compatibilityFn = prevCheck, prevFn })
+	prevCheck, prevFn, prevOutput := CheckProviderK8sVersion, compatibilityFn, operatorOutput
+	t.Cleanup(func() { CheckProviderK8sVersion, compatibilityFn, operatorOutput = prevCheck, prevFn, prevOutput })
 	compatibilityFn = func() (compatibility.File, error) {
 		return compatibility.File{KubeAid: compatibility.KubeAid{Release: "42.0.0", ClusterAPI: "v1.13.8"}}, nil
 	}
+	warned := func(url, version string) string {
+		var out bytes.Buffer
+		operatorOutput = &out
+		require.NoError(t, validateKubeAidForkVersion(ctx, config.KubeAidForkConfig{URL: url, Version: version},
+			constants.CloudProviderHetzner))
+		return out.String()
+	}
+	const obmondo, fork = "git@github.com:Obmondo/KubeAid.git", "git@github.com:acme/KubeAid.git"
 
 	CheckProviderK8sVersion = true
-	require.EqualError(t, checkKubeAidNotNewer(ctx, "43.0.0"),
-		"this clusteraid is built and tested against KubeAid 42.0.0, and doesn't know KubeAid 43.0.0 yet : "+
-			"update clusteraid, as each KubeAid release comes with a clusteraid release")
-	for _, version := range []string{"42.0.0", "39.0.1", "v41.2.0", "main", "kd-32.9.1", "43.0.0-rc1"} {
-		require.NoError(t, checkKubeAidNotNewer(ctx, version), version)
+	for _, version := range []string{"43.0.0", "42.0.1"} {
+		assert.Contains(t, warned(obmondo, version),
+			"KubeAid "+version+" is newer than 42.0.0, the release this clusteraid is built and tested against")
 	}
-	require.Error(t, validateKubeAidForkVersion(ctx, config.KubeAidForkConfig{
-		URL: "git@github.com:Obmondo/KubeAid.git", Version: "43.0.0",
-	}, constants.CloudProviderHetzner))
-	require.NoError(t, validateKubeAidForkVersion(ctx, config.KubeAidForkConfig{
-		URL: "git@github.com:acme/KubeAid.git", Version: "43.0.0",
-	}, constants.CloudProviderHetzner), "a fork's tags aren't KubeAid's releases")
+	for _, version := range []string{"42.0.0", "39.0.1", "v41.2.0", "main", "kd-32.9.1", "43.0.0-rc1"} {
+		assert.Empty(t, warned(obmondo, version), version)
+	}
+	assert.Empty(t, warned(fork, "43.0.0"), "a fork's tags aren't KubeAid's releases")
 
 	CheckProviderK8sVersion = false
-	require.NoError(t, checkKubeAidNotNewer(ctx, "43.0.0"), "other commands act on a cluster that already runs")
+	assert.Empty(t, warned(obmondo, "43.0.0"), "other commands act on a cluster that already runs")
+}
+
+// The first fixes come with .1, so a minor version isn't offered while only its .0 is out.
+func TestHoldBackFirstReleases(t *testing.T) {
+	versions := func(newest, upstream map[string]string) K8sVersions {
+		return K8sVersions{
+			Newest: newest, Upstream: upstream, Unavailable: map[string]string{},
+			EOL: map[string]string{"1.34": "2001-10-27"},
+		}
+	}
+	supported := func() map[string]string {
+		return map[string]string{"1.38": "v1.38.0", "1.37": "v1.37.4", "1.36": "v1.36.8"}
+	}
+
+	t.Run("only .0 is out", func(t *testing.T) {
+		v := versions(supported(), map[string]string{"1.38": "v1.38.0"})
+		v.HoldBackFirstReleases("")
+		assert.Equal(t, []string{"1.37", "1.36"}, v.Minors())
+		assert.Equal(t, []string{"only 1.38.0 is out, without the first fixes, which come with 1.38.1"},
+			v.UnavailableReasons("1.38"))
+	})
+	t.Run("the provider only has .0", func(t *testing.T) {
+		v := versions(supported(), map[string]string{"1.38": "v1.38.2"})
+		v.HoldBackFirstReleases("")
+		assert.Equal(t, []string{"the newest 1.38 it has is 1.38.0, without the first fixes, which come with 1.38.1"},
+			v.UnavailableReasons("1.38"))
+	})
+	t.Run("1.38.1 is out", func(t *testing.T) {
+		v := versions(map[string]string{"1.38": "v1.38.1", "1.37": "v1.37.4"}, map[string]string{"1.38": "v1.38.1"})
+		v.HoldBackFirstReleases("")
+		assert.Equal(t, []string{"1.38", "1.37"}, v.Minors())
+		assert.Empty(t, v.Unavailable)
+	})
+	t.Run("the config already runs it", func(t *testing.T) {
+		v := versions(supported(), map[string]string{"1.38": "v1.38.0"})
+		v.HoldBackFirstReleases("v1.38.0")
+		assert.Equal(t, []string{"1.38", "1.37", "1.36"}, v.Minors(), "never offers a cluster only a downgrade")
+	})
+	t.Run("nothing else is supported", func(t *testing.T) {
+		v := versions(map[string]string{"1.38": "v1.38.0", "1.34": "v1.34.13"}, nil)
+		v.HoldBackFirstReleases("")
+		assert.Contains(t, v.Newest, "1.38")
+	})
+	t.Run("next to the other reasons", func(t *testing.T) {
+		v := versions(map[string]string{"1.37": "v1.37.4"}, map[string]string{"1.38": "v1.38.0"})
+		v.Unavailable["1.38"] = "k0s hasn't released 1.38 yet, and no kube-prometheus release supports 1.38 yet"
+		v.HoldBackFirstReleases("")
+		assert.Equal(t, []string{
+			"only 1.38.0 is out, without the first fixes, which come with 1.38.1",
+			"k0s hasn't released 1.38 yet", "no kube-prometheus release supports 1.38 yet",
+		}, v.UnavailableReasons("1.38"))
+	})
+	assert.Nil(t, K8sVersions{}.UnavailableReasons("1.38"))
 }
 
 // CAPH limits Kubernetes below Cluster API's own ; CAPA and CAPZ follow Cluster API.

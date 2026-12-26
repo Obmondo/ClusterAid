@@ -359,7 +359,7 @@ func validateKubeAidForkVersion(ctx context.Context, kubeAidFork config.KubeAidF
 	}
 	// A fork has its own tags : only Obmondo's releases are compared.
 	if repourl.IsObmondoKubeAid(kubeAidFork.URL) {
-		if err := checkKubeAidNotNewer(ctx, version); err != nil {
+		if err := warnNewerKubeAid(ctx, version); err != nil {
 			return err
 		}
 	}
@@ -371,13 +371,12 @@ func validateKubeAidForkVersion(ctx context.Context, kubeAidFork config.KubeAidF
 	return nil
 }
 
-// checkKubeAidNotNewer fails on a KubeAid release newer than the one clusteraid is built and
-// tested against : the version limits it knows, like the Cluster API cap and the chart values it
-// writes, are that release's. A newer KubeAid reaches users with a newer clusteraid, through the
-// daily refresh pull request, like a new Kubernetes version. Like the provider check, only cluster
-// bootstrap, upgrade and config check run it. A branch, a tag that isn't a release, or a fork's
-// version isn't compared.
-func checkKubeAidNotNewer(_ context.Context, version string) error {
+// warnNewerKubeAid warns about a KubeAid release newer than the one clusteraid is built and tested
+// against : it may expect other chart values than clusteraid writes. It's not refused, as KubeAid
+// releases more often than clusteraid : cluster bootstrap and upgrade check the versions its clone
+// pins, and refuse the ones that can't run the cluster. Like the provider check, only they and
+// config check run it. A branch, a tag that isn't a release, or a fork's version isn't compared.
+func warnNewerKubeAid(ctx context.Context, version string) error {
 	if !CheckProviderK8sVersion {
 		return nil
 	}
@@ -394,9 +393,10 @@ func checkKubeAidNotNewer(_ context.Context, version string) error {
 		return nil
 	}
 	// Not "set an older KubeAid" : on a running cluster that rolls every ArgoCD app back.
-	return fmt.Errorf("this clusteraid is built and tested against KubeAid %s, and doesn't know KubeAid %s "+
-		"yet : update clusteraid, as each KubeAid release comes with a clusteraid release", file.KubeAid.Release,
-		version)
+	warnOperator(ctx, fmt.Sprintf("KubeAid %s is newer than %s, the release this clusteraid is built and tested "+
+		"against, so it may expect other chart values than clusteraid writes. Update clusteraid if there's a "+
+		"newer release.", version, file.KubeAid.Release))
+	return nil
 }
 
 // probeKubeAidForkVersionExists ls-remotes the given HTTPS URL and

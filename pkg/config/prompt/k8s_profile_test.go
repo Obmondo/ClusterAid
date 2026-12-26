@@ -42,9 +42,9 @@ func TestBuildK8sProfiles(t *testing.T) {
 	got := buildK8sProfiles(k0sVersions())
 
 	assert.Equal(t, []K8sProfile{
-		{Name: "latest", Label: "Latest", Version: "v1.37.4", EOL: "2099-10-28", Note: "next upgrade is a new minor version"},
-		{Name: "balanced", Label: "Balanced", Version: "v1.36.8", EOL: "2099-06-28", Note: "fixes only, until end of life"},
-		{Name: "proven", Label: "Proven", Version: "v1.35.12", EOL: "2099-02-28", Note: "fixes only, until end of life"},
+		{Name: "early-adopter", Label: "Early Adopter", Version: "v1.37.4", Risk: "Medium", EOL: "2099-10-28", Note: "newest, least tested"},
+		{Name: "balanced", Label: "Balanced", Version: "v1.36.8", Risk: "Low", EOL: "2099-06-28", Note: "fixes only"},
+		{Name: "proven", Label: "Proven", Version: "v1.35.12", Risk: "Lowest", EOL: "2099-02-28", Note: "fixes only"},
 	}, got, "the newest three, never 1.38 or the end-of-life 1.34")
 	assert.Equal(t, "balanced", defaultPickedProfile(got))
 }
@@ -55,7 +55,7 @@ func TestBuildK8sProfiles_NearEOLAndUnknownEOL(t *testing.T) {
 	versions.EOL["1.37"] = ""
 
 	got := buildK8sProfiles(versions)
-	assert.Equal(t, "end of life in under 90 days", got[2].Note)
+	assert.Equal(t, "under 90 days left", got[2].Note)
 	assert.Equal(t, "", got[0].EOL)
 	assert.Contains(t, renderK8sProfileTable(got), "not known yet")
 }
@@ -63,7 +63,7 @@ func TestBuildK8sProfiles_NearEOLAndUnknownEOL(t *testing.T) {
 func TestBuildK8sProfiles_OneMinor(t *testing.T) {
 	got := buildK8sProfiles(parser.K8sVersions{Newest: map[string]string{"1.36": "v1.36.8"}})
 	assert.Len(t, got, 1)
-	assert.Equal(t, "latest", defaultPickedProfile(got), "the only row is the default")
+	assert.Equal(t, "early-adopter", defaultPickedProfile(got), "the only row is the default")
 
 	assert.Empty(t, buildK8sProfiles(parser.K8sVersions{}))
 	assert.Empty(t, defaultPickedProfile(nil))
@@ -72,7 +72,7 @@ func TestBuildK8sProfiles_OneMinor(t *testing.T) {
 func TestProfileForVersion(t *testing.T) {
 	profiles := buildK8sProfiles(k0sVersions())
 	assert.Equal(t, "balanced", profileForVersion(profiles, "v1.36.0"), "matches on the minor")
-	assert.Equal(t, "latest", profileForVersion(profiles, "v1.37.9"))
+	assert.Equal(t, "early-adopter", profileForVersion(profiles, "v1.37.9"))
 	assert.Empty(t, profileForVersion(profiles, "v1.38.1"), "not offered")
 	assert.Empty(t, profileForVersion(profiles, ""))
 }
@@ -80,8 +80,8 @@ func TestProfileForVersion(t *testing.T) {
 func TestHuhOptionsForProfiles_DefaultFirst(t *testing.T) {
 	options := huhOptionsForProfiles(buildK8sProfiles(k0sVersions()))
 	assert.Equal(t, "balanced", options[0].Value)
-	assert.Equal(t, "Balanced   (v1.36.8)", options[0].Key)
-	assert.Equal(t, "latest", options[1].Value)
+	assert.Equal(t, "Balanced      (v1.36.8)", options[0].Key)
+	assert.Equal(t, "early-adopter", options[1].Value)
 }
 
 func TestRenderK8sProfileTable(t *testing.T) {
@@ -93,10 +93,48 @@ func TestRenderK8sProfileTable(t *testing.T) {
 	}
 }
 
+// The widest table : every note, a starred Early Adopter and an unknown end of life.
+func TestRenderK8sProfileTableFitsWithEveryNote(t *testing.T) {
+	versions := k0sVersions()
+	versions.EOL["1.37"] = ""
+	for _, balancedEOL := range []string{"2099-06-28", time.Now().AddDate(0, 0, 30).Format(time.DateOnly)} {
+		versions.EOL["1.36"] = balancedEOL
+		table := renderK8sProfileTable(buildK8sProfiles(versions))
+		for _, line := range splitLines(table) {
+			assert.LessOrEqual(t, len([]rune(line)), 78, "fits an 80-column terminal, indented by 2")
+		}
+	}
+}
+
+// The newer the row, the higher its risk, and a .0 is the riskiest.
+func TestBuildK8sProfilesRisk(t *testing.T) {
+	versions := k0sVersions()
+	table := renderK8sProfileTable(buildK8sProfiles(versions))
+	for _, risk := range []string{"Risk", "Medium", "Low", "Lowest"} {
+		assert.Contains(t, table, risk)
+	}
+
+	versions.Newest["1.37"] = "v1.37.0"
+	got := buildK8sProfiles(versions)
+	assert.Equal(t, "High", got[0].Risk)
+	assert.Equal(t, "no fixes yet", got[0].Note)
+
+	versions.Newest["1.37"] = "v1.37.4"
+	versions.EOL["1.36"] = time.Now().AddDate(0, 0, 30).Format(time.DateOnly)
+	got = buildK8sProfiles(versions)
+	assert.Equal(t, "early-adopter", defaultPickedProfile(got))
+	assert.Equal(t, "Balanced ends soon", got[0].Note, "says why the riskier row is preselected")
+}
+
 func TestRenderUnavailableK8sMinors(t *testing.T) {
 	assert.Contains(t, renderUnavailableK8sMinors(k0sVersions()),
 		"1.38 isn't offered : k0s hasn't released 1.38 yet.")
 	assert.Empty(t, renderUnavailableK8sMinors(parser.K8sVersions{}))
+
+	versions := k0sVersions()
+	versions.Unavailable["1.38"] += ", and no kube-prometheus release supports 1.38 yet"
+	assert.Equal(t, "\n  1.38 isn't offered :\n    - k0s hasn't released 1.38 yet\n"+
+		"    - no kube-prometheus release supports 1.38 yet", renderUnavailableK8sMinors(versions))
 }
 
 func splitLines(s string) []string {
@@ -132,8 +170,8 @@ func TestNewProviderAsksTheVersionAgain(t *testing.T) {
 	}
 }
 
-// The auto-detected version isn't a pick : prefilled, the picker would start on its row, Latest
-// once upstream is a minor ahead of the provider, instead of Balanced.
+// The auto-detected version isn't a pick : prefilled, the picker would start on its row, Early
+// Adopter once upstream is a minor ahead of the provider, instead of Balanced.
 func TestDefaultPromptedConfigLeavesTheK8sVersionToThePicker(t *testing.T) {
 	cfg := defaultPromptedConfig(&autoDetectedConfig{K8sVersion: "v1.37.4"})
 	assert.Empty(t, cfg.K8sVersion)
@@ -143,17 +181,17 @@ func TestDefaultPromptedConfigLeavesTheK8sVersionToThePicker(t *testing.T) {
 }
 
 // Bare metal and BYOH lag a minor version behind, so their Balanced row can be near its end of
-// life : Latest is preselected and starred instead.
+// life : Early Adopter is preselected and starred instead.
 func TestDefaultPickedProfileSkipsANearEOLBalanced(t *testing.T) {
 	soon := time.Now().AddDate(0, 0, 30).Format(time.DateOnly)
 	later := time.Now().AddDate(1, 0, 0).Format(time.DateOnly)
 	profiles := []K8sProfile{
-		{Name: "latest", Label: "Latest", Version: "v1.36.8", EOL: later},
+		{Name: "early-adopter", Label: "Early Adopter", Version: "v1.36.8", EOL: later},
 		{Name: "balanced", Label: "Balanced", Version: "v1.35.12", EOL: soon, NearEOL: true},
 	}
-	assert.Equal(t, "latest", defaultPickedProfile(profiles))
-	assert.Equal(t, "latest", huhOptionsForProfiles(profiles)[0].Value, "the cursor starts on it")
-	assert.Contains(t, renderK8sProfileTable(profiles), "Latest ★")
+	assert.Equal(t, "early-adopter", defaultPickedProfile(profiles))
+	assert.Equal(t, "early-adopter", huhOptionsForProfiles(profiles)[0].Value, "the cursor starts on it")
+	assert.Contains(t, renderK8sProfileTable(profiles), "Early Adopter ★")
 
 	profiles[1].EOL, profiles[1].NearEOL = later, false
 	assert.Equal(t, "balanced", defaultPickedProfile(profiles))

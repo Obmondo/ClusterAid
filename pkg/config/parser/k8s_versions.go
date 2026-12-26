@@ -34,6 +34,8 @@ type K8sVersions struct {
 	// Newest is the newest patch the provider can install, per minor version : "1.37" is
 	// "v1.37.4". It has minor versions past their end of life too : EOL says which.
 	Newest map[string]string
+	// Upstream is upstream's own newest patch per minor version, when it could be asked.
+	Upstream map[string]string
 	// Unavailable says why the provider can't install a minor version upstream has released,
 	// like "k0s hasn't released 1.38 yet".
 	Unavailable map[string]string
@@ -49,6 +51,9 @@ type K8sVersions struct {
 	// a provider's registry that couldn't be reached.
 	Notes []string
 }
+
+// reasonSeparator joins the reasons that keep one minor version out.
+const reasonSeparator = ", and "
 
 // k0sStaleLookahead is how many patches past a stale built-in one k0s's releases are searched
 // from : upstream couldn't say its newest patch, and k0s may have released newer ones.
@@ -72,6 +77,51 @@ func (v K8sVersions) UnavailableMinors() []string {
 	}
 	sortMinorsNewestFirst(minors)
 	return minors
+}
+
+// UnavailableReasons lists every reason minor isn't offered.
+func (v K8sVersions) UnavailableReasons(minor string) []string {
+	why, ok := v.Unavailable[minor]
+	if !ok {
+		return nil
+	}
+	return strings.Split(why, reasonSeparator)
+}
+
+// IsFirstRelease reports whether k8sVersion is a minor version's .0, which has no fixes yet.
+func IsFirstRelease(k8sVersion string) bool {
+	parsed, err := version.ParseSemantic(k8sVersion)
+	return err == nil && parsed.Patch() == 0
+}
+
+// HoldBackFirstReleases stops offering the newest minor version while its newest patch is the .0 :
+// the first fixes come with .1. It's for picking a version, not for validating one, as a cluster
+// can already run a .0. So current's minor version, the config's, stays, and so does the last one
+// left. A minor version already not offered for another reason gets this one first.
+func (v K8sVersions) HoldBackFirstReleases(current string) {
+	for minor, why := range v.Unavailable {
+		if IsFirstRelease(v.Upstream[minor]) {
+			v.Unavailable[minor] = v.firstReleaseReason(minor) + reasonSeparator + why
+		}
+	}
+
+	supported := slices.DeleteFunc(v.Minors(), v.PastEOL)
+	for i, minor := range supported {
+		last := i == len(supported)-1
+		if last || !IsFirstRelease(v.Newest[minor]) || strings.HasPrefix(current, "v"+minor+".") {
+			return
+		}
+		delete(v.Newest, minor)
+		v.Unavailable[minor] = v.firstReleaseReason(minor)
+	}
+}
+
+// firstReleaseReason says why a minor version whose newest patch is the .0 isn't offered.
+func (v K8sVersions) firstReleaseReason(minor string) string {
+	if IsFirstRelease(v.Upstream[minor]) {
+		return "only " + minor + ".0 is out, without the first fixes, which come with " + minor + ".1"
+	}
+	return "the newest " + minor + " it has is " + minor + ".0, without the first fixes, which come with " + minor + ".1"
 }
 
 // PastEOL reports whether minor has reached its end-of-life date.
@@ -185,6 +235,7 @@ func upstreamK8sVersions() (K8sVersions, error) {
 	}
 	versions := K8sVersions{
 		Newest:      map[string]string{},
+		Upstream:    map[string]string{},
 		Unavailable: map[string]string{},
 		EOL:         map[string]string{},
 		Stale:       map[string]bool{},
@@ -218,6 +269,7 @@ func upstreamK8sVersions() (K8sVersions, error) {
 		if !upstreamUnreachable {
 			if released, err := stableMinorK8sReleaseFn(minor); err == nil {
 				patch = released
+				versions.Upstream[cycle] = released
 			} else {
 				slog.Warn("Couldn't fetch the newest K8s patch, using the built-in one",
 					slog.String("minor", cycle), slog.Any("error", err))
@@ -246,7 +298,7 @@ func capK8sVersions(versions *K8sVersions, maxMinor, why string) {
 			// Next to another cap's reason : either alone keeps it out.
 			reason := why
 			if other, ok := versions.Unavailable[cycle]; ok && other != why {
-				reason = other + ", and " + why
+				reason = other + reasonSeparator + why
 			}
 			versions.Unavailable[cycle] = reason
 		}
@@ -304,7 +356,7 @@ func kubePrometheusK8sVersions(versions *K8sVersions) error {
 		// Says so next to the provider's own reason : either alone would still keep it out.
 		why := "no kube-prometheus release supports " + cycle + " yet"
 		if other, ok := versions.Unavailable[cycle]; ok {
-			why = other + ", and " + why
+			why = other + reasonSeparator + why
 		}
 		versions.Unavailable[cycle] = why
 	}
@@ -723,7 +775,7 @@ func yetOrAnyMore(cycle string, offered []string) string {
 func addReason(versions K8sVersions, has func(cycle string) bool, why func(cycle string) string) {
 	for cycle, other := range versions.Unavailable {
 		if reason := why(cycle); !has(cycle) && !strings.Contains(other, reason) {
-			versions.Unavailable[cycle] = other + ", and " + reason
+			versions.Unavailable[cycle] = other + reasonSeparator + reason
 		}
 	}
 }
@@ -784,8 +836,8 @@ func warnUncheckedKubeAid(ctx context.Context, provider string) {
 
 // otherKubeAid reports whether the parsed config uses another KubeAid than the release clusteraid
 // is built against, like an older or newer release, a branch, or a fork, even one with the same
-// tag, as it may pin other versions. config generate has no parsed config : it moves a loaded
-// config on an older release to that release.
+// tag, as it may pin other versions. config generate has no parsed config : its
+// rows are always that release's, even when a loaded config stays on an older one.
 func otherKubeAid(file compatibility.File) bool {
 	general := config.ParsedGeneralConfig
 	if general == nil || general.Forks.KubeaidFork.Version == "" {
