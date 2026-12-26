@@ -182,7 +182,7 @@ func (r *databaseRestores) choose(ctx context.Context, index int, problem error)
 		if choice == startEmpty {
 			return choice, newDatabaseRestore(inventory, restoreEmpty), nil
 		}
-		showWhile(os.Stderr, readingDatabaseBackups, func() {
+		progress.While(os.Stderr, readingDatabaseBackups, func() {
 			inventory, err = readDatabaseInventoryFn(ctx, restore.database, restore.OldRevision)
 		})
 		if err == nil && !inventory.Restorable() {

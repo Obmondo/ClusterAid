@@ -7,6 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -116,4 +119,13 @@ func TestRetryGitOperationDoesNotRetryNonRetryableErrors(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, transport.ErrAuthenticationRequired)
 	assert.Equal(t, 1, attemptCount)
+}
+
+func TestWhatFailed(t *testing.T) {
+	refused := &net.OpError{
+		Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 22},
+		Err: os.NewSyscallError("connect", syscall.ECONNREFUSED),
+	}
+	assert.Equal(t, "127.0.0.1:22 doesn't answer: connection refused", whatFailed(fmt.Errorf("listing refs: %w", refused)))
+	assert.Equal(t, "Git failed: unexpected EOF", whatFailed(errors.New("unexpected EOF")))
 }

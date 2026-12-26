@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/charmbracelet/huh"
@@ -53,6 +52,7 @@ func setUpRecoverTest(t *testing.T, provider string) (*[]string, *[]BootstrapClu
 		return []kubernetes.SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte("{}")}}, nil
 	}
 	readClusterFolderFn = func(context.Context) (clusterFolder, error) { return clusterFolder{}, nil }
+	haveValuesFiles(t)
 	readUnfinishedPlanFn = func(context.Context, recoverKind) (*recoveryPlan, error) { return nil, nil }
 	runningClusterServersFn = func(context.Context, string) ([]string, error) { return nil, nil }
 	askTypedClusterName = func(string) error { t.Fatal("asked to confirm"); return nil }
@@ -337,15 +337,6 @@ func TestRecoverClusterCommitsAroundTheRebuild(t *testing.T) {
 	assert.Equal(t, []string{"recovery settings", "back to normal after the recovery"}, *commits)
 }
 
-// Reading the backups takes a while, so each read says what it is and leaves nothing on screen.
-func TestShowWhile(t *testing.T) {
-	var screen strings.Builder
-	showWhile(&screen, readingDatabaseBackups, func() {
-		assert.Equal(t, "↻ "+readingDatabaseBackups, screen.String())
-	})
-	assert.True(t, strings.HasSuffix(screen.String(), "\033[2K\r"))
-}
-
 func TestRecoverClusterStopsBeforeAnyChange(t *testing.T) {
 	t.Run("no terminal to ask on", func(t *testing.T) {
 		messages, bootstraps, commits := setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
@@ -437,4 +428,11 @@ func TestRecoverClusterConfirmsWithoutDatabaseBackups(t *testing.T) {
 		assert.Contains(t, run(t, messages), "no key. Nothing was changed.")
 		assert.Empty(t, *bootstraps)
 	})
+}
+
+func haveValuesFiles(t *testing.T) {
+	t.Helper()
+	saved := missingValuesFilesFn
+	t.Cleanup(func() { missingValuesFilesFn = saved })
+	missingValuesFilesFn = func([]backedUpDatabase) []backedUpDatabase { return nil }
 }

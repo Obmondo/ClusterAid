@@ -28,6 +28,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
+	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -110,14 +111,14 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 
 	var unfinished *recoveryPlan
 	var refusal string
-	showWhile(os.Stderr, lookingForUnfinished, func() { unfinished, refusal = unfinishedRebuild(ctx) })
+	progress.While(os.Stderr, lookingForUnfinished, func() { unfinished, refusal = unfinishedRebuild(ctx) })
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
 	}
 	// Once the recovery settings are merged, the servers there may be the new ones.
 	if unfinished == nil {
-		showWhile(os.Stderr, "Checking that the old servers are off", func() { refusal = oldServersRefusal(ctx) })
+		progress.While(os.Stderr, "Checking that the old servers are off", func() { refusal = oldServersRefusal(ctx) })
 		if refusal != "" {
 			stopWithoutReport(ctx, refusal)
 			return
@@ -126,7 +127,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 
 	var backups []kubernetes.SealedSecretsKeyBackup
 	var err error
-	showWhile(os.Stderr, readingKeyBackups, func() { backups, err = readSealedSecretsKeyBackupsFn(ctx) })
+	progress.While(os.Stderr, readingKeyBackups, func() { backups, err = readSealedSecretsKeyBackupsFn(ctx) })
 	if err != nil {
 		stop(ctx, "Couldn't read the sealed-secrets key backups: "+err.Error()+". Nothing was changed.")
 		return
@@ -162,7 +163,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
 	if len(plan.Databases) > 0 {
 		if err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "recovery settings", recoverySettings(plan)); err != nil {
-			stop(ctx, "Couldn't commit the recovery settings to kubeaid-config: "+err.Error())
+			stop(ctx, "Couldn't commit the recovery settings to kubeaid-config: "+err.Error()+". This run changed no server or database.")
 			return
 		}
 		if err := raiseLocalRevisions(ctx, plan); err != nil {
@@ -221,13 +222,13 @@ func planRecovery(
 	var inventories []databaseInventory
 	var err error
 	if unfinished == nil && len(backedUpDatabases()) > 0 {
-		showWhile(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
+		progress.While(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
 		if err != nil {
 			return recoveryPlan{}, recoveryScope{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
 		}
 	}
 	var folder clusterFolder
-	showWhile(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
+	progress.While(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
 	if err != nil {
 		return recoveryPlan{}, recoveryScope{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}

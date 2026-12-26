@@ -17,6 +17,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
+	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -152,6 +153,9 @@ func checkBackups(
 		return secrets, "The sealed-secrets key backups can't be used: " + err.Error() + ". Nothing was changed."
 	}
 	printBackupChecks(&secrets, inventories)
+	if refusal := valuesFilesRefusal(backedUpDatabases()); refusal != "" {
+		return secrets, refusal
+	}
 	if carriesOn {
 		return secrets, ""
 	}
@@ -191,12 +195,12 @@ func checkSecretsForDrill(ctx context.Context) (secretsCheck, error) {
 	defer leaveScratch()
 
 	var keyBackups []kubernetes.SealedSecretsKeyBackup
-	showWhile(os.Stderr, readingKeyBackups, func() { keyBackups, err = readSealedSecretsKeyBackupsFn(ctx) })
+	progress.While(os.Stderr, readingKeyBackups, func() { keyBackups, err = readSealedSecretsKeyBackupsFn(ctx) })
 	if err != nil {
 		return secretsCheck{}, err
 	}
 	var folder clusterFolder
-	showWhile(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
+	progress.While(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
 	if err != nil {
 		return secretsCheck{}, fmt.Errorf("reading kubeaid-config: %w", err)
 	}

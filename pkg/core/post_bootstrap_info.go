@@ -66,16 +66,9 @@ func printPostBootstrapNextSteps(ctx context.Context, keycloakAdminPassword stri
 // clusterReachableTimeout, as if hung.
 func checkClusterReachableOnScreen(w io.Writer, check func() error) error {
 	var err error
-	showWhile(w, "Checking that the cluster answers (up to "+progress.FormatDuration(clusterReachableTimeout)+")",
+	progress.While(w, "Checking that the cluster answers (up to "+progress.FormatDuration(clusterReachableTimeout)+")",
 		func() { err = check() })
 	return err
-}
-
-// showWhile says what work is doing, and erases that line once it's done.
-func showWhile(w io.Writer, text string, work func()) {
-	_, _ = fmt.Fprint(w, "↻ "+text)
-	work()
-	_, _ = fmt.Fprint(w, "\033[2K\r")
 }
 
 // vpnClusterNextSteps is the closing screen for a managed-Keycloak VPN cluster: create the first

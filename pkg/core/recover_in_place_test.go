@@ -205,6 +205,7 @@ func setUpInPlaceTest(t *testing.T) *inPlaceWorld {
 	}).Build()
 
 	connectToRunningClusterFn = func(context.Context) (client.Client, func(), error) { return w.client, func() {}, nil }
+	haveValuesFiles(t)
 	readUnfinishedPlanFn = func(context.Context, recoverKind) (*recoveryPlan, error) {
 		w.committed = w.unfinished
 		return w.unfinished, nil
