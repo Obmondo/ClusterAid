@@ -63,9 +63,10 @@ func (*AWS) UpdateCapiClusterValuesFile(ctx context.Context, path string, update
 
 	yqCmd := yqCmdLib.New()
 	yqCmd.SetArgs([]string{
-		"--in-place", "--yaml-output", "--yaml-roundtrip",
+		"eval",
 		fmt.Sprintf("(.aws.controlPlane.ami.id) = \"%s\"", parsedUpdates.AMIID),
 		path,
+		"--inplace",
 	})
 	if err := yqCmd.ExecuteContext(ctx); err != nil {
 		return fmt.Errorf("updating AMI ID for control-plane nodes in values-capi-cluster.yaml: %w", err)
@@ -73,9 +74,10 @@ func (*AWS) UpdateCapiClusterValuesFile(ctx context.Context, path string, update
 
 	yqCmd = yqCmdLib.New()
 	yqCmd.SetArgs([]string{
-		"--in-place", "--yaml-output", "--yaml-roundtrip",
+		"eval",
 		fmt.Sprintf("(.aws.nodeGroups[].ami.id) = \"%s\"", parsedUpdates.AMIID),
 		path,
+		"--inplace",
 	})
 	if err := yqCmd.ExecuteContext(ctx); err != nil {
 		return fmt.Errorf("updating AMI ID for nodegroups in values-capi-cluster.yaml: %w", err)
