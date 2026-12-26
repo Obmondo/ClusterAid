@@ -26,6 +26,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/config/parser"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -68,6 +69,7 @@ var (
 // already there.
 func FetchMissingGeneralConfig(ctx context.Context, source KubeAidConfigSource) error {
 	if err := parser.ResolveConfigsDirectory(ctx); err != nil {
+		failure.MarkConfigMistake()
 		return fmt.Errorf("resolving config source: %w", err)
 	}
 
@@ -122,6 +124,7 @@ func fetchGeneralConfig(ctx context.Context, source KubeAidConfigSource) (conten
 		}
 	}
 	if source.RepoURL == "" {
+		failure.MarkConfigMistake()
 		return nil, "", fmt.Errorf("no general.yaml in %s, and no kubeaid-config to fetch it from: "+
 			"pass --%s (and --%s, when the cluster's folder isn't its name)",
 			globals.ConfigsDirectory, constants.FlagNameKubeAidConfigURL, constants.FlagNameKubeAidConfigFolder)
