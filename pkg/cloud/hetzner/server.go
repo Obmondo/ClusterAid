@@ -46,10 +46,34 @@ func (h *Hetzner) GetHCloudServerIDsForCluster(ctx context.Context, name string)
 	return serverIDs, nil
 }
 
+// RunningClusterServers names the cluster's servers that aren't off, without its NAT gateway: a
+// rebuild uses that one again.
+func (h *Hetzner) RunningClusterServers(ctx context.Context, cluster string) ([]string, error) {
+	servers, err := h.hcloudClient.Server.AllWithOpts(ctx, hcloud.ServerListOpts{
+		ListOpts: withPageSize(hcloud.ListOpts{LabelSelector: clusterLabelPrefix + cluster}),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the servers of %s: %w", cluster, err)
+	}
+
+	var running []string
+	for _, server := range servers {
+		if server.Status == hcloud.ServerStatusOff || server.Name == natGatewayName(cluster) {
+			continue
+		}
+		running = append(running, server.Name)
+	}
+	return running, nil
+}
+
+func natGatewayName(cluster string) string {
+	return cluster + "-nat-gateway"
+}
+
 func (h *Hetzner) CreateNATGateway(ctx context.Context, networkID int) error {
 	hetznerConfig := config.ParsedGeneralConfig.Cloud.Hetzner
 	clusterName := config.ParsedGeneralConfig.Cluster.Name
-	serverName := fmt.Sprintf("%s-nat-gateway", clusterName)
+	serverName := natGatewayName(clusterName)
 
 	server, err := h.findOrCreateNATGatewayServer(ctx, serverName, networkID)
 	if err != nil {

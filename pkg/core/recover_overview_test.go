@@ -104,6 +104,7 @@ func TestRecoveryScreens(t *testing.T) {
 
 	overview := strings.Join(scope.overviewLines(0), "\n")
 	t.Log("\n" + overview)
+	assert.Contains(t, overview, "Old cluster  ✓ no servers running")
 	assert.Contains(t, overview, "Servers      new: 3 control plane, 2 workers")
 	assert.Contains(t, overview, "sealed-secrets key backup, 23 Dec 04:05 UTC", "the newest backup's date")
 	assert.Contains(t, overview, "keycloak     from its backups, up to 23 Dec 10:41 UTC")

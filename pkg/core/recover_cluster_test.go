@@ -30,11 +30,13 @@ func setUpRecoverTest(t *testing.T, provider string) (*[]string, *[]BootstrapClu
 	origProvider, origSecrets, origTemp := globals.CloudProviderName, config.ParsedSecretsConfig, constants.TempDirectory
 	origRead, origBootstrap, origInterrupt := readSealedSecretsKeyBackupsFn, bootstrapClusterFn, onInterruptFn
 	origExists, origDelete, origRemove := k3dClusterExistsFn, deleteK3DClusterFn, removeAllFn
+	origUnfinished, origServers, origFolder := readUnfinishedPlanFn, runningClusterServersFn, readDatabaseInventoryFn
 	origClusterFolder, origConfirm, origTerminal := readClusterFolderFn, askTypedClusterName, stdinIsTerminal
 	t.Cleanup(func() {
 		globals.CloudProviderName, config.ParsedSecretsConfig, constants.TempDirectory = origProvider, origSecrets, origTemp
 		readSealedSecretsKeyBackupsFn, bootstrapClusterFn, onInterruptFn = origRead, origBootstrap, origInterrupt
 		k3dClusterExistsFn, deleteK3DClusterFn, removeAllFn = origExists, origDelete, origRemove
+		readUnfinishedPlanFn, runningClusterServersFn, readDatabaseInventoryFn = origUnfinished, origServers, origFolder
 		readClusterFolderFn, askTypedClusterName, stdinIsTerminal = origClusterFolder, origConfirm, origTerminal
 	})
 
@@ -50,6 +52,8 @@ func setUpRecoverTest(t *testing.T, provider string) (*[]string, *[]BootstrapClu
 		return []kubernetes.SealedSecretsKeyBackup{{Name: "20261201.gz", Content: []byte("{}")}}, nil
 	}
 	readClusterFolderFn = func(context.Context) (clusterFolder, error) { return clusterFolder{}, nil }
+	readUnfinishedPlanFn = func(context.Context, recoverKind) (*recoveryPlan, error) { return nil, nil }
+	runningClusterServersFn = func(context.Context, string) ([]string, error) { return nil, nil }
 	askTypedClusterName = func(string) error { t.Fatal("asked to confirm"); return nil }
 	bootstraps := &[]BootstrapClusterArgs{}
 	bootstrapClusterFn = func(_ context.Context, args BootstrapClusterArgs) {
