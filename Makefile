@@ -94,6 +94,10 @@ check-k8s-eol: ## Check that the embedded K8s EOL data, built-in K3s images and 
 	fi
 	@echo "The K8s EOL data, built-in K3s images and K8s compatibility data are up to date"
 
+.PHONY: check-kubeaid-charts
+check-kubeaid-charts: ## Render clusteraid's values with the charts of the KubeAid release it is built against (or KUBEAID_VERSION)
+	@./tools/check-kubeaid-charts.sh
+
 .PHONY: check-generated
 check-generated: ## Check that generated config artifacts are up to date with the config structs
 	@go run ./tools/generators/cmd \

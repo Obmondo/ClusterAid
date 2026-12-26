@@ -63,11 +63,11 @@ const netBirdGroupsMapperName = "groups"
 
 // netBirdClientID is the OIDC client_id of the public PKCE / device-
 // flow client NetBird's CLI (and Dashboard SSO) authenticates as.
-// It's used in two places that must agree with NetBird Mgmt's
-// templated values:
+// It must agree with the audiences in NetBird Mgmt's config, which
+// KubeAid's netbird chart sets to IDP_CLIENT_ID:
 //
-//	"AuthAudience": "{{ .IDP_CLIENT_ID }}"  ← from values-netbird.yaml.tmpl
-//	"Audience":     "{{ .IDP_CLIENT_ID }}"
+//	httpConfig.authAudience: "{{ .IDP_CLIENT_ID }}"
+//	pkceAuthorizationFlow.providerConfig.audience: "{{ .IDP_CLIENT_ID }}"
 //
 // IDP_CLIENT_ID resolves to "netbird-client" via the
 // netbird/idpClientID Secret clusteraid renders, so the api scope's
@@ -80,8 +80,8 @@ const netBirdClientID = "netbird-client"
 
 // netBirdPKCERedirectURI is the localhost callback the NetBird mobile
 // and desktop apps listen on during the PKCE login flow. It must match
-// PKCEAuthorizationFlow.ProviderConfig.RedirectURLs in
-// values-netbird.yaml.tmpl; Keycloak rejects the login otherwise.
+// pkceAuthorizationFlow.providerConfig.redirectURLs in KubeAid's
+// netbird chart; Keycloak rejects the login otherwise.
 const netBirdPKCERedirectURI = "http://localhost:53000"
 
 // netBirdAudienceMapperName is the human-readable name of the

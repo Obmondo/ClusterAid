@@ -1,0 +1,177 @@
+// Copyright 2026 Obmondo
+// SPDX-License-Identifier: Apache-2.0
+
+package core
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chart/loader"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
+	"sigs.k8s.io/yaml"
+
+	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
+)
+
+// envKubeAidDir is a KubeAid checkout for the tests that render its charts, which are skipped
+// without it. `make check-kubeaid-charts` downloads one and sets it.
+const envKubeAidDir = "CLUSTERAID_TEST_KUBEAID_DIR"
+
+// renderKubeAidChart renders a KubeAid chart with clusteraid's values, as Argo CD does, and returns
+// the objects by "Kind/name". It fails when the values don't fit the chart's schema.
+func renderKubeAidChart(t *testing.T, app string, values map[string]any) map[string]map[string]any {
+	t.Helper()
+	kubeAidDir := os.Getenv(envKubeAidDir)
+	if kubeAidDir == "" {
+		t.Skip(envKubeAidDir + " isn't set : run make check-kubeaid-charts")
+	}
+
+	chart, err := loader.Load(filepath.Join(kubeAidDir, "argocd-helm-charts", app))
+	require.NoError(t, err)
+	require.NoError(t, chartutil.ProcessDependenciesWithMerge(chart, values))
+	renderValues, err := chartutil.ToRenderValues(chart, values,
+		chartutil.ReleaseOptions{Name: app, Namespace: app, IsInstall: true}, chartutil.DefaultCapabilities)
+	require.NoError(t, err, "KubeAid's %s chart refuses clusteraid's values", app)
+	files, err := engine.Render(chart, renderValues)
+	require.NoError(t, err)
+
+	objects := map[string]map[string]any{}
+	for name, content := range files {
+		if filepath.Ext(name) != ".yaml" {
+			continue
+		}
+		for _, document := range strings.Split("\n"+content, "\n---") {
+			var object map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(document), &object), name)
+			if object != nil {
+				objects[fmt.Sprintf("%v/%v", object["kind"], subMap(t, object, "metadata")["name"])] = object
+			}
+		}
+	}
+	return objects
+}
+
+// asText is an object as YAML, to search.
+func asText(t *testing.T, object map[string]any) string {
+	t.Helper()
+	require.NotNil(t, object)
+	text, err := yaml.Marshal(object)
+	require.NoError(t, err)
+	return string(text)
+}
+
+func chartTestValues(t *testing.T) *TemplateValues {
+	t.Helper()
+	cluster := vpnClusterWithManagedKeycloak()
+	cluster.Keycloak.DNS, cluster.Keycloak.Realm = "keycloak.acme.test", "acme"
+	cluster.NetBird = &config.NetBirdConfig{
+		DNS: "netbird.acme.test", StunDNS: "stun.acme.test", TurnDNS: "turn.acme.test", DNSZone: "mesh.acme.test",
+	}
+	return &TemplateValues{
+		ClusterConfig:          cluster,
+		KeycloakDatabaseBackup: testDatabaseBackup(constants.PostgresInstanceKeycloak),
+		NetBirdDatabaseBackup:  testDatabaseBackup(constants.PostgresInstanceNetBird),
+	}
+}
+
+func TestKubeAidNetBirdChart(t *testing.T) {
+	for name, floatingIPs := range map[string][]string{
+		"one control plane": nil,
+		"floating IPs":      {"203.0.113.9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := chartTestValues(t)
+			values.CoturnFloatingIPs = floatingIPs
+			objects := renderKubeAidChart(t, "netbird",
+				renderTemplateToMap(t, "templates/argocd-apps/values-netbird.yaml.tmpl", values))
+
+			for key, object := range objects {
+				assert.NotContains(t, asText(t, object), "vpn.example.com", "%s keeps the chart's placeholder host", key)
+				assert.NotContains(t, asText(t, object), "keycloak.example.com", "%s keeps the chart's placeholder host", key)
+			}
+
+			management, _ := subMap(t, objects["ConfigMap/netbird-management"], "data")["management.json"].(string)
+			for _, want := range []string{
+				`"rels://netbird.acme.test:443/relay"`,
+				`"uri": "netbird.acme.test:443"`,
+				`"https://keycloak.acme.test/auth/realms/acme/.well-known/openid-configuration"`,
+				`"https://keycloak.acme.test/auth/realms/acme/protocol/openid-connect/token"`,
+				`"https://keycloak.acme.test/auth/admin/realms/acme"`,
+				`"engine": "postgres"`,
+				// What pkg/keycloak sets up in the realm.
+				`"http://localhost:53000"`,
+				`"openid profile email offline_access api"`,
+			} {
+				assert.Contains(t, management, want)
+			}
+
+			deployment := asText(t, objects["Deployment/netbird-management"])
+			assert.Contains(t, deployment, "--single-account-mode-domain=netbird.acme.test")
+			assert.Contains(t, deployment, "--dns-domain=mesh.acme.test")
+			assert.Contains(t, asText(t, objects["Deployment/netbird-relay"]), "rels://netbird.acme.test:443/relay")
+			assert.Contains(t, asText(t, objects["Deployment/netbird-dashboard"]), "openid profile email offline_access api")
+
+			for ingress, path := range map[string]string{
+				"netbird-management": "/api", "netbird-management-grpc": "/management",
+				"netbird-signal": "/signalexchange", "netbird-relay": "/relay", "netbird-dashboard": "/",
+			} {
+				text := asText(t, objects["Ingress/"+ingress])
+				assert.Contains(t, text, "path: "+path+"\n", ingress)
+				assert.Contains(t, text, "host: netbird.acme.test\n", ingress)
+				assert.Contains(t, text, "secretName: netbird-tls\n", ingress)
+			}
+		})
+	}
+}
+
+// TestKubeAidChartsDatabaseRecovery checks that recover's settings make each app's chart restore
+// its database from the old backup folder and back up to a new one, and that commit 2 undoes it.
+func TestKubeAidChartsDatabaseRecovery(t *testing.T) {
+	target := mustUTC(t, "2026-12-23T09:00:00Z")
+	for _, app := range []struct {
+		name     string
+		database backedUpDatabase
+	}{
+		{"keycloakx", backedUpDatabase{constants.PostgresInstanceKeycloak, constants.NamespaceKeycloak}},
+		{"netbird", backedUpDatabase{constants.PostgresInstanceNetBird, constants.NamespaceNetBird}},
+	} {
+		t.Run(app.name, func(t *testing.T) {
+			repoDir, clusterDir, workTree := initClusterFolder(t)
+			relativeDir, err := filepath.Rel(repoDir, clusterDir)
+			require.NoError(t, err)
+			valuesFile := filepath.Join(clusterDir, appValuesFile(app.database))
+			values, err := yaml.Marshal(renderTemplateToMap(t,
+				"templates/argocd-apps/values-"+app.name+".yaml.tmpl", chartTestValues(t)))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(valuesFile, values, 0o600))
+
+			restore := newDatabaseRestore(databaseInventory{backedUpDatabase: app.database, Revision: 3, BaseBackups: 1}, restoreAtTime)
+			restore.TargetTime = &target
+			plan := recoveryPlan{Cluster: "demo-cluster", Kind: "disaster-recovery", Databases: []databaseRestore{restore}}
+			cluster := "Cluster/" + app.database.instance + "-pgsql"
+
+			require.NoError(t, recoverySettings(plan)(t.Context(), clusterDir, relativeDir, workTree))
+			objects := renderKubeAidChart(t, app.name, readYAML(t, valuesFile))
+			spec := subMap(t, objects[cluster], "spec")
+			recovery := subMap(t, subMap(t, spec, "bootstrap"), "recovery")
+			assert.Equal(t, "2026-12-23T09:00:00Z", subMap(t, recovery, "recoveryTarget")["targetTime"])
+			assert.Contains(t, asText(t, map[string]any{"from": spec["externalClusters"]}), "serverName: revision-3\n")
+			assert.Contains(t, asText(t, map[string]any{"to": spec["plugins"]}), "serverName: revision-4\n")
+
+			_, err = workTree.Add(filepath.Join(relativeDir, recoveryPlanFile))
+			require.NoError(t, err)
+			require.NoError(t, backToNormal(plan)(t.Context(), clusterDir, relativeDir, workTree))
+			spec = subMap(t, renderKubeAidChart(t, app.name, readYAML(t, valuesFile))[cluster], "spec")
+			assert.NotContains(t, spec, "externalClusters")
+			assert.Contains(t, asText(t, map[string]any{"to": spec["plugins"]}), "serverName: revision-4\n")
+		})
+	}
+}

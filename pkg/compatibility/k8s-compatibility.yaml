@@ -4,7 +4,7 @@
 
 # The KubeAid release this clusteraid is built against, and what it pins.
 kubeaid:
-  release: 42.0.0
+  release: 42.1.0
   clusterAPI: v1.13.8
   # The infrastructure providers its capi-cluster chart pins.
   providers:
