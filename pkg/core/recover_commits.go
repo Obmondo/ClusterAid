@@ -73,8 +73,9 @@ func commitToKubeAidConfig(ctx context.Context, skipPRWorkflow bool, message str
 func yqEdit(ctx context.Context, file, expression string) error {
 	yqCmd := yqCmdLib.New()
 	yqCmd.SetArgs([]string{"eval", expression, file, "--inplace"})
+	yqCmd.SilenceErrors, yqCmd.SilenceUsage = true, true
 	if err := yqCmd.ExecuteContext(ctx); err != nil {
-		return fmt.Errorf("editing %s with %q: %w", file, expression, err)
+		return fmt.Errorf("editing %s: %w", path.Base(file), err)
 	}
 	return nil
 }

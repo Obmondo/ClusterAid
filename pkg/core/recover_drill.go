@@ -225,7 +225,11 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 	}
 	live := config.ParsedGeneralConfig.Cluster.Name
 
-	if refusal := checkArgoCDKeyReadOnlyFn(ctx); refusal != "" {
+	var refusal string
+	progress.While(os.Stderr, "Checking that ArgoCD's key can only read kubeaid-config", func() {
+		refusal = checkArgoCDKeyReadOnlyFn(ctx)
+	})
+	if refusal != "" {
 		return drillPlan{}, refusal
 	}
 
@@ -236,7 +240,8 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 	if err := checkDrillName(name, live); err != nil {
 		return refuse("The drill can't be named "+name, err)
 	}
-	taken, err := provider.DrillNameTaken(ctx, name)
+	var taken []string
+	progress.While(os.Stderr, "Checking that the name is free on Hetzner", func() { taken, err = provider.DrillNameTaken(ctx, name) })
 	if err != nil {
 		return refuse("Couldn't check that the name is free on Hetzner", err)
 	}
@@ -254,7 +259,7 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 	}
 
 	var inventories []databaseInventory
-	showWhile(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
+	progress.While(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
 	if err != nil {
 		return refuse("Couldn't read the database backups", err)
 	}
@@ -284,11 +289,15 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 		}
 		plan.keys, plan.liveKeys = config.ParsedSecretsConfig.DisasterRecovery.DatabaseBackups, true
 	}
-	if err := checkDrillBucketKeys(ctx, plan); err != nil {
+	progress.While(os.Stderr, "Checking that the keys can read the database backups", func() { err = checkDrillBucketKeys(ctx, plan) })
+	if err != nil {
 		return refuse("Those keys can't read the database backups", err)
 	}
 
-	if plan.worker, err = drillWorker(ctx, provider, config.ParsedGeneralConfig.Cloud.Hetzner); err != nil {
+	progress.While(os.Stderr, "Picking the size of the drill's worker", func() {
+		plan.worker, err = drillWorker(ctx, provider, config.ParsedGeneralConfig.Cloud.Hetzner)
+	})
+	if err != nil {
 		return refuse("Couldn't size the drill's worker", err)
 	}
 	fmt.Println(ui.RenderBox("Drill plan", ui.Accent, drillPlanLines(plan)...))

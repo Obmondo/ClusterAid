@@ -66,7 +66,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	defer disconnect()
 
 	var unfinished *recoveryPlan
-	showWhile(os.Stderr, lookingForUnfinished, func() { unfinished, err = readUnfinishedPlanFn(ctx, recoverKindRestoreInPlace) })
+	progress.While(os.Stderr, lookingForUnfinished, func() { unfinished, err = readUnfinishedPlanFn(ctx, recoverKindRestoreInPlace) })
 	if err != nil {
 		stop(ctx, "Couldn't check kubeaid-config for an unfinished recovery: "+err.Error()+". Nothing was changed.")
 		return
@@ -273,6 +273,13 @@ func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfini
 	if refusal := databaseRecoveryRefusal(plan); refusal != "" {
 		return recoveryPlan{}, refusal
 	}
+	var picked []backedUpDatabase
+	for _, restore := range plan.Databases {
+		picked = append(picked, restore.database)
+	}
+	if refusal := valuesFilesRefusal(picked); refusal != "" {
+		return recoveryPlan{}, refusal
+	}
 
 	// The box of a plan that's carried on with was shown before the question.
 	if !carriesOn {
@@ -373,7 +380,7 @@ func pickDatabaseInPlace(ctx context.Context, clusterClient client.Client, datab
 	}
 
 	var inventory databaseInventory
-	showWhile(os.Stderr, readingDatabaseBackups, func() { inventory, err = readDatabaseInventoryFn(ctx, database, revision) })
+	progress.While(os.Stderr, readingDatabaseBackups, func() { inventory, err = readDatabaseInventoryFn(ctx, database, revision) })
 	if err != nil {
 		return databaseRestore{}, false, fmt.Errorf("reading the database backups: %w", err)
 	}

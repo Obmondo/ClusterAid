@@ -6,11 +6,15 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
+
+	"github.com/Obmondo/clusteraid/pkg/utils/progress"
 )
 
 var (
@@ -22,6 +26,8 @@ var (
 func retryGitOperation(ctx context.Context, operation string, fn func() error) error {
 	var err error
 	retryDelay := gitOperationInitialRetryDelay
+	noteDone := func() {}
+	defer func() { noteDone() }()
 
 	for attempt := 1; attempt <= gitOperationMaxAttempts; attempt++ {
 		err = fn()
@@ -42,6 +48,9 @@ func retryGitOperation(ctx context.Context, operation string, fn func() error) e
 			slog.String("error", err.Error()),
 		)
 
+		noteDone = progress.Note(ctx, fmt.Sprintf("%s. Trying again in %s (%d of %d)",
+			whatFailed(err), retryDelay, attempt+1, gitOperationMaxAttempts))
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -55,6 +64,19 @@ func retryGitOperation(ctx context.Context, operation string, fn func() error) e
 	}
 
 	return err
+}
+
+// whatFailed is a git error for the screen: which server doesn't answer, when that's the problem.
+func whatFailed(err error) string {
+	var dial *net.OpError
+	if !errors.As(err, &dial) || dial.Op != "dial" || dial.Addr == nil {
+		return "Git failed: " + err.Error()
+	}
+	why := dial.Err
+	for errors.Unwrap(why) != nil {
+		why = errors.Unwrap(why)
+	}
+	return dial.Addr.String() + " doesn't answer: " + why.Error()
 }
 
 func retryGitOperationWithResult[T any](
