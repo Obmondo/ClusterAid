@@ -108,7 +108,7 @@ func TestRecoveryScreens(t *testing.T) {
 	assert.Contains(t, overview, "Servers      new: 3 control plane, 2 workers")
 	assert.Contains(t, overview, "sealed-secrets key backup, 23 Dec 04:05 UTC", "the newest backup's date")
 	assert.Contains(t, overview, "keycloak     from its backups, up to 23 Dec 10:41 UTC")
-	assert.Contains(t, overview, "netbird      ✗ no finished backup: it starts empty")
+	assert.Contains(t, overview, "netbird      ✗ no backup to restore: it starts empty")
 	assert.Contains(t, overview, "orders       ✗ MariaDB: recover can't restore it yet")
 	assert.Contains(t, overview, "logs         ✗ MongoDB without a backup of its own")
 	assert.Contains(t, overview, "Other disks  ✗ no backup: they start empty")

@@ -257,6 +257,7 @@ func planDrill(ctx context.Context, provider drillCloud) (drillPlan, string) {
 	if err != nil {
 		return refuse("Couldn't read the database backups", err)
 	}
+	checkBackupsForDrill(ctx, inventories)
 	if !slices.ContainsFunc(inventories, databaseInventory.Restorable) {
 		return drillPlan{}, "No database has a finished backup, so there's nothing to test."
 	}

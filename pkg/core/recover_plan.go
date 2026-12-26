@@ -55,9 +55,10 @@ type databaseRestore struct {
 	ClusterUID    types.UID `yaml:"clusterUID,omitempty"`
 	AutomaticSync bool      `yaml:"automaticSync,omitempty"`
 
-	database backedUpDatabase
-	latest   time.Time
-	leaveOut bool
+	database  backedUpDatabase
+	latest    time.Time
+	beforeGap bool
+	leaveOut  bool
 }
 
 // recoveryPlan is what recover will do, as recovery-plan.yaml records it.
@@ -84,6 +85,9 @@ func (r databaseRestore) describe() string {
 		if r.latest.IsZero() {
 			// A plan read back from kubeaid-config.
 			return "its latest point"
+		}
+		if r.beforeGap {
+			return "before the gap, " + shortTime(r.latest) + " UTC"
 		}
 		return "latest, " + shortTime(r.latest) + " UTC"
 	case restoreAtTime:
@@ -116,6 +120,7 @@ func newDatabaseRestore(inventory databaseInventory, kind restoreKind) databaseR
 		NewRevision: inventory.Revision + 1,
 		database:    inventory.backedUpDatabase,
 		latest:      inventory.Latest,
+		beforeGap:   inventory.Gap,
 		leaveOut:    inventory.LeaveOut,
 	}
 	if restore.pointInTime() {
@@ -130,9 +135,8 @@ func parseTargetTime(typed string, inventory databaseInventory) (time.Time, erro
 	if err != nil {
 		return time.Time{}, errors.New("write it as YYYY-MM-DD HH:MM:SS, in UTC")
 	}
-	if target.Before(inventory.Earliest) || target.After(inventory.Latest) {
-		return time.Time{}, fmt.Errorf("the backups reach from %s to %s",
-			utcLabel(inventory.Earliest), utcLabel(inventory.Latest))
+	if !inventory.reaches(target) {
+		return time.Time{}, errors.New("the backups reach " + inventory.reachNote(utcLabel))
 	}
 	return target, nil
 }
@@ -165,15 +169,27 @@ func restorePointOptions(inventory databaseInventory, now time.Time) []huh.Optio
 		return []huh.Option[restorePoint]{empty}
 	}
 
+	latest, name := restorePoint{kind: restoreLatest}, "Latest"
+	if inventory.Gap {
+		name = "Before the gap"
+	}
+	if inventory.NewestUnusable {
+		// Without a time, CNPG would take the newest base backup.
+		latest = restorePoint{kind: restoreAtTime, at: inventory.Latest.Truncate(time.Second)}
+	}
 	options := []huh.Option[restorePoint]{
-		restorePointOption("Latest", shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)), restorePoint{kind: restoreLatest}),
+		restorePointOption(name, shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)), latest),
 	}
 	for _, end := range inventory.BaseBackups[:min(listedBackups, len(inventory.BaseBackups))] {
 		options = append(options,
 			restorePointOption("Backup", shortTime(end), ago(now.Sub(end)), restorePoint{kind: restoreAtTime, at: end}))
 	}
+	reach := "any second since " + shortTime(inventory.Earliest)
+	if inventory.Gap || len(inventory.Holes) > 0 {
+		reach = "any second " + inventory.reachNote(shortTime)
+	}
 	return append(options,
-		restorePointOption("Another time…", "", "any second since "+shortTime(inventory.Earliest), restorePoint{kind: restoreAtTime}),
+		restorePointOption("Another time…", "", reach, restorePoint{kind: restoreAtTime}),
 		empty)
 }
 
@@ -209,8 +225,14 @@ func ago(age time.Duration) string {
 // backupsNote says what the list of restore points leaves out, or "".
 func backupsNote(inventory databaseInventory) string {
 	count := len(inventory.BaseBackups)
+	if count == 0 && inventory.Unusable > 0 {
+		return fmt.Sprintf("No backup in cnpg/%s/revision-%d has all the log files it needs.", inventory.instance, inventory.Revision)
+	}
 	if count == 0 {
 		return fmt.Sprintf("There's no finished backup in cnpg/%s/revision-%d.", inventory.instance, inventory.Revision)
+	}
+	if inventory.Gap {
+		return "Log files are missing after " + shortTime(inventory.Latest) + ": what was written later can't be restored."
 	}
 	if count > listedBackups {
 		return fmt.Sprintf("The %d newest of %d backups. \"Another time…\" reaches the rest.", listedBackups, count)
@@ -340,7 +362,7 @@ func askTargetTime(inventory databaseInventory) (time.Time, error) {
 	if err := ui.NewForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Restore " + inventory.instance + " to (UTC, YYYY-MM-DD HH:MM:SS)").
-			Description("From " + utcLabel(inventory.Earliest) + "\n  to " + utcLabel(inventory.Latest)).
+			Description("The backups reach " + inventory.reachNote(utcLabel)).
 			Placeholder(inventory.Latest.UTC().Format(targetTimeLayout)).
 			Value(&typed).
 			Validate(func(value string) error {
@@ -384,7 +406,8 @@ func newRecoveryPlan(inventories []databaseInventory, yes bool) (recoveryPlan, e
 	}
 
 	useDefaults := yes
-	if !yes && slices.ContainsFunc(inventories, databaseInventory.Restorable) {
+	// With a gap, the latest point misses what was written after it, so each database is asked about.
+	if !yes && !anyGap(inventories) && slices.ContainsFunc(inventories, databaseInventory.Restorable) {
 		var err error
 		if useDefaults, err = askAllToLatest(inventories); err != nil {
 			return recoveryPlan{}, err

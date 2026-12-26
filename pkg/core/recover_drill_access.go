@@ -21,20 +21,30 @@ var (
 	deployKeyAuthFn             = gitUtils.DeployKeyAuth
 )
 
-// checkArgoCDKeyReadOnly says why it refuses a deploy key that can push, or that might: the copy gets
-// ArgoCD's keys, and could write to the live cluster's repos with them. It changes nothing on the git host.
-func checkArgoCDKeyReadOnly(ctx context.Context) string {
-	// The git checks write a known hosts file. A refused drill leaves none in the live cluster's workspace.
+// useScratchWorkspace has git write to a temporary folder until leave is called, so a drill that's
+// refused or cancelled leaves nothing in the live cluster's workspace.
+func useScratchWorkspace() (leave func(), err error) {
 	workspace := constants.TempDirectory
 	scratch, err := os.MkdirTemp("", "clusteraid-drill-")
 	if err != nil {
-		return "Couldn't make a temporary folder to check ArgoCD's deploy key: " + err.Error() + "."
+		return nil, err
 	}
 	constants.UseTemporaryDirectory(scratch)
-	defer func() {
+	return func() {
 		constants.UseTemporaryDirectory(workspace)
 		_ = os.RemoveAll(scratch)
-	}()
+	}, nil
+}
+
+// checkArgoCDKeyReadOnly says why it refuses a deploy key that can push, or that might: the copy gets
+// ArgoCD's keys, and could write to the live cluster's repos with them. It changes nothing on the git host.
+func checkArgoCDKeyReadOnly(ctx context.Context) string {
+	// The git checks write a known hosts file.
+	leaveScratch, err := useScratchWorkspace()
+	if err != nil {
+		return "Couldn't make a temporary folder to check ArgoCD's deploy key: " + err.Error() + "."
+	}
+	defer leaveScratch()
 
 	// It writes the known hosts file the deploy key's check reads.
 	if _, err := gitAuthMethodFn(ctx); err != nil {
