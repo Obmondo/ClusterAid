@@ -150,9 +150,9 @@ func redactSecrets(text string, secrets []string) string {
 
 // hidesSecret reports whether run, base64 maybe wrapped, cut at either end, joined to another
 // value or after a prefix like "path/", decodes to text holding a secret. Each piece between
-// characters the alphabet doesn't have is tried at each of the 4 offsets, cut to whole groups, so
-// a value that doesn't start or end where the run does still decodes. A long run that never
-// decodes to readable text can't be checked, and counts as hiding one.
+// characters the alphabet doesn't have is tried at each of the 4 offsets, without a last character
+// that can't be decoded, so a value that doesn't start or end where the run does still decodes. A
+// long run that never decodes to readable text can't be checked, and counts as hiding one.
 func hidesSecret(run string, secrets []string) bool {
 	run = strings.Join(strings.Fields(run), "")
 	checked := false
@@ -167,7 +167,11 @@ func hidesSecret(run string, secrets []string) bool {
 		for _, piece := range pieces {
 			for offset := 0; len(piece)-offset >= 4 && offset < 4; offset++ {
 				groups := piece[offset:]
-				decoded, err := alphabet.encoding.DecodeString(groups[:len(groups)/4*4])
+				// A last group of 2 or 3 characters decodes too, and may end a secret. 1 never does.
+				if len(groups)%4 == 1 {
+					groups = groups[:len(groups)-1]
+				}
+				decoded, err := alphabet.encoding.DecodeString(groups)
 				if err != nil {
 					continue
 				}

@@ -250,6 +250,23 @@ func TestRedactBase64InsideBiggerValues(t *testing.T) {
 	assert.Equal(t, "data: "+harmless, redact("data: "+harmless, secrets), "base64 without a secret stays")
 }
 
+// A secret that ends a base64 value is found whatever the value's length, so whether or not its last
+// group of characters is a whole one.
+func TestRedactBase64EndingInASecret(t *testing.T) {
+	secrets := []string{"hunter2hunter2"}
+	for _, before := range []string{"a: ", "ab: ", "abc: ", "postgres://app:"} {
+		for _, after := range []string{"", "\n"} {
+			for name, encoding := range map[string]*base64.Encoding{
+				"standard": base64.StdEncoding, "unpadded": base64.RawStdEncoding,
+				"URL-safe": base64.URLEncoding, "unpadded URL-safe": base64.RawURLEncoding,
+			} {
+				encoded := encoding.EncodeToString([]byte(before + "hunter2hunter2" + after))
+				assert.Equal(t, "data: [redacted]", redact("data: "+encoded, secrets), "%s, %q before, %q after", name, before, after)
+			}
+		}
+	}
+}
+
 // A secret in base64 is found when the value is cut, after a prefix the run takes in, joined to
 // another value or wrapped. A long run that decodes to no text at all is left out.
 func TestRedactBase64CutWrappedOrShifted(t *testing.T) {
