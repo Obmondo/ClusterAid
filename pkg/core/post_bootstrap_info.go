@@ -90,7 +90,7 @@ func vpnClusterNextSteps(ctx context.Context, keycloakAdminPassword string, elap
 	if cluster.Keycloak == nil || cluster.NetBird == nil {
 		return ""
 	}
-	keycloakDNS, netbirdDNS, realm := cluster.Keycloak.DNS, cluster.NetBird.DNS, cluster.Keycloak.Realm
+	keycloakDNS, netbirdDNS := cluster.Keycloak.DNS, cluster.NetBird.DNS
 	if keycloakDNS == "" || netbirdDNS == "" {
 		return ""
 	}
@@ -108,6 +108,15 @@ func vpnClusterNextSteps(ctx context.Context, keycloakAdminPassword string, elap
 		boxField("NetBird", netbirdDashboard),
 		boxField("Config repo", vpnRepoName),
 	)
+	steps := append(vpnClusterSteps(keycloakAdminPassword), githubAppStep(ctx)...)
+	return "\n" + box + "\n\n" + ui.RenderSteps(steps)
+}
+
+// vpnClusterSteps is how to create the first Keycloak user, then join the NetBird mesh with it.
+func vpnClusterSteps(keycloakAdminPassword string) []ui.Step {
+	cluster := config.ParsedGeneralConfig.Cluster
+	keycloakConsole := "https://" + cluster.Keycloak.DNS + "/auth/admin/"
+	netbirdDashboard := "https://" + cluster.NetBird.DNS + "/"
 
 	// The password was read while the cluster was still reachable. When that failed, the
 	// operator reads it themselves, from somewhere that still reaches the cluster.
@@ -123,18 +132,20 @@ func vpnClusterNextSteps(ctx context.Context, keycloakAdminPassword string, elap
 		}
 	}
 
-	steps := []ui.Step{
+	return []ui.Step{
 		signIn,
-		{Text: `Create a user: in the "` + realm + `" realm, go to Users → Add user, then set its password under the Credentials tab.`},
+		{Text: `Create a user: in the "` + cluster.Keycloak.Realm + `" realm, go to Users → Add user, then set its password under the Credentials tab.`},
 		{Text: "Sign in to " + netbirdDashboard + ` with that user: click "Continue", which confirms the user works.`},
-		{
-			Text:     "Join this machine to the NetBird mesh:",
-			Commands: []string{"netbird up --management-url https://" + netbirdDNS},
-			Notes:    []string{"The first run opens a browser to sign in with Keycloak."},
-		},
+		joinNetBirdStep(cluster.NetBird.DNS),
 	}
-	steps = append(steps, githubAppStep(ctx)...)
-	return "\n" + box + "\n\n" + ui.RenderSteps(steps)
+}
+
+func joinNetBirdStep(netBirdDNS string) ui.Step {
+	return ui.Step{
+		Text:     "Join this machine to the NetBird mesh:",
+		Commands: []string{"netbird up --management-url https://" + netBirdDNS},
+		Notes:    []string{"The first run opens a browser to sign in with Keycloak."},
+	}
 }
 
 // generalKubeconfigPath is the kubeconfig the general panel tells the

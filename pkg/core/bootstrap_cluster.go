@@ -46,6 +46,8 @@ type BootstrapClusterArgs struct {
 	// WaitForDatabase waits for the database an app starts on, once the app has synced. It reports
 	// false when the operator goes on without that database.
 	WaitForDatabase func(ctx context.Context, clusterClient client.Client, instance string) (back bool, err error)
+	// ShowResult replaces the closing screen of a bootstrap.
+	ShowResult func(ctx context.Context, keycloakAdminPassword string)
 }
 
 // databaseWaits runs WaitForDatabase before an app's after-sync hook, and remembers the databases
@@ -322,6 +324,10 @@ func BootstrapCluster(ctx context.Context, args BootstrapClusterArgs) {
 	// assert.AssertErrNil bail-out short-circuits before this call,
 	// so the "Bootstrap complete in …" header never lies about a
 	// run that didn't actually complete.
+	if args.ShowResult != nil {
+		args.ShowResult(ctx, keycloakAdminPassword)
+		return
+	}
 	printPostBootstrapNextSteps(ctx, keycloakAdminPassword, time.Since(bootstrapStarted))
 }
 

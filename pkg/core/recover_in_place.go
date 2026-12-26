@@ -117,7 +117,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 		}
 	}
 	plan = run.restored()
-	backupNotes := startBaseBackups(ctx, clusterClient, plan)
+	backupProblems := startBaseBackups(ctx, clusterClient, plan)
 
 	bar.Describe("Putting kubeaid-config back to normal")
 	err = commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finishInPlace())
@@ -133,12 +133,11 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	}
 
 	bar.Finish()
+	took := time.Since(started)
+	showReport(ctx, "", func(string) recoveryReport { return inPlaceReport(run, backupProblems, took) })
 	if len(run.left) > 0 {
-		run.endWithout(ctx, run.leftInPlaceReport())
-		return
+		run.endWithout(ctx)
 	}
-	fmt.Println(ui.RenderDoneBox("Restored in "+progress.FormatDuration(time.Since(started)),
-		restoredBoxLines(plan, backupNotes)...))
 }
 
 // stopBeforeMergeNote says what to clean up when the operator stops at commit 1's pull request.
@@ -711,23 +710,15 @@ func turnAutomaticSyncBackOn(ctx context.Context, plan recoveryPlan) error {
 
 // startBaseBackups starts a base backup of each restored database. Its new folder is empty, so
 // until one finishes there's nothing to restore from but the old folder. It returns, by database,
-// how that went.
-func startBaseBackups(ctx context.Context, clusterClient client.Client, plan recoveryPlan) map[string]string {
-	notes := map[string]string{}
+// why one didn't start.
+func startBaseBackups(ctx context.Context, clusterClient client.Client, plan recoveryPlan) map[string]error {
+	problems := map[string]error{}
 	for _, restore := range plan.Databases {
-		notes[restore.Instance] = "its first new backup has started"
 		if err := createBaseBackupFn(ctx, clusterClient, restore.database.namespace, restore.Instance); err != nil {
-			notes[restore.Instance] = ui.Warning("couldn't start a new backup, so take one yourself: " + err.Error())
+			problems[restore.Instance] = err
 		}
 	}
-	return notes
-}
-
-func restoredBoxLines(plan recoveryPlan, backupNotes map[string]string) []string {
-	lines := databaseBoxLines(plan, func(restore databaseRestore) string { return backupNotes[restore.Instance] })
-	return append(lines, "",
-		inPlaceField("Backups", "not proven yet: check with `clusteraid backup status`"),
-		inPlaceField("Sync", planTitles(plan)+" may show OutOfSync in ArgoCD until you sync"))
+	return problems
 }
 
 // restoreStoppedReport says what state a failed restore left, and what to do.

@@ -138,7 +138,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
-	plan, refusal := planRecovery(ctx, args, backups, unfinished)
+	plan, scope, refusal := planRecovery(ctx, args, backups, unfinished)
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
@@ -158,6 +158,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		bootstrapArgs.BeforeAppSync = restoreNewestVeleroBackup
 	}
 
+	started := time.Now()
 	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
 	if len(plan.Databases) > 0 {
 		if err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "recovery settings", recoverySettings(plan)); err != nil {
@@ -182,10 +183,22 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		}
 	}
 
+	bootstrapArgs.ShowResult = func(ctx context.Context, keycloakAdminPassword string) {
+		took, gitHubApp := time.Since(started), githubAppStep(ctx)
+		showReport(ctx, keycloakAdminPassword, func(password string) recoveryReport {
+			report := rebuildReport(scope, run, took, password)
+			if report.complete {
+				report.steps = append(report.steps, gitHubApp...)
+			}
+			return report
+		})
+	}
+
 	// Bootstrap the new cluster, putting the keys in before the sealed-secrets controller starts.
 	bootstrapClusterFn(ctx, bootstrapArgs)
 	if len(run.left) > 0 {
-		run.endWithout(ctx, run.leftAfterRebuildReport())
+		bootstrapArgs.ShowResult(ctx, "")
+		run.endWithout(ctx)
 		return
 	}
 
@@ -198,10 +211,10 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 // refusal when the run must stop; this run has changed nothing by then.
 func planRecovery(
 	ctx context.Context, args RecoverClusterArgs, keyBackups []kubernetes.SealedSecretsKeyBackup, unfinished *recoveryPlan,
-) (recoveryPlan, string) {
+) (recoveryPlan, recoveryScope, string) {
 	if !args.Yes && !stdinIsTerminal() {
 		failure.MarkNotAFailure()
-		return recoveryPlan{}, "There's no terminal to confirm the recovery on, and --yes wasn't set. " +
+		return recoveryPlan{}, recoveryScope{}, "There's no terminal to confirm the recovery on, and --yes wasn't set. " +
 			"Nothing was changed. Run recover in a terminal, or with --yes to restore each database to its latest point."
 	}
 
@@ -210,20 +223,22 @@ func planRecovery(
 	if unfinished == nil && len(backedUpDatabases()) > 0 {
 		showWhile(os.Stderr, readingDatabaseBackups, func() { inventories, err = takeDatabaseInventoryFn(ctx) })
 		if err != nil {
-			return recoveryPlan{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
+			return recoveryPlan{}, recoveryScope{}, "Couldn't read the database backups: " + err.Error() + ". Nothing was changed."
 		}
 	}
 	var folder clusterFolder
 	showWhile(os.Stderr, readingClusterFolder, func() { folder, err = readClusterFolderFn(ctx) })
 	if err != nil {
-		return recoveryPlan{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
+		return recoveryPlan{}, recoveryScope{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}
 
-	if refusal := checkBackups(args, folder, keyBackups, inventories, unfinished != nil); refusal != "" {
-		return recoveryPlan{}, refusal
+	secrets, refusal := checkBackups(args, folder, keyBackups, inventories, unfinished != nil)
+	if refusal != "" {
+		return recoveryPlan{}, recoveryScope{}, refusal
 	}
 
 	scope := newRecoveryScope(keyBackups, inventories, folder)
+	scope.secrets = secrets
 	var plan recoveryPlan
 	title := "Recovery plan: rebuild " + config.ParsedGeneralConfig.Cluster.Name
 	if unfinished != nil {
@@ -235,29 +250,29 @@ func planRecovery(
 	}
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelledFn()
-		return recoveryPlan{}, cancelledUnchanged
+		return recoveryPlan{}, recoveryScope{}, cancelledUnchanged
 	}
 	if err != nil {
-		return recoveryPlan{}, "Couldn't ask how to restore the databases: " + err.Error() + ". Nothing was changed."
+		return recoveryPlan{}, recoveryScope{}, "Couldn't ask how to restore the databases: " + err.Error() + ". Nothing was changed."
 	}
 	if refusal := databaseRecoveryRefusal(plan); refusal != "" {
-		return recoveryPlan{}, refusal
+		return recoveryPlan{}, recoveryScope{}, refusal
 	}
 
 	fmt.Println(ui.RenderBox(title, ui.Accent,
 		scope.planLines(plan, args.SkipPRWorkflow, time.Now(), ui.BoxContentWidth())...))
 	if args.Yes {
-		return plan, ""
+		return plan, scope, ""
 	}
 	err = askTypedClusterName(plan.Cluster)
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelledFn()
-		return recoveryPlan{}, cancelledUnchanged
+		return recoveryPlan{}, recoveryScope{}, cancelledUnchanged
 	}
 	if err != nil {
-		return recoveryPlan{}, "Couldn't ask to confirm the recovery: " + err.Error() + ". Nothing was changed."
+		return recoveryPlan{}, recoveryScope{}, "Couldn't ask to confirm the recovery: " + err.Error() + ". Nothing was changed."
 	}
-	return plan, ""
+	return plan, scope, ""
 }
 
 // recoverRefusal says why disaster recovery can't run on this cluster's provider, or "" when it can.

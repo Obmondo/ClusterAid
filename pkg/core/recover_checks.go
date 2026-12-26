@@ -44,6 +44,14 @@ func newestKeyBackup(keyBackups []kubernetes.SealedSecretsKeyBackup) time.Time {
 // listedSecrets is how many SealedSecrets a check names.
 const listedSecrets = 5
 
+func (c secretsCheck) closedNames() string {
+	names := c.closed
+	if len(names) > listedSecrets {
+		names = append(names[:listedSecrets:listedSecrets], fmt.Sprintf("and %d more", len(c.closed)-listedSecrets))
+	}
+	return strings.Join(names, ", ")
+}
+
 func (c secretsCheck) row() scopeRow {
 	if c.total == 0 {
 		return scopeRow{"✓ Secrets", "kubeaid-config has none to open"}
@@ -53,11 +61,7 @@ func (c secretsCheck) row() scopeRow {
 		return scopeRow{"✓ Secrets", text}
 	}
 
-	names := c.closed
-	if len(names) > listedSecrets {
-		names = append(names[:listedSecrets:listedSecrets], fmt.Sprintf("and %d more", len(c.closed)-listedSecrets))
-	}
-	text += ". Can't open: " + strings.Join(names, ", ") + "."
+	text += ". Can't open: " + c.closedNames() + "."
 	if !c.keysTaken.IsZero() {
 		text += " They were probably sealed after the last key backup, " + shortTime(c.keysTaken) + " UTC."
 	}
@@ -142,39 +146,39 @@ func goOnWithoutSecretsQuestion(count int, goOn *bool) *huh.Select[bool] {
 func checkBackups(
 	args RecoverClusterArgs, folder clusterFolder, keyBackups []kubernetes.SealedSecretsKeyBackup,
 	inventories []databaseInventory, carriesOn bool,
-) (refusal string) {
+) (secrets secretsCheck, refusal string) {
 	secrets, err := checkSecrets(folder, keyBackups)
 	if err != nil {
-		return "The sealed-secrets key backups can't be used: " + err.Error() + ". Nothing was changed."
+		return secrets, "The sealed-secrets key backups can't be used: " + err.Error() + ". Nothing was changed."
 	}
 	printBackupChecks(&secrets, inventories)
 	if carriesOn {
-		return ""
+		return secrets, ""
 	}
 	if args.Yes {
 		refusal := checksRefusal(secrets, inventories)
 		if refusal != "" {
 			failure.MarkNotAFailure()
 		}
-		return refusal
+		return secrets, refusal
 	}
 	if len(secrets.closed) == 0 {
-		return ""
+		return secrets, ""
 	}
 
 	goOn, err := askGoOnWithoutSecrets(len(secrets.closed))
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelledFn()
-		return cancelledUnchanged
+		return secrets, cancelledUnchanged
 	}
 	if err != nil {
-		return "Couldn't ask about the secrets: " + err.Error() + ". Nothing was changed."
+		return secrets, "Couldn't ask about the secrets: " + err.Error() + ". Nothing was changed."
 	}
 	if !goOn {
 		failure.MarkNotAFailure()
-		return "Stopped. Nothing was changed."
+		return secrets, "Stopped. Nothing was changed."
 	}
-	return ""
+	return secrets, ""
 }
 
 // checkSecretsForDrill checks the live cluster's key backups, which the copy itself doesn't use: it
