@@ -86,9 +86,11 @@ func Bootstrap(ctx context.Context, configsDirectory, clusterName string) error 
 }
 
 func prepareBootstrap(ctx context.Context) error {
-	// A new cluster must not start on an end-of-life K8s version, or with ArgoCD's key able to push.
+	// A new cluster must not start on an end-of-life K8s version, one its provider can't install, or
+	// with ArgoCD's key able to push.
 	parser.RejectEOLK8sVersion = true
 	parser.RejectSharedGitKey = true
+	parser.CheckProviderK8sVersion = true
 
 	return prepareClusterCommand(ctx)
 }

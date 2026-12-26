@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/core/netbird"
@@ -56,37 +57,7 @@ func SetupCluster(ctx context.Context, args SetupClusterArgs) {
 
 	bar := progress.FromCtx(ctx)
 
-	{
-		// Clone the KubeAid fork locally (if not already cloned).
-		// PinnedRef tells CloneRepo to skip the default-branch fetch
-		// dance on re-runs — clusteraid only ever HardResetRepoToRef
-		// against this fixed version, never walks default-branch
-		// history. One narrow fetch instead of pulling every ref + tag
-		// per re-run.
-		kubeAidRepo := gitUtils.CloneRepo(
-			ctx,
-			config.ParsedGeneralConfig.Forks.KubeaidFork.URL,
-			args.GitAuthMethod,
-			gitUtils.CloneRepoOptions{
-				PinnedRef: config.ParsedGeneralConfig.Forks.KubeaidFork.Version,
-			},
-		)
-
-		// Hard reset to the KubeAid git ref (tag / branch) from the general config.
-		gitUtils.HardResetRepoToRef(
-			ctx,
-			kubeAidRepo,
-			config.ParsedGeneralConfig.Forks.KubeaidFork.Version,
-		)
-
-		// Before anything waits on the BYOH controller, check this KubeAid version has it.
-		if globals.CloudProviderName == constants.CloudProviderBYOH {
-			kubeAidFork := config.ParsedGeneralConfig.Forks.KubeaidFork
-			assert.AssertErrNil(ctx,
-				checkKubeAidHasBYOH(gitUtils.GetRepoDir(kubeAidFork.ParsedURL), kubeAidFork.Version),
-				"This KubeAid version can't run BYOH")
-		}
-	}
+	cloneAndCheckKubeAid(ctx, args.GitAuthMethod, true, args.CreateDevEnvArgs != nil && !args.SkipMonitoringSetup)
 
 	// Create required namespaces before syncing all the ArgoCD Apps.
 	// Otherwise, some syncing of ArgoCD Apps might fail.
@@ -666,7 +637,7 @@ func infrastructureProviderSyncResources() []*argoCDV1Alpha1.SyncOperationResour
 			},
 			&argoCDV1Alpha1.SyncOperationResource{
 				Kind:      "ConfigMap",
-				Name:      "byoh-" + constants.BYOHVersion,
+				Name:      "byoh-" + compatibility.BYOHVersion(),
 				Namespace: constants.BYOHProviderNamespace,
 			},
 		)
@@ -810,4 +781,71 @@ func managementClusterRootChildResources() []*argoCDV1Alpha1.SyncOperationResour
 		})
 	}
 	return resources
+}
+
+// kubeAidChecked says cloneAndCheckKubeAid cloned and checked KubeAid in this run, at
+// kubeAidCheckedAt, the forks.kubeaid.version, which local providers may leave empty : bootstrap
+// does it before creating anything, so SetupCluster doesn't again.
+var (
+	kubeAidChecked   bool
+	kubeAidCheckedAt string
+)
+
+// cloneAndCheckKubeAid clones the KubeAid fork at forks.kubeaid.version, if it isn't already, and
+// fails when it can't run the cluster the config asks for. Bootstrap (in prepareBootstrap) and
+// upgrade run it before changing anything, and devenv create in SetupCluster. deploys is whether
+// this command deploys KubeAid's charts, like the BYOH controller : upgrade doesn't.
+// buildsKubePrometheus is whether it builds kube-prometheus from KubeAid's libraries : upgrade and
+// --skip-monitoring-setup don't. What a command doesn't use isn't checked.
+func cloneAndCheckKubeAid(ctx context.Context, gitAuthMethod transport.AuthMethod, deploys, buildsKubePrometheus bool) {
+	if kubeAidChecked && kubeAidCheckedAt == config.ParsedGeneralConfig.Forks.KubeaidFork.Version {
+		return
+	}
+
+	// PinnedRef tells CloneRepo to skip the default-branch fetch dance on re-runs — clusteraid only
+	// ever HardResetRepoToRef against this fixed version, never walks default-branch history. One
+	// narrow fetch instead of pulling every ref + tag per re-run.
+	kubeAidRepo := gitUtils.CloneRepo(
+		ctx,
+		config.ParsedGeneralConfig.Forks.KubeaidFork.URL,
+		gitAuthMethod,
+		gitUtils.CloneRepoOptions{
+			PinnedRef: config.ParsedGeneralConfig.Forks.KubeaidFork.Version,
+		},
+	)
+
+	// Hard reset to the KubeAid git ref (tag / branch) from the general config.
+	gitUtils.HardResetRepoToRef(ctx, kubeAidRepo, config.ParsedGeneralConfig.Forks.KubeaidFork.Version)
+
+	checkKubeAidCheckout(ctx, deploys, buildsKubePrometheus)
+	kubeAidChecked, kubeAidCheckedAt = true, config.ParsedGeneralConfig.Forks.KubeaidFork.Version
+}
+
+// checkKubeAidCheckout fails when the cloned KubeAid can't run the cluster the config asks for.
+func checkKubeAidCheckout(ctx context.Context, deploys, buildsKubePrometheus bool) {
+	kubeAidFork := config.ParsedGeneralConfig.Forks.KubeaidFork
+	kubeAidDir := gitUtils.GetRepoDir(kubeAidFork.ParsedURL)
+
+	// Before anything waits on the BYOH controller, check this KubeAid version has it. Only where it's
+	// deployed, like kube-prometheus : an upgrade runs the controller the cluster already has.
+	if globals.CloudProviderName == constants.CloudProviderBYOH && deploys {
+		assert.AssertErrNil(ctx, checkKubeAidHasBYOH(kubeAidDir, kubeAidFork.Version),
+			"This KubeAid version can't run BYOH")
+	}
+
+	// The built-in compatibility data is for the KubeAid release clusteraid is built against :
+	// check this one, which can be older, newer or a fork, can run the cluster.
+	kubePrometheus := ""
+	if buildsKubePrometheus && config.ParsedGeneralConfig.KubePrometheus != nil {
+		kubePrometheus = config.ParsedGeneralConfig.KubePrometheus.Version
+	}
+	assert.AssertErrNil(ctx,
+		checkKubeAidCanRun(ctx, kubeAidCheck{
+			Dir:            kubeAidDir,
+			Version:        kubeAidFork.Version,
+			Provider:       globals.CloudProviderName,
+			K8sVersion:     config.ParsedGeneralConfig.Cluster.K8sVersion,
+			KubePrometheus: kubePrometheus,
+		}),
+		"This KubeAid version can't run the cluster")
 }

@@ -10,12 +10,31 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 )
 
+// stubKubePrometheus pins the kube-prometheus compatibility data, so a refresh of the built-in
+// data doesn't change what these tests see.
+func stubKubePrometheus(t *testing.T) {
+	t.Helper()
+	prev := compatibilityFn
+	t.Cleanup(func() { compatibilityFn = prev })
+	compatibilityFn = func() (compatibility.File, error) {
+		return compatibility.File{KubePrometheus: map[string][]string{
+			"v0.16.0": {"v1.32", "v1.33", "v1.34"},
+			"v0.17.0": {"v1.33", "v1.34", "v1.35"},
+			"v0.18.0": {"v1.33", "v1.34", "v1.35", "v1.36"},
+			"v0.19.0": {"v1.35", "v1.36", "v1.37"},
+		}}, nil
+	}
+}
+
 func TestHydrateKubePrometheusVersion(t *testing.T) {
+	stubKubePrometheus(t)
+
 	tests := []struct {
 		name              string
 		k8sVersion        string
@@ -84,13 +103,15 @@ func TestHydrateKubePrometheusVersion(t *testing.T) {
 				},
 			}
 
-			require.NoError(t, hydrateKubePrometheusVersion(ctx))
+			hydrateKubePrometheusVersion(ctx)
 			assert.Equal(t, tt.expectedKPVersion, config.ParsedGeneralConfig.KubePrometheus.Version)
 		})
 	}
 }
 
 func TestValidateKubePrometheusVersion_CompatibleCases(t *testing.T) {
+	stubKubePrometheus(t)
+
 	tests := []struct {
 		name       string
 		kpVersion  string

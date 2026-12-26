@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	releaseversion "github.com/Masterminds/semver/v3"
 	gogit "github.com/go-git/go-git/v5"
 	gogitConfig "github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -84,6 +85,13 @@ func validateConfigs(ctx context.Context) error {
 			generalConfig.Cluster.K8sVersion,
 		); err != nil {
 			return fmt.Errorf("validating KubePrometheus version: %w", err)
+		}
+	} else if parsed, err := version.ParseGeneric(generalConfig.Cluster.K8sVersion); err == nil {
+		// Parsing leaves it unset when no kube-prometheus release KubeAid vendors supports the version.
+		minor := fmt.Sprintf("v%d.%d", parsed.Major(), parsed.Minor())
+		if _, err := kubePrometheusVersionsFor(minor); err != nil {
+			return fmt.Errorf("no kube-prometheus release supports Kubernetes %s yet : set cluster.k8sVersion to "+
+				"an older minor version", minor)
 		}
 	}
 
@@ -349,11 +357,45 @@ func validateKubeAidForkVersion(ctx context.Context, kubeAidFork config.KubeAidF
 			version,
 		)
 	}
+	// A fork has its own tags : only Obmondo's releases are compared.
+	if repourl.IsObmondoKubeAid(kubeAidFork.URL) {
+		if err := warnNewerKubeAid(ctx, version); err != nil {
+			return err
+		}
+	}
 	if repourl.UsingHTTPBasedProtocol(kubeAidFork.URL) {
 		if err := probeKubeAidForkVersionExists(ctx, kubeAidFork.URL, version); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// warnNewerKubeAid warns about a KubeAid release newer than the one clusteraid is built and tested
+// against : it may expect other chart values than clusteraid writes. It's not refused, as KubeAid
+// releases more often than clusteraid : cluster bootstrap and upgrade check the versions its clone
+// pins, and refuse the ones that can't run the cluster. Like the provider check, only they and
+// config check run it. A branch, a tag that isn't a release, or a fork's version isn't compared.
+func warnNewerKubeAid(ctx context.Context, version string) error {
+	if !CheckProviderK8sVersion {
+		return nil
+	}
+	requested, err := releaseversion.StrictNewVersion(strings.TrimPrefix(version, "v"))
+	if err != nil || requested.Prerelease() != "" {
+		return nil
+	}
+	file, err := compatibilityFn()
+	if err != nil {
+		return err
+	}
+	builtAgainst, err := releaseversion.StrictNewVersion(file.KubeAid.Release)
+	if err != nil || !requested.GreaterThan(builtAgainst) {
+		return nil
+	}
+	// Not "set an older KubeAid" : on a running cluster that rolls every ArgoCD app back.
+	warnOperator(ctx, fmt.Sprintf("KubeAid %s is newer than %s, the release this clusteraid is built and tested "+
+		"against, so it may expect other chart values than clusteraid writes. Update clusteraid if there's a "+
+		"newer release.", version, file.KubeAid.Release))
 	return nil
 }
 
@@ -516,7 +558,7 @@ func validateK8sVersion(ctx context.Context, k8sVersion string) error {
 	if err := checkK8sLifecycle(ctx, k8sVersion); err != nil {
 		return fmt.Errorf("K8s version is not supported: %w", err)
 	}
-	return nil
+	return providerK8sVersionCheck(ctx, k8sVersion)
 }
 
 func validateAWSConfig() error {
@@ -1161,12 +1203,9 @@ func validateKubePrometheusVersion(ctx context.Context, kubePrometheusVersion, k
 	}
 
 	k8sMajorMinorVersion := fmt.Sprintf("v%d.%d", parsedK8sVersion.Major(), parsedK8sVersion.Minor())
-	compatibleKubePrometheusVersions, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix[k8sMajorMinorVersion]
-	if !ok {
-		return fmt.Errorf(
-			"unsupported Kubernetes version %s for KubePrometheus compatibility matrix",
-			k8sMajorMinorVersion,
-		)
+	compatibleKubePrometheusVersions, err := kubePrometheusVersionsFor(k8sMajorMinorVersion)
+	if err != nil {
+		return err
 	}
 
 	var sentinelErr error

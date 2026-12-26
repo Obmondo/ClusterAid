@@ -9,8 +9,11 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/version"
@@ -47,31 +50,6 @@ type k8sLifecycle struct {
 	Latest      string    `json:"latest"`
 }
 
-// K8sLatestPerCycle returns a snapshot of the embedded EOL data as
-// a map of cycle string ("1.35") to the latest known patch version
-// ("1.35.4"). The prompt package's K8s profile picker uses this to
-// resolve concrete versions per profile when dl.k8s.io is unreachable
-// or to seed the "patch level" of the latest two minor releases.
-func K8sLatestPerCycle() (map[string]string, error) {
-	entries, err := lifecyclesFn()
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]string, len(entries))
-	for cycle, e := range entries {
-		out[cycle] = e.Latest
-	}
-	return out, nil
-}
-
-// LatestStableK8sRelease re-exports the embedded fetch wrapper so
-// the prompt package can probe dl.k8s.io without duplicating the
-// HTTP boilerplate. Empty string + non-nil error on transport
-// failure — caller is expected to fall back to embedded EOL data.
-func LatestStableK8sRelease() (string, error) {
-	return latestStableK8sReleaseFn()
-}
-
 type maybeDate string
 
 func (m *maybeDate) UnmarshalJSON(data []byte) error {
@@ -88,8 +66,61 @@ func (m *maybeDate) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// k8sEOLURL is endoflife.date's Kubernetes data, the same `make fetch-k8s-eol` builds in.
+var k8sEOLURL = "https://endoflife.date/api/kubernetes.json"
+
+var (
+	k8sLifecyclesOnce sync.Once
+	k8sLifecycles     map[string]k8sLifecycle
+	k8sLifecyclesErr  error
+)
+
+// LiveK8sLifecycles makes loadK8sLifecycles fetch endoflife.date's data, like CheckProviderK8sVersion
+// does : config generate sets it.
+var LiveK8sLifecycles bool
+
+// loadK8sLifecycles is endoflife.date's data, fetched once per run so a minor version released
+// after this clusteraid was built has its dates. Only config generate and the commands that check
+// the provider's versions fetch it : the others, like status and delete, act on a cluster that
+// already runs, so they don't wait on endoflife.date offline. Offline, or when the answer doesn't
+// parse, it's the copy built into clusteraid.
 func loadK8sLifecycles() (map[string]k8sLifecycle, error) {
-	return parseK8sLifecycles(k8sEOLData)
+	k8sLifecyclesOnce.Do(func() {
+		if !LiveK8sLifecycles && !CheckProviderK8sVersion {
+			k8sLifecycles, k8sLifecyclesErr = parseK8sLifecycles(k8sEOLData)
+			return
+		}
+		if live, err := fetchK8sLifecycles(); err == nil && len(live) > 0 {
+			k8sLifecycles = live
+			return
+		} else if err != nil {
+			slog.Info("Couldn't fetch the K8s end-of-life data, using the built-in copy", slog.Any("error", err))
+		}
+		k8sLifecycles, k8sLifecyclesErr = parseK8sLifecycles(k8sEOLData)
+	})
+	return k8sLifecycles, k8sLifecyclesErr
+}
+
+func fetchK8sLifecycles() (map[string]k8sLifecycle, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, k8sEOLURL, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d from %s", response.StatusCode, k8sEOLURL)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parseK8sLifecycles(body)
 }
 
 func parseK8sLifecycles(data []byte) (map[string]k8sLifecycle, error) {
@@ -147,13 +178,13 @@ func checkK8sLifecycle(ctx context.Context, k8sVersion string) error {
 		return err
 	}
 
+	// checkK8sNotReleased already refused a version upstream hasn't released, so a missing minor
+	// is one too new for the end-of-life data : endoflife.date adds it a few days after upstream.
 	entry, ok := entries[cycle]
 	if !ok {
-		slog.InfoContext(ctx,
-			"K8s minor not present in embedded EOL table; skipping lifecycle check",
-			slog.String("cycle", cycle),
-		)
-		return fmt.Errorf("provided k8s version %s is not supported by clusteraid", k8sVersion)
+		slog.WarnContext(ctx, "No end-of-life data for this K8s minor yet; skipping the lifecycle check",
+			slog.String("cycle", cycle))
+		return nil
 	}
 
 	now := nowFn()

@@ -81,7 +81,8 @@ func TestBuiltInK3sImages_EmbeddedFileMatchesEOLData(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, images)
 
-	lifecycles, err := loadK8sLifecycles()
+	// The embedded copy, not loadK8sLifecycles : that asks endoflife.date first.
+	lifecycles, err := parseK8sLifecycles(k8sEOLData)
 	require.NoError(t, err)
 	for cycle := range images {
 		assert.Contains(t, lifecycles, cycle)

@@ -10,13 +10,16 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 
+	releaseversion "github.com/Masterminds/semver/v3"
 	"github.com/charmbracelet/huh"
 	"gopkg.in/yaml.v3"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/render"
+	repourl "github.com/Obmondo/clusteraid/pkg/repository/url"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -445,19 +448,67 @@ func applySecretsConfigToPromptedConfig(secrets *config.SecretsConfig, cfg *Prom
 
 func completedPromptStateFromValues(cfg *PromptedConfig) promptState {
 	return promptState{
-		K8sProfile:          cfg.K8sVersion != "",
-		Basics:              !missingBasics(cfg),
-		VPNKeycloak:         cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNKeycloak(cfg),
-		VPNEndpoints:        cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNEndpoints(cfg),
-		WorkloadLockdown:    cfg.ClusterType == constants.ClusterTypeVPN || cfg.Lockdown != nil,
-		Security:            cfg.VulnerabilityScanning != nil || cfg.RuntimeDetection != nil,
-		Backups:             !backupsAsked(cfg) || cfg.DisasterRecovery != nil,
-		ProviderCredentials: !missingProviderPromptConfig(cfg),
-		GitSSH:              !missingGitSSH(cfg),
-		KeysByHand:          cfg.KeysByHand,
-		ObmondoSupport:      !missingObmondoSupportConfig(cfg),
-		NetBirdDNSZone:      netBirdStepDone(cfg),
+		K8sProfile:               cfg.K8sVersion != "",
+		Basics:                   !missingBasics(cfg),
+		VPNKeycloak:              cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNKeycloak(cfg),
+		VPNEndpoints:             cfg.ClusterType != constants.ClusterTypeVPN || !missingVPNEndpoints(cfg),
+		WorkloadLockdown:         cfg.ClusterType == constants.ClusterTypeVPN || cfg.Lockdown != nil,
+		Security:                 cfg.VulnerabilityScanning != nil || cfg.RuntimeDetection != nil,
+		Backups:                  !backupsAsked(cfg) || cfg.DisasterRecovery != nil,
+		ProviderCredentials:      !missingProviderPromptConfig(cfg),
+		GitSSH:                   !missingGitSSH(cfg),
+		KeysByHand:               cfg.KeysByHand,
+		ObmondoSupport:           !missingObmondoSupportConfig(cfg),
+		NetBirdDNSZone:           netBirdStepDone(cfg),
+		ProviderVersionQuestions: providerVersionQuestionsAnswered(cfg),
 	}
+}
+
+// kubeAidOlderThan reports whether cfg's forks.kubeaid.version is an older KubeAid release than
+// builtIn, the one clusteraid is built against. A branch, a tag that isn't a release, or a fork's
+// version isn't compared : it's the operator's choice.
+func kubeAidOlderThan(cfg *PromptedConfig, builtIn string) bool {
+	if !repourl.IsObmondoKubeAid(cfg.KubeaidForkURL) {
+		return false
+	}
+	loaded, errLoaded := releaseversion.StrictNewVersion(strings.TrimPrefix(cfg.KubeaidVersion, "v"))
+	target, errTarget := releaseversion.StrictNewVersion(strings.TrimPrefix(builtIn, "v"))
+	return errLoaded == nil && errTarget == nil && loaded.Prerelease() == "" && loaded.LessThan(target)
+}
+
+// confirmKubeAidUpgrade asks whether a loaded config on an older KubeAid release moves to builtIn.
+// It keeps the config's by default : on a running cluster, moving upgrades every ArgoCD app.
+// Replaced in tests.
+var confirmKubeAidUpgrade = func(from, builtIn string) (bool, error) {
+	upgrade := false
+	err := ui.NewForm(
+		huh.NewGroup(
+			ui.NewConfirm().
+				Title(fmt.Sprintf("Move this config from KubeAid %s to %s?", from, builtIn)).
+				Description("On a cluster that already runs, that upgrades KubeAid and its apps.\n" +
+					"The Kubernetes versions offered next are the ones KubeAid " + builtIn + " supports:\n" +
+					"if you keep " + from + ", bootstrap and upgrade check the one you pick against it.").
+				Affirmative("Move to " + builtIn).
+				Negative("Keep " + from).
+				Value(&upgrade),
+		),
+	).Run()
+	return upgrade, err
+}
+
+// offerKubeAidUpgrade asks before moving a loaded config on an older KubeAid release to builtIn.
+func offerKubeAidUpgrade(cfg *PromptedConfig, builtIn string) error {
+	if !kubeAidOlderThan(cfg, builtIn) {
+		return nil
+	}
+	upgrade, err := confirmKubeAidUpgrade(cfg.KubeaidVersion, builtIn)
+	if err != nil {
+		return err
+	}
+	if upgrade {
+		cfg.KubeaidVersion = builtIn
+	}
+	return nil
 }
 
 func firstNonEmpty(candidate string, fallback string) string {

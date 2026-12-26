@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/charmbracelet/huh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -378,4 +379,49 @@ func TestResumedGitStepKeepsKeysByHand(t *testing.T) {
 	require.NoError(t, session.collectGitSSHIfNeeded())
 	assert.True(t, cfg.KeysByHand)
 	assert.Equal(t, "ssh-ed25519 AAAAagent", cfg.AgentPushKey)
+}
+
+// Moving KubeAid upgrades every app of a running cluster, so it's asked, and only for a move forward.
+func TestOfferKubeAidUpgrade(t *testing.T) {
+	prev := confirmKubeAidUpgrade
+	t.Cleanup(func() { confirmKubeAidUpgrade = prev })
+
+	for _, tc := range []struct {
+		name, url, version string
+		asked              bool
+	}{
+		{"an older release", constants.KubeAidPublicHTTPSURL, "39.0.0", true},
+		{"an older v release", "git@github.com:Obmondo/KubeAid.git", "v41.2.0", true},
+		{"a newer release isn't rolled back", constants.KubeAidPublicHTTPSURL, "43.0.0", false},
+		{"Obmondo's main stays", constants.KubeAidPublicHTTPSURL, "main", false},
+		{"a pre-release stays", constants.KubeAidPublicHTTPSURL, "41.0.0-rc1", false},
+		{"already it", constants.KubeAidPublicHTTPSURL, "v42.0.0", false},
+		{"a fork keeps its own", "https://github.com/acme/KubeAid.git", "39.0.0", false},
+		{"local's empty one", constants.KubeAidPublicHTTPSURL, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, answer := range []bool{true, false} {
+				asked := false
+				confirmKubeAidUpgrade = func(from, builtIn string) (bool, error) {
+					asked = true
+					assert.Equal(t, tc.version, from)
+					assert.Equal(t, "42.0.0", builtIn)
+					return answer, nil
+				}
+				cfg := &PromptedConfig{KubeaidForkURL: tc.url, KubeaidVersion: tc.version}
+				require.NoError(t, offerKubeAidUpgrade(cfg, "42.0.0"))
+				assert.Equal(t, tc.asked, asked)
+				want := tc.version
+				if tc.asked && answer {
+					want = "42.0.0"
+				}
+				assert.Equal(t, want, cfg.KubeaidVersion)
+			}
+		})
+	}
+
+	confirmKubeAidUpgrade = func(string, string) (bool, error) { return true, huh.ErrUserAborted }
+	cfg := &PromptedConfig{KubeaidForkURL: constants.KubeAidPublicHTTPSURL, KubeaidVersion: "39.0.0"}
+	require.ErrorIs(t, offerKubeAidUpgrade(cfg, "42.0.0"), huh.ErrUserAborted)
+	assert.Equal(t, "39.0.0", cfg.KubeaidVersion)
 }

@@ -24,10 +24,6 @@ func TestBareMetal_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	// Cluster basics group: provider + name (same group).
 	// Bare-metal is the last option in the provider select.
 	c.expectString("Cloud provider:")
@@ -36,6 +32,9 @@ func TestBareMetal_PromptFlow(t *testing.T) {
 	// Still in the same group — next field is Cluster name.
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-baremetal")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	// NetBird mesh: workload clusters choose whether to join. Yes →
 	// collect the Management URL, mesh domain and operator service-user token.
@@ -143,17 +142,16 @@ func TestLocal_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("● [1] Kubernetes version")
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	// Local is index 4 in the provider select.
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-local")
+	// The version comes once the provider is known.
+	c.expectString("● [2/4] Kubernetes version")
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("[3/4]")
 	c.expectString("Who should reach the cluster's API?")
@@ -214,8 +212,8 @@ func TestLocal_PromptFlow(t *testing.T) {
 	assert.NotEmpty(t, cluster["k8sVersion"], "k8sVersion should be auto-detected")
 }
 
-// TestLocalK0s_PromptFlow picks Bleeding Edge, then local-k0s: k0s releases each minor version from
-// .1, so the .0 moves to the .1, and general.yaml gets distribution k0s.
+// TestLocalK0s_PromptFlow picks local-k0s, then Latest, the newest version k0s has released : never a
+// .0, which k0s doesn't release. general.yaml gets distribution k0s.
 func TestLocalK0s_PromptFlow(t *testing.T) {
 	if !localK0sOffered() {
 		t.Skip("local-k0s is offered on Linux only")
@@ -224,17 +222,16 @@ func TestLocalK0s_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// The same version profiles as the other providers. Bleeding Edge is the last one.
-	c.expectString("K8s version profile:")
-	c.selectOption(3)
-
 	// local-k0s comes right after local.
 	c.expectString("Cloud provider:")
 	c.selectOption(5)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-k0s")
 
-	c.expectString("k0s releases each Kubernetes version from .1")
+	// The versions k0s has released. Latest is the second option, after the preselected one.
+	c.expectString("K8s version profile:")
+	c.expectString("Early Adopter")
+	c.selectOption(1)
 
 	// A cluster someone keeps, so it's asked what the cloud providers are: NetBird, security and
 	// Obmondo support. Default answers: no mesh, risk scans on, no Tetragon, no support.
@@ -278,7 +275,7 @@ func TestLocalK0s_PromptFlow(t *testing.T) {
 	general := readGeneratedFile(t, outputDir, "general.yaml")
 	assert.Contains(t, general, "local:\n    distribution: k0s\n")
 	assert.Contains(t, general, "vulnerabilityScanning: true")
-	assert.Regexp(t, `k8sVersion: v1\.\d+\.1\n`, general, "the .0 moved to .1")
+	assert.Regexp(t, `k8sVersion: v1\.\d+\.[1-9]\d*\n`, general, "k0s releases each minor version from .1")
 }
 
 // TestLocal_PromptFlow_ExistingKeys uses key files the operator already has.
@@ -289,14 +286,13 @@ func TestLocal_PromptFlow_ExistingKeys(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-local-keys")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	// On the LAN. Ctrl+U clears the detected address, and the spaces a paste brings along are dropped.
 	c.expectString("Who should reach the cluster's API?")
@@ -344,12 +340,13 @@ func TestLocal_PromptFlow_EarlierRunKeys(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir, "HOME="+home)
 
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-again")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 	c.expectString("Who should reach the cluster's API?")
 	c.acceptDefault()
 
@@ -386,15 +383,14 @@ func TestLocal_AbortAtAccessQuestionSavesNoLANAddress(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	c.expectString("Cloud provider:")
 	c.selectOption(4)
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-local-abort")
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("Who should reach the cluster's API?")
 	c.abort()
@@ -416,16 +412,18 @@ func TestAWS_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	// Cluster basics: AWS is index 0.
 	c.expectString("Cloud provider:")
 	c.selectOption(0)
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-aws")
+	// Control-plane flavour select, before the version : EKS runs its own versions. Default is the
+	// first option, self-managed, which asks no credentials yet.
+	c.expectString("Control plane:")
+	c.acceptDefault()
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	// NetBird mesh: workload clusters choose whether to join. Yes →
 	// collect the Management URL, mesh domain and operator service-user token.
@@ -438,11 +436,6 @@ func TestAWS_PromptFlow(t *testing.T) {
 	c.sendLine("mesh.example.com")
 	c.expectString("service-user token")
 	c.sendLine("nbp_e2etoken")
-
-	// Control-plane flavour select (before credentials). Default is
-	// the first option: self-managed.
-	c.expectString("Control plane:")
-	c.acceptDefault()
 
 	// AWS credentials form.
 	// HOME is set to a scratch dir in newConsole so ~/.aws is empty.
@@ -561,16 +554,18 @@ func TestAzure_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	// Cluster basics: Azure is index 1.
 	c.expectString("Cloud provider:")
 	c.selectOption(1)
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2eazure")
+	// Control-plane flavour select, before the version : AKS runs its own versions. Default is the
+	// first option, self-managed, which asks no credentials yet.
+	c.expectString("Control plane:")
+	c.acceptDefault()
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	// NetBird mesh: workload clusters choose whether to join. Yes →
 	// collect the Management URL, mesh domain and operator service-user token.
@@ -583,11 +578,6 @@ func TestAzure_PromptFlow(t *testing.T) {
 	c.sendLine("mesh.example.com")
 	c.expectString("service-user token")
 	c.sendLine("nbp_e2etoken")
-
-	// Control-plane flavour select (before credentials). Default is
-	// the first option: self-managed.
-	c.expectString("Control plane:")
-	c.acceptDefault()
 
 	// Azure credentials form (all in one group + HA confirm).
 	c.expectString("Tenant ID:")
@@ -707,10 +697,6 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	// Cluster basics: Hetzner is index 2.
 	c.expectString("Cloud provider:")
 	c.selectOption(2)
@@ -720,6 +706,9 @@ func TestHetznerHCloud_PromptFlow(t *testing.T) {
 
 	// Cluster-kind group appears for Hetzner; workload is the default.
 	c.expectString("What are you setting up?")
+	c.acceptDefault()
+	// The version comes once the provider is known.
+	c.expectString("K8s version profile:")
 	c.acceptDefault()
 
 	// NetBird mesh: workload clusters choose whether to join. Yes →
@@ -874,33 +863,27 @@ func TestBYOH_PromptFlow(t *testing.T) {
 	outputDir := t.TempDir()
 	c, cmd := newConsole(t, binary, outputDir)
 
-	// First the Kubernetes version, the same profiles for every provider.
-	c.expectString("K8s version profile:")
-	c.acceptDefault()
-
 	// Cluster basics. BYOH is index 3 in the provider select.
 	c.expectString("Cloud provider:")
 	c.selectOption(3)
 
 	c.expectString("Cluster name:")
 	c.sendLine("e2e-byoh")
+	// The hosts' Ubuntu release (default 24.04) comes first in the version step : Platform9's
+	// bundles, and so the versions offered, differ per release.
+	c.expectString("Ubuntu release on the BYOH hosts:")
+	c.acceptDefault()
+	c.expectString("K8s version profile:")
+	c.acceptDefault()
 
 	c.expectString("joining a NetBird mesh")
 	c.send("n\r")
 
-	// BYOH form : Ubuntu release (default 24.04), then this machine's address.
-	c.expectString("Ubuntu release on the hosts:")
-	c.acceptDefault()
-
+	// BYOH form : this machine's address.
 	c.expectString("This machine's address")
 	c.sendLine("192.0.2.1")
 
-	// With the registry reachable, the Kubernetes version is narrowed to the versions Platform9
-	// publishes a bundle for; offline, that question is skipped.
-	if c.expectAnyString("Kubernetes version:", "Control-plane host #1") == "Kubernetes version:" {
-		c.acceptDefault()
-		c.expectString("Control-plane host #1")
-	}
+	c.expectString("Control-plane host #1")
 
 	// Hosts : one control-plane host, one worker in the default "workers" group.
 	c.sendLine("192.0.2.10")

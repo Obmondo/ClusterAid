@@ -4,44 +4,46 @@
 package prompt
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Obmondo/clusteraid/pkg/config/parser"
+	"github.com/Obmondo/clusteraid/pkg/compatibility"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/render"
 )
 
 func TestPromptSteps(t *testing.T) {
 	local := &PromptedConfig{CloudProvider: constants.CloudProviderLocal, ClusterType: constants.ClusterTypeWorkload}
-	assert.Equal(t, []string{stepK8sVersion, stepBasics, "Local cluster access", stepGit}, promptSteps(local))
+	assert.Equal(t, []string{stepBasics, stepK8sVersion, "Local cluster access", stepGit}, promptSteps(local))
 
 	// k0s is a cluster someone keeps: it's asked about NetBird, security and Obmondo support.
 	k0s := &PromptedConfig{CloudProvider: constants.CloudProviderLocal, LocalDistribution: constants.LocalDistributionK0s}
 	assert.Equal(t, []string{
-		stepK8sVersion, stepBasics, stepNetBird, "Local cluster access", stepSecurity, stepGit, stepObmondo,
+		stepBasics, stepK8sVersion, stepNetBird, "Local cluster access", stepSecurity, stepGit, stepObmondo,
 	}, promptSteps(k0s))
 	scans, _ := securityDefaults(k0s)
 	assert.True(t, scans, "risk scans start on, as on the cloud providers")
 
 	aws := &PromptedConfig{CloudProvider: constants.CloudProviderAWS, ClusterType: constants.ClusterTypeWorkload}
 	assert.Equal(t, []string{
-		stepK8sVersion, stepBasics, stepNetBird, "AWS settings", stepSecurity, stepGit, stepObmondo,
+		stepBasics, stepK8sVersion, stepNetBird, "AWS settings", stepSecurity, stepGit, stepObmondo,
 	}, promptSteps(aws))
 
 	vpn := &PromptedConfig{CloudProvider: constants.CloudProviderHetzner, ClusterType: constants.ClusterTypeVPN}
 	assert.Equal(t, []string{
-		stepK8sVersion, stepBasics, stepVPN, "Hetzner settings", stepSecurity, stepBackups, stepGit, stepObmondo,
+		stepBasics, stepK8sVersion, stepVPN, "Hetzner settings", stepSecurity, stepBackups, stepGit, stepObmondo,
 	}, promptSteps(vpn))
 }
 
 func TestStepHeader(t *testing.T) {
-	// The provider isn't picked yet, so there's no total, but the first two steps are first for all.
-	assert.Contains(t, stepHeader(&PromptedConfig{}, stepK8sVersion), "● [1] Kubernetes version")
-	assert.Contains(t, stepHeader(&PromptedConfig{}, stepBasics), "● [2] Cluster basics")
+	// The provider isn't picked yet, so there's no total, but the basics are first for all.
+	assert.Contains(t, stepHeader(&PromptedConfig{}, stepBasics), "● [1] Cluster basics")
+
+	// The version comes once the provider is known, so it has the total.
+	k0s := &PromptedConfig{CloudProvider: constants.CloudProviderLocal, LocalDistribution: constants.LocalDistributionK0s}
+	assert.Contains(t, stepHeader(k0s, stepK8sVersion), "● [2/7] Kubernetes version")
 
 	local := &PromptedConfig{CloudProvider: constants.CloudProviderLocal}
 	assert.Contains(t, stepHeader(local, stepGit), "● [4/4] Git repo and keys")
@@ -121,19 +123,17 @@ func TestSecurityDefaults(t *testing.T) {
 	assert.True(t, tetragon)
 }
 
-func TestProfileForVersion(t *testing.T) {
-	profiles := []K8sProfile{
-		{Name: "first", Version: "v1.37.1"},
-		{Name: "second", Version: "v1.36.4"},
-		{Name: "third", Version: "v1.35.9", Disabled: true},
-	}
-	assert.Equal(t, "second", profileForVersion(profiles, "v1.36.0"), "matches on the minor")
-	assert.Empty(t, profileForVersion(profiles, "v1.35.9"), "a disabled profile isn't picked")
-	assert.Empty(t, profileForVersion(profiles, ""))
-}
-
 func TestKubePrometheusFor(t *testing.T) {
-	for minor, compatible := range constants.KubernetesKubePrometheusVersionCompatibilityMatrix {
+	file, err := compatibility.Load()
+	require.NoError(t, err)
+	minors := map[string]bool{}
+	for _, supported := range file.KubePrometheus {
+		for _, minor := range supported {
+			minors[minor] = true
+		}
+	}
+	for minor := range minors {
+		compatible := file.KubePrometheusFor(minor)
 		k8s := minor + ".0"
 		for _, version := range compatible {
 			assert.Equal(t, version, kubePrometheusFor(k8s, version), "a compatible version is kept")
@@ -166,11 +166,6 @@ func TestFreeKeyPath(t *testing.T) {
 	assert.Equal(t, "~/.ssh/kubeaid-demo-argocd-3", freeKeyPath("~/.ssh/kubeaid-demo-argocd"))
 }
 
-func TestNewestStableTag(t *testing.T) {
-	assert.Equal(t, "40.0.0", newestStableTag([]string{"v1.0.2", "39.0.1", "40.0.0", "kd-32.9.1", "41.0.0-rc1"}))
-	assert.Empty(t, newestStableTag([]string{"kd-32.9.1"}))
-}
-
 func TestKubeAidSummary(t *testing.T) {
 	assert.Equal(t, "40.0.0", kubeAidSummary(&PromptedConfig{
 		KubeaidForkURL: constants.KubeAidPublicHTTPSURL, KubeaidVersion: "40.0.0",
@@ -180,71 +175,4 @@ func TestKubeAidSummary(t *testing.T) {
 	}))
 	assert.Contains(t, kubeAidSummary(&PromptedConfig{KubeaidForkURL: constants.KubeAidPublicHTTPSURL}),
 		"set forkURLs.kubeaid.version")
-}
-
-func overrideBuiltInK3sImages(t *testing.T, images map[string]parser.K3sImage) {
-	t.Helper()
-	original := builtInK3sImagesFn
-	builtInK3sImagesFn = func() (map[string]parser.K3sImage, error) { return images, nil }
-	t.Cleanup(func() { builtInK3sImagesFn = original })
-}
-
-// v1.34.0 was skipped and v1.35.0 re-released, like K3s did; v1.36.1–6 are left out and v1.36.8
-// isn't out yet.
-var testK3sImages = map[string]parser.K3sImage{
-	"1.34": {K8sVersion: "v1.34.2", Tag: "v1.34.2-k3s1", Tags: map[string]string{
-		"v1.34.1": "v1.34.1-k3s1", "v1.34.2": "v1.34.2-k3s1",
-	}},
-	"1.35": {K8sVersion: "v1.35.1", Tag: "v1.35.1-k3s1", Tags: map[string]string{
-		"v1.35.0": "v1.35.0-k3s3", "v1.35.1": "v1.35.1-k3s1",
-	}},
-	"1.36": {K8sVersion: "v1.36.7", Tag: "v1.36.7-k3s1", Tags: map[string]string{
-		"v1.36.0": "v1.36.0-k3s1", "v1.36.7": "v1.36.7-k3s1",
-	}},
-}
-
-// Local runs the newest version K3s has released up to the one picked.
-func TestLocalK8sVersion(t *testing.T) {
-	overrideBuiltInK3sImages(t, testK3sImages)
-
-	assert.Equal(t, "v1.36.7", localK8sVersion("v1.36.8"), "not released yet: the one before")
-	assert.Equal(t, "v1.36.0", localK8sVersion("v1.36.0"), "released: kept")
-	assert.Equal(t, "v1.35.0", localK8sVersion("v1.35.0"), "re-released: kept")
-	assert.Equal(t, "v1.36.0", localK8sVersion("v1.36.3"), "skipped: the one before")
-	assert.Equal(t, "v1.36.7", localK8sVersion("v1.38.1"), "a minor K3s hasn't released: its newest")
-	assert.Equal(t, "v1.20.1", localK8sVersion("v1.20.1"), "nothing before it: left alone")
-}
-
-// Only Local moves to a version K3s has; other providers keep the newest upstream patch.
-func TestAdjustLocalK8sVersion(t *testing.T) {
-	overrideBuiltInK3sImages(t, testK3sImages)
-
-	local := &promptSession{cfg: &PromptedConfig{CloudProvider: constants.CloudProviderLocal, K8sVersion: "v1.36.8"}}
-	local.adjustLocalK8sVersion()
-	assert.Equal(t, "v1.36.7", local.cfg.K8sVersion)
-
-	aws := &promptSession{cfg: &PromptedConfig{CloudProvider: constants.CloudProviderAWS, K8sVersion: "v1.36.8"}}
-	aws.adjustLocalK8sVersion()
-	assert.Equal(t, "v1.36.8", aws.cfg.K8sVersion)
-
-	// k0s doesn't use the K3s images, releases each minor version from .1, and each patch a few
-	// days after upstream.
-	orig := k0sNewestReleasedPatchFn
-	t.Cleanup(func() { k0sNewestReleasedPatchFn = orig })
-	k0sNewestReleasedPatchFn = func(_ context.Context, version string) string {
-		if version == "v1.36.9" {
-			return "v1.36.8"
-		}
-		return version
-	}
-	k0s := func(version string) string {
-		s := &promptSession{cfg: &PromptedConfig{
-			CloudProvider: constants.CloudProviderLocal, LocalDistribution: constants.LocalDistributionK0s, K8sVersion: version,
-		}}
-		s.adjustLocalK8sVersion()
-		return s.cfg.K8sVersion
-	}
-	assert.Equal(t, "v1.37.1", k0s("v1.37.0"), "Bleeding Edge's .0 moves to .1")
-	assert.Equal(t, "v1.36.8", k0s("v1.36.8"), "a later patch is kept, K3s image or not")
-	assert.Equal(t, "v1.36.8", k0s("v1.36.9"), "not released by k0s yet: the newest it has")
 }

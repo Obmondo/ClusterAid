@@ -2,6 +2,11 @@
 
 set -uo pipefail
 
+# STRICT=1, as check-k8s-eol and the version bump's hook set, fails when a source couldn't be
+# reached or answered nonsense : the data it keeps may be stale. Otherwise it keeps it, and says so.
+STRICT="${STRICT:-0}"
+stale=0
+
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 DEST="${REPO_ROOT}/pkg/config/parser/k8s-eol.json"
 URL="https://endoflife.date/api/kubernetes.json"
@@ -15,9 +20,11 @@ if curl -fsSL --max-time 15 "${URL}" -o "${TMP}"; then
         echo "fetch-k8s-eol: refreshed ${DEST}"
     else
         echo "fetch-k8s-eol: response is not valid JSON, keeping existing ${DEST}" >&2
+        stale=1
     fi
 else
     echo "fetch-k8s-eol: curl failed, keeping existing ${DEST}" >&2
+    stale=1
 fi
 
 # The rancher/k3s image of each patch of every supported K8s minor version, the newest tag
@@ -75,11 +82,26 @@ fi
 K3S_TMP="$(mktemp)"
 if [ -n "${k3s_error}" ]; then
     echo "fetch-k8s-eol: ${k3s_error}, keeping existing ${K3S_DEST}" >&2
+    stale=1
 elif printf '%s' "${k3s_images}" |
     jq -Rn -S '[inputs | split(" ")] | group_by(.[0]) | map({(.[0][0]): map(.[1])}) | add' > "${K3S_TMP}"; then
     mv "${K3S_TMP}" "${K3S_DEST}"
     echo "fetch-k8s-eol: refreshed ${K3S_DEST}"
 else
     echo "fetch-k8s-eol: jq failed, keeping existing ${K3S_DEST}" >&2
+    stale=1
 fi
 rm -f "${K3S_TMP}"
+
+# The KubeAid release clusteraid is built against, what it pins, and the Kubernetes versions
+# Cluster API and kube-prometheus support. When a source can't be reached or has changed, it keeps
+# the file, like the others : STRICT=1 then fails, so check-k8s-eol and the version bump's hook
+# don't pass on stale data.
+if ! (cd "${REPO_ROOT}" && go run ./tools/generators/k8scompat); then
+    echo "fetch-k8s-eol: k8scompat failed, keeping existing pkg/compatibility/k8s-compatibility.yaml" >&2
+    stale=1
+fi
+if [ "${STRICT}" = "1" ] && [ "${stale}" -ne 0 ]; then
+    echo "fetch-k8s-eol: kept stale data, see above" >&2
+    exit 1
+fi

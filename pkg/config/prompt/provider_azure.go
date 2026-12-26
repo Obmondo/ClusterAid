@@ -12,12 +12,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/charmbracelet/huh"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/utils/ui"
 )
 
@@ -265,25 +268,6 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 		cfg.AzureCPDiskSizeGB = "128"
 	}
 
-	// Control-plane flavour comes BEFORE credentials : the credentials are the
-	// same either way, but every question after them differs — AKS has no HA /
-	// replica choice (Azure runs the control plane), no storage account (it
-	// only hosts the self-managed workload-identity OIDC provider), and no
-	// SSH / OIDC-issuer keys.
-	if err := ui.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[bool]().
-				Title("Control plane:").
-				Options(
-					huh.NewOption("Self-managed (Azure VMs, kubeadm)", false),
-					huh.NewOption("AKS (managed by Azure)", true),
-				).
-				Value(&cfg.AzureAKS),
-		).Title("Azure control plane").Description(docsLink("reference/config-reference.md#azureconfig")),
-	).Run(); err != nil {
-		return err
-	}
-
 	haChoice := cfg.AzureCPReplicas != "1"
 	oidcIssuerKeyPath := defaultAzureOIDCIssuerKeyPath
 	if cfg.AzureOIDCIssuerKeyPath != "" {
@@ -328,18 +312,22 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 		return cfg.AzureAKS
 	})
 
+	if cfg.AzureAKS {
+		// The version step asked the credentials, to list AKS's versions. Azure owns the control
+		// plane, and there is no storage account to derive : nothing more to collect. A resumed
+		// config without its secrets.yaml skipped that step : ask them now.
+		if missingAKSAccess(cfg) {
+			return promptAKSAccessUntilListed(cfg)
+		}
+		return nil
+	}
+
 	err := ui.NewForm(
 		credGroup.Title("Azure credentials").Description(docsLink("reference/config-reference.md#azureconfig")),
 		selfManagedGroup,
 	).Run()
 	if err != nil {
 		return err
-	}
-
-	if cfg.AzureAKS {
-		// Azure owns the control plane, and there is no storage account to
-		// derive — nothing more to collect.
-		return nil
 	}
 
 	cfg.AzureCPReplicas = "1"
@@ -393,4 +381,179 @@ func (p *azurePrompter) RunCredentialsForm(cfg *PromptedConfig, _ *autoDetectedC
 	cfg.AzureStorageAccount = name
 
 	return nil
+}
+
+// listAKSVersions is replaced in tests. It asks Azure once per credentials and region : the
+// credentials step checks them, and the version table then uses the same answer.
+var listAKSVersions = func(cfg *PromptedConfig) ([]string, error) {
+	key := aksVersionsKey(cfg)
+	if cached, ok := aksVersionsCache[key]; ok {
+		return cached.versions, cached.err
+	}
+	credential, err := azidentity.NewClientSecretCredential(cfg.AzureTenantID, cfg.AzureClientID,
+		cfg.AzureClientSecret, nil)
+	if err != nil {
+		return nil, err
+	}
+	var versions []string
+	withSpinner("Listing AKS's Kubernetes versions in "+cfg.AzureLocation, func() {
+		versions, err = azure.AKSKubernetesVersions(context.Background(), credential, cfg.AzureSubscriptionID,
+			cfg.AzureLocation)
+	})
+	if err == nil {
+		aksVersionsCache[key] = aksListing{versions: versions}
+	}
+	return versions, err
+}
+
+func aksVersionsKey(cfg *PromptedConfig) string {
+	return strings.Join([]string{
+		cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureClientSecret,
+		cfg.AzureSubscriptionID, cfg.AzureLocation,
+	}, "\x00")
+}
+
+type aksListing struct {
+	versions []string
+	err      error
+}
+
+// aksVersionsCache holds listAKSVersions' answers for this run, and the failure the operator chose
+// to carry on past : the version table doesn't ask Azure again.
+var aksVersionsCache = map[string]aksListing{}
+
+// promptAzureControlPlane asks for AKS or a self-managed control plane. It comes before the
+// version step : AKS runs its own Kubernetes versions, self-managed upstream's.
+func promptAzureControlPlane(cfg *PromptedConfig) error {
+	return ui.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[bool]().
+				Title("Control plane:").
+				Description("AKS runs its own Kubernetes versions, so this decides the versions offered next.").
+				Options(
+					huh.NewOption("Self-managed (Azure VMs, kubeadm)", false),
+					huh.NewOption("AKS (managed by Azure)", true),
+				).
+				Value(&cfg.AzureAKS),
+		).Title("Azure control plane").Description(docsLink("reference/config-reference.md#azureconfig")),
+	).Run()
+}
+
+// promptAKSAccess asks the Azure credentials and region before the version step, for AKS : AKS's
+// versions differ per region, and only Azure's API lists them.
+func promptAKSAccess(cfg *PromptedConfig) error {
+	if cfg.AzureLocation == "" {
+		cfg.AzureLocation = "westeurope"
+	}
+	return ui.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("Tenant ID:").
+				Description("az account show --query tenantId -o tsv").
+				Value(&cfg.AzureTenantID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Subscription ID:").
+				Description("az account show --query id -o tsv").
+				Value(&cfg.AzureSubscriptionID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Client ID:").
+				Description("appId from : az ad sp create-for-rbac --role Contributor \\\n  --scopes /subscriptions/<subscription-id>").
+				Value(&cfg.AzureClientID).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Client Secret:").
+				Description("password from the same az ad sp create-for-rbac output").
+				EchoMode(huh.EchoModePassword).
+				Value(&cfg.AzureClientSecret).
+				Validate(nonEmpty),
+			huh.NewInput().
+				Title("Region (location):").
+				Description("az account list-locations -o table").
+				Value(&cfg.AzureLocation).
+				Validate(nonEmpty),
+		).Title("AKS — credentials and region").
+			Description("Asked now, to list the Kubernetes versions AKS has in your region."),
+	).Run()
+}
+
+// missingAKSAccess reports whether AKS's credentials or region are missing.
+func missingAKSAccess(cfg *PromptedConfig) bool {
+	return cfg.AzureTenantID == "" || cfg.AzureSubscriptionID == "" || cfg.AzureClientID == "" ||
+		cfg.AzureClientSecret == "" || cfg.AzureLocation == ""
+}
+
+// promptAKSAccessUntilListed asks AKS's credentials and region until Azure lists the region's
+// versions, or the operator carries on with upstream's : a wrong secret or region would otherwise
+// only show at bootstrap.
+func promptAKSAccessUntilListed(cfg *PromptedConfig) error {
+	for {
+		if err := promptAKSAccess(cfg); err != nil {
+			return err
+		}
+		forgetAKSFailure(cfg)
+		_, err := listAKSVersions(cfg)
+		if err == nil {
+			return nil
+		}
+		retry := true
+		if err := ui.NewForm(huh.NewGroup(
+			huh.NewSelect[bool]().
+				Title("Couldn't list AKS's versions in "+cfg.AzureLocation+":").
+				Description(shortError(err)).
+				Options(
+					huh.NewOption("Re-enter the credentials and region", true),
+					huh.NewOption("Continue with upstream's versions (bootstrap checks the one picked)", false),
+				).
+				Value(&retry),
+		)).Run(); err != nil {
+			return err
+		}
+		if !retry {
+			aksVersionsCache[aksVersionsKey(cfg)] = aksListing{err: err}
+			return nil
+		}
+	}
+}
+
+// shortError is one line of an error. A failed Azure login runs to 20 lines of URLs and trace IDs,
+// and its first only says "ClientSecretCredential authentication failed." : Entra ID's
+// error_description, like "AADSTS7000215: Invalid client secret provided…", tells a wrong secret,
+// tenant or client ID apart. Other errors, like a network one, get their first line.
+func shortError(err error) string {
+	var authFailed *azidentity.AuthenticationFailedError
+	if errors.As(err, &authFailed) {
+		if description := entraErrorDescription(err.Error()); description != "" {
+			return description
+		}
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
+	return strings.TrimSpace(first)
+}
+
+// entraErrorDescriptionRegexp finds error_description in the response body a failed login's error
+// quotes.
+var entraErrorDescriptionRegexp = regexp.MustCompile(`"error_description"\s*:\s*("(?:[^"\\]|\\.)*")`)
+
+// entraErrorDescription is the first line of Entra ID's error_description, "" when there's none.
+func entraErrorDescription(message string) string {
+	match := entraErrorDescriptionRegexp.FindStringSubmatch(message)
+	if match == nil {
+		return ""
+	}
+	var description string
+	if err := json.Unmarshal([]byte(match[1]), &description); err != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(description), "\n")
+	return strings.TrimSpace(first)
+}
+
+// forgetAKSFailure drops the failure remembered after "Continue", so the access step asks again : it may
+// have been a blip, or fixed since. An answer that listed stays.
+func forgetAKSFailure(cfg *PromptedConfig) {
+	if cached, ok := aksVersionsCache[aksVersionsKey(cfg)]; ok && cached.err != nil {
+		delete(aksVersionsCache, aksVersionsKey(cfg))
+	}
 }

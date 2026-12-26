@@ -149,6 +149,7 @@ func stubK8sVersionDeps(t *testing.T) {
 	latestStableK8sReleaseFn = func() (string, error) {
 		return "v9.99.99", nil
 	}
+	stubAvailableK8sVersions(t, K8sVersions{})
 }
 
 func stubCycle(major, minor int) string {

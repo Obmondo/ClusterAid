@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/creasty/defaults"
@@ -112,8 +111,7 @@ func ParseConfigFiles(ctx context.Context, configsDirectory string) {
 		hydrateNetBirdDefaults()
 
 		// Default KubePrometheus version when not explicitly provided.
-		err = hydrateKubePrometheusVersion(ctx)
-		assert.AssertErrNil(ctx, err, "Failed defaulting KubePrometheus version")
+		hydrateKubePrometheusVersion(ctx)
 	}
 
 	// Read contents of the secrets config file into ParsedSecretsConfig.
@@ -169,63 +167,29 @@ func ParseConfigFiles(ctx context.Context, configsDirectory string) {
 
 // If the user hasn't specified KubePrometheus version, select the latest
 // KubePrometheus version that's officially compatible with the configured K8s version.
-func hydrateKubePrometheusVersion(ctx context.Context) error {
+//
+// When there's none, or the K8s version doesn't parse, it's left unset : validation runs after it,
+// and says what's wrong, with the provider's reason first.
+func hydrateKubePrometheusVersion(ctx context.Context) {
 	if config.ParsedGeneralConfig.KubePrometheus != nil &&
 		len(config.ParsedGeneralConfig.KubePrometheus.Version) > 0 {
-		return nil
+		return
 	}
 
 	parsedK8sVersion, err := version.ParseGeneric(config.ParsedGeneralConfig.Cluster.K8sVersion)
 	if err != nil {
-		return fmt.Errorf("failed parsing Kubernetes semantic version: %w", err)
+		return
 	}
 
 	k8sMajorMinorVersion := fmt.Sprintf("v%d.%d", parsedK8sVersion.Major(), parsedK8sVersion.Minor())
-	compatibleKubePrometheusVersions, ok := constants.KubernetesKubePrometheusVersionCompatibilityMatrix[k8sMajorMinorVersion]
-	if !ok {
-		return fmt.Errorf(
-			"unsupported Kubernetes version %s for KubePrometheus compatibility matrix",
-			k8sMajorMinorVersion,
-		)
-	}
-	if len(compatibleKubePrometheusVersions) == 0 {
-		return fmt.Errorf(
-			"no compatible KubePrometheus versions found for Kubernetes version %s",
-			k8sMajorMinorVersion,
-		)
+	compatibleKubePrometheusVersions, err := kubePrometheusVersionsFor(k8sMajorMinorVersion)
+	if err != nil {
+		slog.DebugContext(ctx, "No KubePrometheus version to default to", slog.Any("error", err))
+		return
 	}
 
-	sortedCompatibleKubePrometheusVersions := slices.Clone(compatibleKubePrometheusVersions)
-	var sortErr error
-	slices.SortFunc(sortedCompatibleKubePrometheusVersions, func(a, b string) int {
-		if sortErr != nil {
-			return 0
-		}
-		parsedA, err := version.ParseGeneric(a)
-		if err != nil {
-			sortErr = fmt.Errorf("failed parsing KubePrometheus semantic version %q: %w", a, err)
-			return 0
-		}
-
-		parsedB, err := version.ParseGeneric(b)
-		if err != nil {
-			sortErr = fmt.Errorf("failed parsing KubePrometheus semantic version %q: %w", b, err)
-			return 0
-		}
-
-		cmp, err := parsedA.Compare(parsedB.String())
-		if err != nil {
-			sortErr = fmt.Errorf("failed comparing KubePrometheus versions: %w", err)
-			return 0
-		}
-
-		return cmp
-	})
-	if sortErr != nil {
-		return sortErr
-	}
-
-	selected := sortedCompatibleKubePrometheusVersions[len(sortedCompatibleKubePrometheusVersions)-1]
+	// Oldest first, so the newest is the last.
+	selected := compatibleKubePrometheusVersions[len(compatibleKubePrometheusVersions)-1]
 	config.ParsedGeneralConfig.KubePrometheus = &config.KubePrometheusConfig{
 		Version: selected,
 	}
@@ -234,7 +198,6 @@ func hydrateKubePrometheusVersion(ctx context.Context) error {
 		slog.String("k8s_version", k8sMajorMinorVersion),
 		slog.String("selected_version", selected),
 	)
-	return nil
 }
 
 // Based on the parsed config, detects the underlying cloud-provider name.

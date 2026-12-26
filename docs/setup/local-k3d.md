@@ -60,9 +60,9 @@ The prompt asks these questions, in this order:
 
 | Question | Answer for this guide |
 |---|---|
-| K8s version profile | Keep the default, **Balanced**. See [Which K3s image the cluster runs](#which-k3s-image-the-cluster-runs) |
 | Cloud provider | `local-k3d (K3s in Docker, on this machine)` |
 | Cluster name | Any name, for example `kubeaid-demo` |
+| K8s version profile | Keep the default, usually **Balanced**. See [Which K3s image the cluster runs](#which-k3s-image-the-cluster-runs) |
 | Who should reach the cluster's API? | **Only this machine**. See [Reach the cluster from your LAN](#reach-the-cluster-from-your-lan) |
 | Git host for kubeaid-config: | **GitHub**. Enter the code it shows at github.com/login/device. Nothing is saved: bootstrap now reuses the login, a later run asks again |
 | kubeaid-config repo: | Your `kubeaid-config` repository, or **Create a new private repo…** |
@@ -114,20 +114,24 @@ version. clusteraid carries the image tag of every patch K3s has released, so
 it never looks one up, and runs the newest tag of a patch K3s re-released, like
 `v1.35.0-k3s3`.
 
-The first question, the K8s version profile, is the same for every provider and
-offers the newest upstream patches. Upstream ships a patch, or a new minor
-version, a few days before K3s does, and K3s skips one now and then, like
-`v1.34.0`. When K3s has no image for the version you picked, `config generate`
-says so after you pick `local-k3d`, and writes the newest version K3s has before
-it instead:
+The K8s version profile comes after the provider, and for `local-k3d` offers
+only the patches clusteraid has a K3s image for. Upstream ships a patch, or a
+new minor version, a few days before K3s does, and K3s skips one now and then,
+like `v1.34.0`. So a row can be a patch or two behind upstream's newest, and a
+minor version K3s had no image for when this clusteraid was built is listed
+under the table as not offered, with why:
 
 ```text
-  Local runs Kubernetes v1.36.7: K3s has no image for v1.36.8 yet.
+  1.38 isn't offered :
+    - only 1.38.0 is out, without the first fixes, which come with 1.38.1
+    - this clusteraid has no K3s 1.38 image yet, as K3s had none when it was built
+    - no kube-prometheus release supports 1.38 yet
 ```
 
-If `cluster.k8sVersion` is edited to a patch K3s has no image for, the cluster
-runs the newest built-in patch of that minor version, and bootstrap says so when
-it creates the cluster. If the minor version isn't built in, bootstrap stops
+If `cluster.k8sVersion` is edited to an older patch K3s has no image for, the
+cluster runs the newest built-in patch of that minor version, and bootstrap says
+so when it creates the cluster. A patch newer than the built-in one is refused,
+with the patch to set. If the minor version isn't built in, bootstrap stops
 before it creates the cluster and lists the versions this clusteraid runs. A
 cluster that already exists is reused as it is. Newer images come with newer
 clusteraid releases.
