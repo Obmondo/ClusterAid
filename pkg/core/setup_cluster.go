@@ -252,6 +252,11 @@ func SetupCluster(ctx context.Context, args SetupClusterArgs) {
 			slog.String("namespace", constants.NamespaceCertManager))
 	}
 
+	// Every other namespace a SealedSecret goes to, such as an app's database backup keys: the
+	// secrets app syncs before the app that would make it.
+	err = createSealedSecretNamespaces(ctx, utils.GetClusterDir(), args.ClusterClient)
+	assert.AssertErrNil(ctx, err, "Failed creating the namespaces of the SealedSecrets")
+
 	// Sync the Root, Secrets and CertManager ArgoCD Apps one by one.
 	//
 	// Order matters: root is the app-of-apps and just creates the child
