@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -1707,5 +1708,26 @@ func TestArgoCDAppHasAnnotation(t *testing.T) {
 		got, err := ArgoCDAppHasAnnotation(context.Background(), kubeClient, "demo-app", annotation)
 		require.NoError(t, err)
 		assert.Equal(t, want, got, annotation)
+	}
+}
+
+// A cluster bootstrapped with --skip-monitoring-setup has no kube-prometheus App. A recovery
+// doesn't know that, and mustn't wait for one.
+func TestSyncAllArgoCDAppsWithoutKubePrometheus(t *testing.T) {
+	for name, apps := range map[string][]string{
+		"without it": {"whoami"},
+		"with it":    {"whoami", constants.ArgoCDAppKubePrometheus},
+	} {
+		t.Run(name, func(t *testing.T) {
+			appList := &argoCDV1Alpha1.ApplicationList{}
+			for _, app := range apps {
+				appList.Items = append(appList.Items, argoCDV1Alpha1.Application{ObjectMeta: metaV1.ObjectMeta{Name: app}})
+			}
+			client := &fakeArgoCDAppClient{listResponse: appList, getResponses: []fakeGetResponse{{app: syncedApp()}}}
+
+			require.NoError(t, NewArgoCDAppManager(client, nil).syncAllArgoCDApps(context.Background(), false, nil))
+			assert.Equal(t, len(apps) == 2, slices.Contains(client.getAppNames, constants.ArgoCDAppKubePrometheus))
+			assert.Contains(t, client.getAppNames, "whoami")
+		})
 	}
 }

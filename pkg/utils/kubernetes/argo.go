@@ -558,21 +558,22 @@ func (m *ArgoCDAppManager) syncAllArgoCDApps(ctx context.Context,
 		return err
 	}
 
-	// Sync the KubePrometheus ArgoCD App, if monitoring setup is enabled.
-	// Some ArgoCD Apps depend on the CRDs coming from the KubePrometheus ArgoCD App.
-	if !skipMonitoringSetup {
-		if err := m.syncArgoCDAppWithProgress(ctx, constants.ArgoCDAppKubePrometheus, noResources); err != nil {
-			return err
-		}
-	}
-
-	// List the ArgoCD Apps. The explicitly-ordered apps synced above
-	// (root, sealed-secrets, CSI, kube-prometheus) are in here too;
-	// they're re-visited in the final loop but skipped cheaply, since
-	// syncArgoCDApp short-circuits an already-Synced App.
+	// List the ArgoCD Apps. Root has made them all by now. The explicitly-ordered apps synced
+	// here (root, sealed-secrets, CSI, kube-prometheus) are in here too; they're re-visited in the
+	// final loop but skipped cheaply, since syncArgoCDApp short-circuits an already-Synced App.
 	response, err := m.client.List(ctx, &application.ApplicationQuery{})
 	if err != nil {
 		return fmt.Errorf("failed listing ArgoCD apps: %w", err)
+	}
+
+	// Sync the KubePrometheus ArgoCD App, if monitoring setup is enabled and kubeaid-config has it.
+	// Some ArgoCD Apps depend on the CRDs coming from the KubePrometheus ArgoCD App. A recovery
+	// doesn't know whether the cluster was bootstrapped with --skip-monitoring-setup: without the
+	// App there's nothing to wait for.
+	if !skipMonitoringSetup && argoCDAppListContains(response.Items, constants.ArgoCDAppKubePrometheus) {
+		if err := m.syncArgoCDAppWithProgress(ctx, constants.ArgoCDAppKubePrometheus, noResources); err != nil {
+			return err
+		}
 	}
 
 	// Sync the caller's ordered apps next — in slice order, each
