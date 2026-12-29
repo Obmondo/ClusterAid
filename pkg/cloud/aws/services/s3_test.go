@@ -221,3 +221,35 @@ func TestNewS3Client_CustomEndpoint(t *testing.T) {
 		assert.Contains(t, authorization, "Credential=test-access-key/")
 	}
 }
+
+// KubeAid's backup job uploads to s3://<s3Bucket>/<date>.gz, and many clusters set s3Bucket to a
+// folder in the bucket.
+func TestReadTopLevelGzippedObjectsInAFolder(t *testing.T) {
+	t.Parallel()
+	client := &fake.S3API{
+		ListObjectsOutputs: []*s3.ListObjectsV2Output{{
+			Contents:       []s3Types.Object{{Key: aws.String("sealed-secret/20261229.gz")}},
+			CommonPrefixes: []s3Types.CommonPrefix{{Prefix: aws.String("sealed-secret/old/")}},
+			IsTruncated:    aws.Bool(false),
+		}},
+		GetObjectOutputs: map[string]*s3.GetObjectOutput{
+			"sealed-secret/20261229.gz": {Body: body(gzipped(t, "key"))},
+		},
+	}
+
+	objects, err := ReadTopLevelGzippedObjects(context.Background(), client, "keys/sealed-secret/")
+	require.NoError(t, err)
+	assert.Equal(t, []objectstore.GzippedObject{{Name: "20261229.gz", Content: []byte("key")}}, objects)
+	require.Len(t, client.ListObjectsInputs, 1)
+	assert.Equal(t, "keys", aws.ToString(client.ListObjectsInputs[0].Bucket))
+	assert.Equal(t, "sealed-secret/", aws.ToString(client.ListObjectsInputs[0].Prefix))
+
+	folders := &fake.S3API{ListObjectsOutputs: []*s3.ListObjectsV2Output{{
+		CommonPrefixes: []s3Types.CommonPrefix{{Prefix: aws.String("sealed-secret/")}, {Prefix: aws.String("velero/")}},
+		IsTruncated:    aws.Bool(false),
+	}}}
+	got, err := TopLevelFolders(context.Background(), folders, "keys")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sealed-secret/", "velero/"}, got)
+	assert.Nil(t, folders.ListObjectsInputs[0].Prefix)
+}

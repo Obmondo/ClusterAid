@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -66,22 +67,28 @@ func CreateS3Bucket(ctx context.Context, s3Client S3API, name string) error {
 
 // ReadTopLevelGzippedObjects reads every *.gz object at the top level of the bucket into memory,
 // gunzipped, sorted by key. Objects inside folders are left alone. Nothing is written to disk.
+//
+// bucketName may end in a folder, as in "keys/sealed-secret": KubeAid's backup job uploads to
+// s3://<s3Bucket>/<date>.gz, and many clusters set s3Bucket that way. The objects directly in that
+// folder are read then, and named without it.
 func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName string) ([]objectstore.GzippedObject, error) {
 	ctx = logger.AppendSlogAttributesToCtx(ctx, []slog.Attr{
 		slog.String("s3-bucket", bucketName),
 	})
+	bucket, folder := splitBucketFolder(bucketName)
 
-	keys, err := listTopLevelGzippedKeys(ctx, s3Client, bucketName)
+	keys, _, err := listTopLevel(ctx, s3Client, bucket, folder)
 	if err != nil {
 		return nil, err
 	}
 
 	objects := make([]objectstore.GzippedObject, 0, len(keys))
-	for _, key := range keys {
-		object, err := readGzippedObject(ctx, s3Client, bucketName, key)
+	for _, key := range objectstore.TopLevelGzipped(keys) {
+		object, err := readGzippedObject(ctx, s3Client, bucket, folder+key)
 		if err != nil {
-			return nil, fmt.Errorf("reading S3 object %s: %w", key, err)
+			return nil, fmt.Errorf("reading S3 object %s: %w", folder+key, err)
 		}
+		object.Name = key
 		objects = append(objects, object)
 	}
 
@@ -89,22 +96,45 @@ func ReadTopLevelGzippedObjects(ctx context.Context, s3Client S3API, bucketName 
 	return objects, nil
 }
 
-func listTopLevelGzippedKeys(ctx context.Context, s3Client S3API, bucketName string) ([]string, error) {
+// TopLevelFolders lists the folders at the top of bucketName (which may itself end in a folder),
+// each with a trailing "/".
+func TopLevelFolders(ctx context.Context, s3Client S3API, bucketName string) ([]string, error) {
+	bucket, folder := splitBucketFolder(bucketName)
+	_, folders, err := listTopLevel(ctx, s3Client, bucket, folder)
+	return folders, err
+}
+
+// splitBucketFolder splits "bucket/some/folder" into the bucket and "some/folder/".
+func splitBucketFolder(bucketName string) (bucket, folder string) {
+	bucket, folder, _ = strings.Cut(bucketName, "/")
+	if folder = strings.Trim(folder, "/"); folder != "" {
+		folder += "/"
+	}
+	return bucket, folder
+}
+
+// listTopLevel lists the objects and folders directly in folder, named without it.
+func listTopLevel(ctx context.Context, s3Client S3API, bucket, folder string) (keys, folders []string, err error) {
 	input := s3.ListObjectsV2Input{
-		Bucket: aws.String(bucketName),
+		Bucket: aws.String(bucket),
 		// With a delimiter, objects inside folders come back as common prefixes, not as contents.
 		Delimiter: aws.String("/"),
 	}
+	if folder != "" {
+		input.Prefix = aws.String(folder)
+	}
 
-	keys := []string{}
 	for {
 		output, err := s3Client.ListObjectsV2(ctx, &input)
 		if err != nil {
-			return nil, fmt.Errorf("listing objects in S3 bucket %s: %w", bucketName, err)
+			return nil, nil, fmt.Errorf("listing objects in S3 bucket %s: %w", bucket, err)
 		}
 
 		for _, object := range output.Contents {
-			keys = append(keys, aws.ToString(object.Key))
+			keys = append(keys, strings.TrimPrefix(aws.ToString(object.Key), folder))
+		}
+		for _, prefix := range output.CommonPrefixes {
+			folders = append(folders, strings.TrimPrefix(aws.ToString(prefix.Prefix), folder))
 		}
 
 		if !aws.ToBool(output.IsTruncated) {
@@ -112,8 +142,7 @@ func listTopLevelGzippedKeys(ctx context.Context, s3Client S3API, bucketName str
 		}
 		input.ContinuationToken = output.NextContinuationToken
 	}
-
-	return objectstore.TopLevelGzipped(keys), nil
+	return keys, folders, nil
 }
 
 func readGzippedObject(ctx context.Context, s3Client S3API, bucketName, key string) (objectstore.GzippedObject, error) {

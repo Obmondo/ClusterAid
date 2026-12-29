@@ -169,6 +169,7 @@ func validateConfigFields(
 		func() error {
 			return validateBackupBucketKeys(generalConfig.Cloud.DisasterRecovery, secretsConfig.DisasterRecovery)
 		},
+		func() error { return validateKeyBackupFolder(cloudProviderName, generalConfig.Cloud.DisasterRecovery) },
 	}
 
 	for _, validator := range validators {
@@ -266,6 +267,21 @@ func validateBackupBucketKeys(
 		)
 	}
 	return nil
+}
+
+// validateKeyBackupFolder refuses a folder in the sealed-secrets bucket's name on AWS and Azure,
+// where ClusterAid makes the bucket or container itself and its name can't have one. Elsewhere,
+// "bucket/folder" is where the key backups go.
+func validateKeyBackupFolder(cloudProviderName string, disasterRecovery *config.DisasterRecoveryConfig) error {
+	if disasterRecovery == nil || !strings.Contains(disasterRecovery.SealedSecretsBackups.BucketName, "/") {
+		return nil
+	}
+	if cloudProviderName != constants.CloudProviderAWS && cloudProviderName != constants.CloudProviderAzure {
+		return nil
+	}
+	return fmt.Errorf("cloud.disasterRecovery.sealedSecretsBackups.bucketName %q has a folder, which %s can't have: "+
+		"ClusterAid makes that bucket itself. Give the bucket's name only",
+		disasterRecovery.SealedSecretsBackups.BucketName, cloudProviderName)
 }
 
 func hasS3Keys(keys *config.S3Credentials) bool {

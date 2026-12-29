@@ -4,6 +4,7 @@
 package core
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"fmt"
@@ -262,11 +263,38 @@ func keyBackupsToRestore(ctx context.Context) (backups []kubernetes.SealedSecret
 		return nil, "Couldn't read the sealed-secrets key backups: " + err.Error() + ". Nothing was changed."
 	}
 	if len(backups) == 0 {
-		return nil, fmt.Sprintf("The sealed-secrets bucket %s holds no key backups (*.gz at its top level), "+
-			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.",
-			config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName)
+		bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName
+		refusal := fmt.Sprintf("The sealed-secrets bucket %s holds no key backups (*.gz at its top level), "+
+			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.", bucket)
+		if folders, err := keyBackupFoldersFn(ctx); err == nil && len(folders) > 0 {
+			refusal += fmt.Sprintf("\n  It has %s %s. If the key backups are in one, give it in "+
+				"cloud.disasterRecovery.sealedSecretsBackups.bucketName, such as %s, and run recover again.",
+				pluralWord(len(folders), "folder"), strings.Join(folders, ", "), path.Join(bucket, folders[0]))
+		}
+		return nil, refusal
 	}
 	return backups, ""
+}
+
+// keyBackupFolders lists the folders at the top of the sealed-secrets bucket, where the key backups
+// may be instead. Tests replace it.
+var keyBackupFoldersFn = func(ctx context.Context) ([]string, error) {
+	if globals.CloudProviderName == constants.CloudProviderAzure {
+		return nil, nil
+	}
+	client, err := sealedSecretsBucketClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return awsServices.TopLevelFolders(ctx, client, config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName)
+}
+
+// pluralWord is "folder" or "folders".
+func pluralWord(count int, noun string) string {
+	if count == 1 {
+		return noun
+	}
+	return noun + "s"
 }
 
 const noTerminalToConfirm = "There's no terminal to confirm the recovery on. Nothing was changed. Run recover in a terminal."

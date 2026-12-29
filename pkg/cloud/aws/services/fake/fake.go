@@ -22,6 +22,8 @@ type S3API struct {
 	ListObjectsOutputs []*s3.ListObjectsV2Output
 	ListObjectsErr     error
 	listObjectsCall    int
+	// ListObjectsInputs holds what each ListObjectsV2 call asked for.
+	ListObjectsInputs []*s3.ListObjectsV2Input
 
 	GetObjectOutputs map[string]*s3.GetObjectOutput
 	GetObjectErr     error
@@ -35,7 +37,8 @@ func (f *S3API) HeadBucket(_ context.Context, _ *s3.HeadBucketInput, _ ...func(*
 	return f.HeadBucketOutput, f.HeadBucketErr
 }
 
-func (f *S3API) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+func (f *S3API) ListObjectsV2(_ context.Context, input *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	f.ListObjectsInputs = append(f.ListObjectsInputs, input)
 	if f.ListObjectsErr != nil {
 		return nil, f.ListObjectsErr
 	}

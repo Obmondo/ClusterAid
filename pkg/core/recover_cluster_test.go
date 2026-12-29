@@ -471,3 +471,22 @@ func TestRecoverRerunCommand(t *testing.T) {
 	assert.True(t, strings.HasSuffix(got, " --skip-pr-workflow"), got)
 	assert.NotContains(t, recoverRerunCommand(dir, "demo-cluster", recoverKindRestoreInPlace, false), "skip-pr-workflow")
 }
+
+// Key backups in a folder of the bucket aren't read unless bucketName names it, so the refusal says
+// which folders there are.
+func TestNoKeyBackupsNamesTheFolders(t *testing.T) {
+	useRecoveryConfig(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+	savedRead, savedFolders := readSealedSecretsKeyBackupsFn, keyBackupFoldersFn
+	t.Cleanup(func() { readSealedSecretsKeyBackupsFn, keyBackupFoldersFn = savedRead, savedFolders })
+	readSealedSecretsKeyBackupsFn = func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) { return nil, nil }
+	keyBackupFoldersFn = func(context.Context) ([]string, error) { return []string{"sealed-secret/"}, nil }
+
+	_, refusal := keyBackupsToRestore(context.Background())
+	assert.Contains(t, refusal, "holds no key backups")
+	assert.Contains(t, refusal, "It has folder sealed-secret/")
+	assert.Contains(t, refusal, "such as demo-sealed-secrets/sealed-secret, and run recover again")
+
+	keyBackupFoldersFn = func(context.Context) ([]string, error) { return nil, nil }
+	_, refusal = keyBackupsToRestore(context.Background())
+	assert.NotContains(t, refusal, "It has")
+}
