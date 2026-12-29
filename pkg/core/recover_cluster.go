@@ -85,7 +85,8 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 	// "Run it again" must pick the same kind, on the same config, the same way.
-	globals.CommandPath = recoverRerunCommand(globals.ConfigsDirectory, clusterName(), kind, args.SkipPRWorkflow)
+	globals.CommandPath = recoverRerunCommand(globals.ConfigsDirectory, clusterName(), kind, args.SkipPRWorkflow,
+		args.ManagementClusterName)
 	switch kind {
 	case recoverKindRestoreInPlace:
 		// This run makes no k3d cluster, and one that's here may still manage the running cluster.
@@ -575,10 +576,16 @@ func stoppedBeforeAppsReport(problem error) string {
 		next, problem, rerunCommand())
 }
 
-// recoverRerunCommand is how to run this recovery again: on the same config, of the same kind, and
-// with the same PR workflow. --yes isn't kept: it also deletes what the run leaves on this machine.
-func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, skipPRWorkflow bool) string {
+// recoverRerunCommand is how to run this recovery again: on the same config, of the same kind, with
+// the same PR workflow, and on the same k3d management cluster, which a rebuild carries on with.
+// --yes isn't kept: it also deletes what the run leaves on this machine.
+func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, skipPRWorkflow bool,
+	managementClusterName string,
+) string {
 	command := clusterdir.Command("cluster recover", configsDirectory, cluster) + " --" + constants.FlagNameKind + " " + string(kind)
+	if managementClusterName != "" {
+		command += " --" + constants.FlagNameManagementClusterName + " " + managementClusterName
+	}
 	if skipPRWorkflow {
 		command += " --" + constants.FlagNameSkipPRWorkflow
 	}
