@@ -52,14 +52,23 @@ spec:
 `)
 	writeFileIn(t, filepath.Join(dir, "other", "configmap.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: not-a-secret}\n")
 	writeFileIn(t, filepath.Join(dir, "README.md"), "not yaml: [")
+	// Neither stops it: a broken file, and YAML that isn't an object. A broken file's SealedSecrets
+	// before the break don't count, as nothing of it may apply.
+	writeFileIn(t, filepath.Join(dir, "broken", "half.yaml"),
+		"apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\nmetadata: {name: d, namespace: broken}\n---\nnot yaml: [\n")
+	writeFileIn(t, filepath.Join(dir, "list.yaml"), "- a\n- b\n")
 
-	namespaces, err := sealedSecretNamespaces(dir)
+	namespaces, unreadable, err := sealedSecretNamespaces(dir)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"orders", "shop", "whoami"}, namespaces)
+	require.Len(t, unreadable, 2)
+	assert.Contains(t, unreadable[0], filepath.Join("broken", "half.yaml"))
+	assert.Contains(t, unreadable[1], "list.yaml")
 
-	missing, err := sealedSecretNamespaces(filepath.Join(dir, "none"))
+	missing, unreadable, err := sealedSecretNamespaces(filepath.Join(dir, "none"))
 	require.NoError(t, err)
 	assert.Empty(t, missing)
+	assert.Empty(t, unreadable)
 }
 
 func TestCreateSealedSecretNamespaces(t *testing.T) {
@@ -75,6 +84,9 @@ func TestCreateSealedSecretNamespaces(t *testing.T) {
 
 	require.NoError(t, createSealedSecretNamespaces(context.Background(), clusterDir, cl))
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Name: "whoami"}, &coreV1.Namespace{}))
+	// A file it can't read is skipped, with a warning.
+	writeFileIn(t, filepath.Join(clusterDir, "sealed-secrets", "broken.yaml"), "kind: [\n")
+	require.NoError(t, createSealedSecretNamespaces(context.Background(), clusterDir, cl))
 	// Twice is fine: a rerun finds them there.
 	require.NoError(t, createSealedSecretNamespaces(context.Background(), clusterDir, cl))
 }
