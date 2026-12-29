@@ -198,7 +198,8 @@ func recoverKindQuestion(offered []recoverKindChoice, clusterAnswers bool, picke
 
 // restoreInPlaceRefusal says why databases can't be restored in place on this cluster, or "".
 func restoreInPlaceRefusal() string {
-	if globals.CloudProviderName == constants.CloudProviderLocal {
+	// As for a rebuild, the test variable lets it run on a local cluster, for the e2e tests.
+	if globals.CloudProviderName == constants.CloudProviderLocal && os.Getenv(constants.EnvNameTestAllowLocalRecover) != "true" {
 		return "Restore in place doesn't support local clusters. Nothing was changed."
 	}
 	return ""

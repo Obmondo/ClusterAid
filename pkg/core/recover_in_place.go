@@ -168,17 +168,26 @@ func clusterNotReachedReport(err error) string {
 	why := err.Error() + "."
 	fix := "connect to NetBird first if the cluster is only reachable over it, then run recover again."
 	if errors.Is(err, fs.ErrNotExist) {
-		why = "This machine has no kubeconfig for it: " + constants.OutputPathMainClusterKubeconfig + " doesn't exist."
+		why = "This machine has no kubeconfig for it: " + runningClusterKubeconfig() + " doesn't exist."
 		fix = "save its kubeconfig there, then run recover again."
 	}
 	return fmt.Sprintf("\"Databases only\" needs the running cluster, and %s can't be reached. Nothing was changed.\n  %s\n"+
 		"\n  If it's running: %s\n  If it's gone:    run recover again and pick \"The whole cluster\".", clusterName(), why, fix)
 }
 
+// runningClusterKubeconfig is the running cluster's kubeconfig. A local cluster is the k3d cluster
+// itself, so it has no main cluster kubeconfig of its own.
+func runningClusterKubeconfig() string {
+	if globals.CloudProviderName == constants.CloudProviderLocal {
+		return constants.OutputPathManagementClusterHostKubeconfig
+	}
+	return constants.OutputPathMainClusterKubeconfig
+}
+
 // connectToRunningCluster checks that the cluster answers, then connects to it and its ArgoCD. The
 // returned function closes the connection.
 func connectToRunningCluster(ctx context.Context) (client.Client, func(), error) {
-	kubeconfig := constants.OutputPathMainClusterKubeconfig
+	kubeconfig := runningClusterKubeconfig()
 	err := checkClusterReachableOnScreen(os.Stderr, func() error {
 		return kubernetes.CheckClusterReachable(ctx, kubeconfig, clusterReachableTimeout)
 	})
