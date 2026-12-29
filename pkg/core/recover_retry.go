@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -452,6 +453,29 @@ func restoreGaveUp(ctx context.Context, clusterClient client.Client, database ba
 		return errRestoreGaveUp
 	}
 	return fmt.Errorf("%w: %s", errRestoreGaveUp, why)
+}
+
+// cnpgPhaseUnrecoverable is the phase CNPG gives up in. CNPG 1.31 restores in the instance pod's
+// init container, with no Job to fail, so the phase is the only sign.
+const cnpgPhaseUnrecoverable = "Cluster is unrecoverable and needs manual intervention"
+
+// pastBackupsEnd is what Postgres says when the restore point is after the last change the
+// backups hold.
+const pastBackupsEnd = "recovery ended before configured recovery target was reached"
+
+// unrecoverable returns why CNPG gave up restoring the database, or nil.
+func unrecoverable(ctx context.Context, database backedUpDatabase, phase string) error {
+	if !strings.HasPrefix(phase, cnpgPhaseUnrecoverable) {
+		return nil
+	}
+	why, err := lastLoggedErrorFn(ctx, database.namespace, cnpgClusterLabel+"="+database.clusterName())
+	if err != nil {
+		slog.InfoContext(ctx, "Couldn't read the database's logs", logger.Error(err))
+	}
+	if strings.Contains(why, pastBackupsEnd) {
+		why += ". The backups hold no change after that time, so Latest restores the same data: pick it"
+	}
+	return fmt.Errorf("%w: %s", errRestoreGaveUp, cmp.Or(why, "CNPG says "+strconv.Quote(phase)))
 }
 
 // waitForAppDatabases waits for the databases of the apps ClusterAid doesn't set up itself, once
