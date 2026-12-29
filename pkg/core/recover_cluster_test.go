@@ -368,6 +368,21 @@ func TestRecoverClusterCommitsAroundTheRebuild(t *testing.T) {
 	assert.Equal(t, []string{"recovery settings", "back to normal after the recovery"}, *commits)
 }
 
+// Everything but the last commit is done when it fails: the report says so, and how to finish.
+func TestRecoverClusterLastCommitFails(t *testing.T) {
+	messages, bootstraps, _ := setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+	runStopping(t, messages, func() { RecoverCluster(context.Background(), RecoverClusterArgs{Yes: true}) })
+	require.Len(t, *bootstraps, 1)
+
+	commitToKubeAidConfigFn = func(context.Context, bool, string, clusterFolderChange) error {
+		return errors.New("invalid pkt-len found")
+	}
+	report := runStopping(t, messages, func() { (*bootstraps)[0].AfterAppsUp(context.Background()) })
+	assert.Contains(t, report, "is back and its databases are restored, but kubeaid-config isn't back to normal")
+	assert.Contains(t, report, "the last commit failed: invalid pkt-len found")
+	assert.Contains(t, report, "it carries on from here and makes that commit")
+}
+
 func TestRecoverClusterStopsBeforeAnyChange(t *testing.T) {
 	t.Run("no terminal to ask on", func(t *testing.T) {
 		messages, bootstraps, commits := setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)

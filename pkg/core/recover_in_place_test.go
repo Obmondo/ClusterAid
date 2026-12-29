@@ -920,3 +920,21 @@ func TestBackupFolderEmpty(t *testing.T) {
 		assert.Equal(t, want, empty, revision)
 	}
 }
+
+// The databases are restored when the last commit fails: the report says so, and how to finish.
+func TestRestoreInPlaceLastCommitFails(t *testing.T) {
+	w := setUpInPlaceTest(t)
+	commit := commitToKubeAidConfigFn
+	commitToKubeAidConfigFn = func(ctx context.Context, skip bool, message string, change clusterFolderChange) error {
+		if message == "back to normal after the recovery" {
+			return errors.New("invalid pkt-len found")
+		}
+		return commit(ctx, skip, message, change)
+	}
+
+	report := w.run(t, RecoverClusterArgs{})
+	assert.Contains(t, report, "The databases are restored and their apps are Healthy")
+	assert.Contains(t, report, "the last commit failed: invalid pkt-len found")
+	assert.Contains(t, report, "it carries on from here and makes that commit")
+	assert.Contains(t, report, "--kind restore-in-place")
+}

@@ -57,8 +57,11 @@ func commitToKubeAidConfig(ctx context.Context, skipPRWorkflow bool, message str
 	}
 
 	clusterName := config.ParsedGeneralConfig.Cluster.Name
-	commitHash := git.AddCommitAndPushChanges(ctx, repo, workTree, targetBranchName, gitAuthMethod,
+	commitHash, err := git.TryAddCommitAndPushChanges(ctx, repo, workTree, targetBranchName, gitAuthMethod,
 		clusterName, fmt.Sprintf("(cluster/%s) : %s", clusterName, message), defaultBranchName)
+	if err != nil {
+		return err
+	}
 	if commitHash.IsZero() {
 		progress.FromCtx(ctx).Substep("kubeaid-config already up to date")
 		return nil

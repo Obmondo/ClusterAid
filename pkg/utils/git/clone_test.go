@@ -15,6 +15,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Obmondo/clusteraid/pkg/config"
 )
 
 // A clone an earlier run stopped in has no HEAD: it's removed, so the run clones again.
@@ -91,4 +93,25 @@ func TestRefreshPinnedRefToAnOlderTag(t *testing.T) {
 	_, err = clone.CommitObject(hash)
 	require.NoError(t, err, "the older tag's commit was fetched")
 	HardResetRepoToRef(ctx, clone, "v1.2.3")
+}
+
+// A recovery that gets to its last commit has a report to show, so a failed push is returned to it.
+func TestTryAddCommitAndPushChangesReturnsAFailedPush(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	origin := t.TempDir()
+	_, err := goGit.PlainInit(origin, true)
+	require.NoError(t, err)
+	repo := initRepo(ctx, filepath.Join(t.TempDir(), "kubeaid-config"), "file://"+origin, nil)
+	workTree, err := repo.Worktree()
+	require.NoError(t, err)
+
+	dir := filepath.Join(workTree.Filesystem.Root(), "k8s", config.ParsedGeneralConfig.Forks.KubeaidConfigFork.Directory)
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("a: 1\n"), 0o600))
+	require.NoError(t, os.RemoveAll(origin), "the remote is gone")
+
+	_, err = TryAddCommitAndPushChanges(ctx, repo, workTree, "main", nil, "demo", "back to normal", "main")
+	require.ErrorContains(t, err, "pushing the commit")
 }

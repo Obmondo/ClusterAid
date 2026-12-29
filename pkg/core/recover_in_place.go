@@ -136,8 +136,13 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	bar.Describe("Putting kubeaid-config back to normal")
 	err = commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finishInPlace())
 	if err != nil {
-		stop(ctx, "The databases are restored and their apps are Healthy, but kubeaid-config isn't back to normal: "+
-			err.Error()+". Run recover again: it carries on from here.")
+		report := "The databases are restored and their apps are Healthy, but kubeaid-config isn't back to normal: " +
+			"the last commit failed: " + err.Error() + ".\n  Run `" + rerunCommand() + "` again: it carries on from here " +
+			"and makes that commit."
+		if apps := automaticSyncApps(plan); len(apps) > 0 {
+			report += " Until then, automatic sync of " + strings.Join(apps, " and ") + " stays off."
+		}
+		stop(ctx, report)
 		return
 	}
 	lock.release(ctx)

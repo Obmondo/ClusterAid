@@ -29,7 +29,6 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils"
-	"github.com/Obmondo/clusteraid/pkg/utils/assert"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
@@ -204,7 +203,10 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		}
 		bootstrapArgs.AfterAppsUp = func(ctx context.Context) {
 			err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finish())
-			assert.AssertErrNil(ctx, err, "Failed committing kubeaid-config back to normal")
+			if err != nil {
+				stop(ctx, notBackToNormalReport(err))
+				return
+			}
 			lock.release(ctx)
 		}
 	}
@@ -581,4 +583,11 @@ func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, ski
 		command += " --" + constants.FlagNameSkipPRWorkflow
 	}
 	return command
+}
+
+// notBackToNormalReport is for a rebuild whose last commit failed: everything else is done.
+func notBackToNormalReport(err error) string {
+	return fmt.Sprintf("%s is back and its databases are restored, but kubeaid-config isn't back to normal: "+
+		"the last commit failed: %s.\n  Run `%s` again: it carries on from here and makes that commit.",
+		clusterName(), err, rerunCommand())
 }

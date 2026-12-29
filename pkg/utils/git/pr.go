@@ -46,13 +46,33 @@ func AddCommitAndPushChanges(ctx context.Context,
 	commitMessage string,
 	defaultBranchName string,
 ) plumbing.Hash {
+	hash, err := TryAddCommitAndPushChanges(ctx, repo, workTree, branch, authMethod, clusterName, commitMessage, defaultBranchName)
+	assert.AssertErrNil(ctx, err, "Failed committing to kubeaid-config")
+	return hash
+}
+
+// TryAddCommitAndPushChanges is AddCommitAndPushChanges, returning what went wrong instead of
+// stopping: a recovery that gets this far has a report to show.
+func TryAddCommitAndPushChanges(ctx context.Context,
+	repo *goGit.Repository,
+	workTree *goGit.Worktree,
+	branch string,
+	authMethod transport.AuthMethod,
+	clusterName string,
+	commitMessage string,
+	defaultBranchName string,
+) (plumbing.Hash, error) {
 	kubeaidConfigFork := config.ParsedGeneralConfig.Forks.KubeaidConfigFork
 
 	err := workTree.AddGlob(fmt.Sprintf("k8s/%s/*", kubeaidConfigFork.Directory))
-	assert.AssertErrNil(ctx, err, "Failed adding changes to git")
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("adding the changes: %w", err)
+	}
 
 	status, err := workTree.Status()
-	assert.AssertErrNil(ctx, err, "Failed determining git status")
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("reading git status: %w", err)
+	}
 	slog.InfoContext(ctx, "Determined git status", slog.Any("git-status", status))
 
 	onPRBranch := branch != defaultBranchName
@@ -71,14 +91,16 @@ func AddCommitAndPushChanges(ctx context.Context,
 			warn(ctx, fmt.Sprintf("Nothing changed, but branch %s on the config repo has changes %s doesn't: "+
 				"close its pull request if it's still open", branch, defaultBranchName))
 		}
-		return plumbing.ZeroHash
+		return plumbing.ZeroHash, nil
 	}
 
 	author, attributedMessage := OperatorAttribution(commitMessage)
 	var parents []plumbing.Hash
 	if onPRBranch {
 		parents, err = prBranchParents(ctx, repo, branch, author)
-		assert.AssertErrNil(ctx, err, "Failed updating the pull request branch")
+		if err != nil {
+			return plumbing.ZeroHash, fmt.Errorf("updating the pull request branch: %w", err)
+		}
 	}
 	commit, err := commitWithGPGRetry(ctx, workTree, attributedMessage, &goGit.CommitOptions{
 		Author:  author,
@@ -90,17 +112,23 @@ func AddCommitAndPushChanges(ctx context.Context,
 		// disagrees on edge cases (mode-only changes, etc.).
 		AllowEmptyCommits: false,
 	})
-	assert.AssertErrNil(ctx, err, "Failed creating git commit")
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("making the commit: %w", err)
+	}
 
 	commitObject, err := repo.CommitObject(commit)
-	assert.AssertErrNil(ctx, err, "Failed getting commit object")
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("reading the commit: %w", err)
+	}
 
 	if onPRBranch {
 		err = pushPRBranch(ctx, repo, branch, authMethod)
 	} else {
 		err = pushBranch(ctx, repo, branch, authMethod)
 	}
-	assert.AssertErrNil(ctx, err, "Failed pushing commit to upstream")
+	if err != nil {
+		return plumbing.ZeroHash, fmt.Errorf("pushing the commit: %w", err)
+	}
 
 	slog.InfoContext(ctx, "Added, committed and pushed changes",
 		slog.String("commit-hash", commitObject.Hash.String()),
@@ -114,7 +142,7 @@ func AddCommitAndPushChanges(ctx context.Context,
 			slog.String("URL", BuildPRCompareURL(repo, defaultBranchName, branch)))
 	}
 
-	return commitObject.Hash
+	return commitObject.Hash, nil
 }
 
 // pushPRBranch pushes a pull request branch. It's always a fast-forward of the tip fetchPRBranch saw
