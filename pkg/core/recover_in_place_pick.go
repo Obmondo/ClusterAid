@@ -88,7 +88,7 @@ func inPlaceChoices(
 		if isAborted(err) {
 			return nil, nil, err
 		}
-		if err != nil && (database.App == "" || earlier != nil) {
+		if err != nil && (database.App == "" || earlier != nil || errors.Is(err, errBucketUnreachable)) {
 			return nil, nil, fmt.Errorf("reading %s's backups: %w", database.instance, err)
 		}
 		if err != nil {

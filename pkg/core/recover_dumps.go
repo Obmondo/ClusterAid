@@ -480,7 +480,7 @@ func (f *clusterFolder) addDumps(ctx context.Context, canAsk bool, before time.T
 		})
 		listed := dump.planned("")
 		switch {
-		case isAborted(err):
+		case isAborted(err), errors.Is(err, errBucketUnreachable):
 			return err
 		case errors.Is(err, errNoSnapshotRepository):
 			listed.why, listed.backups = whyNoBucket, ""
