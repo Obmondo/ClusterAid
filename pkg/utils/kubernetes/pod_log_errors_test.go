@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	coreV1 "k8s.io/api/core/v1"
 )
 
 func TestLastErrorLine(t *testing.T) {
@@ -33,4 +34,23 @@ func TestLastErrorLinePrefersPostgresFatal(t *testing.T) {
 	assert.Equal(t, "Postgres: recovery ended before configured recovery target was reached", got.text)
 	assert.True(t, got.fatal)
 	assert.True(t, got.after(loggedError{at: "2026-12-29T10:00:00Z", text: "a newer error from another container"}))
+}
+
+// A failed restore is often started again before recover reads its logs, so the run before is
+// read too: the new one hasn't logged why yet.
+func TestContainerLogOptionsReadTheRunBefore(t *testing.T) {
+	fresh := containerLogOptions(coreV1.ContainerStatus{Name: "bootstrap-instance"})
+	assert.Len(t, fresh, 1)
+	assert.False(t, fresh[0].Previous)
+
+	restarted := containerLogOptions(coreV1.ContainerStatus{Name: "bootstrap-instance", RestartCount: 1})
+	assert.Len(t, restarted, 2)
+	assert.True(t, restarted[1].Previous)
+	assert.Equal(t, "bootstrap-instance", restarted[1].Container)
+
+	ended := containerLogOptions(coreV1.ContainerStatus{
+		Name:                 "postgres",
+		LastTerminationState: coreV1.ContainerState{Terminated: &coreV1.ContainerStateTerminated{ExitCode: 1}},
+	})
+	assert.Len(t, ended, 2)
 }

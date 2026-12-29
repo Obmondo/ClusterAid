@@ -46,19 +46,31 @@ func lastLoggedError(ctx context.Context, clientset k8sclientset.Interface, name
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		for _, container := range containerStatuses(pod) {
-			lineLimit, byteLimit := int64(500), int64(1<<20)
-			logs, err := clientset.CoreV1().Pods(namespace).GetLogs(pod.Name, &coreV1.PodLogOptions{
-				Container: container.Name, TailLines: &lineLimit, LimitBytes: &byteLimit,
-			}).DoRaw(ctx)
-			if err != nil {
-				continue // A container that never started has none.
-			}
-			if last := lastErrorLine(logs); last.text != "" && !newest.after(last) {
-				newest = last
+			for _, options := range containerLogOptions(container) {
+				logs, err := clientset.CoreV1().Pods(namespace).GetLogs(pod.Name, options).DoRaw(ctx)
+				if err != nil {
+					continue // A container that never started has none.
+				}
+				if last := lastErrorLine(logs); last.text != "" && !newest.after(last) {
+					newest = last
+				}
 			}
 		}
 	}
 	return newest.text, nil
+}
+
+// containerLogOptions are the logs to read of a container: its current run, and the one before if
+// it restarted. A restore that failed is often started again by then, and the new run hasn't
+// logged why yet.
+func containerLogOptions(container coreV1.ContainerStatus) []*coreV1.PodLogOptions {
+	lineLimit, byteLimit := int64(500), int64(1<<20)
+	options := []*coreV1.PodLogOptions{{Container: container.Name, TailLines: &lineLimit, LimitBytes: &byteLimit}}
+	if container.RestartCount > 0 || container.LastTerminationState.Terminated != nil {
+		options = append(options,
+			&coreV1.PodLogOptions{Container: container.Name, Previous: true, TailLines: &lineLimit, LimitBytes: &byteLimit})
+	}
+	return options
 }
 
 // loggedError is an error line. Its RFC3339 times sort as text. fatal is Postgres's own FATAL or
