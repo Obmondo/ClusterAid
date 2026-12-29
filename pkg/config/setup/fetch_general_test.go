@@ -5,6 +5,9 @@ package setup
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"io/fs"
 	"os"
@@ -14,8 +17,10 @@ import (
 
 	goGit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	gossh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/Obmondo/clusteraid/internal/sshagenttest"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -217,10 +222,35 @@ func TestConfigRepoAuth(t *testing.T) {
 		assert.Nil(t, auth, url)
 	}
 
+	origTerminal, origAsk := stdinIsTerminal, askKeyFileFn
+	t.Cleanup(func() { stdinIsTerminal, askKeyFileFn = origTerminal, origAsk })
+
+	// Without a terminal it says how to load a key.
+	stdinIsTerminal = func() bool { return false }
 	for _, url := range []string{"git@example.com:org/kubeaid-config.git", "ssh://git@example.com:2222/org/kubeaid-config.git"} {
 		_, err := configRepoAuth(url)
-		require.ErrorContains(t, err, "SSH agent", url)
+		require.ErrorContains(t, err, "ssh-add", url)
 	}
+
+	// On a terminal it asks for a key file instead.
+	stdinIsTerminal = func() bool { return true }
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	block, err := ssh.MarshalPrivateKey(private, "")
+	require.NoError(t, err)
+	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(block), 0o600))
+	askedFor := ""
+	askKeyFileFn = func(repo string) (string, error) { askedFor = repo; return keyFile, nil }
+
+	auth, err := configRepoAuth("ssh://git@example.com:2222/org/kubeaid-config.git")
+	require.NoError(t, err)
+	assert.Equal(t, "org/kubeaid-config", askedFor)
+	assert.IsType(t, &gossh.PublicKeys{}, auth)
+
+	askKeyFileFn = func(string) (string, error) { return filepath.Join(t.TempDir(), "missing"), nil }
+	_, err = configRepoAuth("git@example.com:org/kubeaid-config.git")
+	require.ErrorContains(t, err, "reading the key")
 }
 
 // Mutates SSH_AUTH_SOCK and os.Stderr — sequential only.

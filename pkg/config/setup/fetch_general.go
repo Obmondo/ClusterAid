@@ -71,6 +71,7 @@ var (
 
 	openOwnConfigRepoFn = openOwnConfigRepo
 	askClusterFolderFn  = askClusterFolder
+	askKeyFileFn        = askKeyFile
 )
 
 // Recovery is what `cluster recover` needs to start on a machine without the cluster's config files:
@@ -426,8 +427,45 @@ func configRepoAuth(repoURL string) (transport.AuthMethod, error) {
 	}
 
 	auth, err := gossh.NewSSHAgentAuth(user)
-	if err != nil {
-		return nil, fmt.Errorf("reading kubeaid-config over SSH needs a key that can read it, loaded in the SSH agent: %w", err)
+	if err == nil {
+		return auth, nil
 	}
-	return auth, nil
+	// No SSH agent: a key file works too, as it does for bootstrap.
+	if !stdinIsTerminal() {
+		failure.MarkConfigMistake()
+		return nil, fmt.Errorf("reading kubeaid-config over SSH needs a key that can read it, and there's no SSH agent "+
+			"(%w). Load the key with ssh-add, then run recover again", err)
+	}
+	keyFile, err := askKeyFileFn(repoShortName(repoURL))
+	if err != nil {
+		return nil, err
+	}
+	keyAuth, err := gossh.NewPublicKeysFromFile(user, keyFile, "")
+	if err != nil {
+		failure.MarkConfigMistake()
+		return nil, fmt.Errorf("reading the key %s: %w. A key with a passphrase works from the SSH agent: load it "+
+			"with ssh-add, then run recover again", keyFile, err)
+	}
+	return keyAuth, nil
+}
+
+// askKeyFile asks for the private key that reads kubeaid-config, when there's no SSH agent.
+func askKeyFile(repo string) (string, error) {
+	var keyFile string
+	err := ui.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Private SSH key that can read " + repo).
+			Description("There's no SSH agent. Give the key's file, or load it with ssh-add and run recover again.").
+			Value(&keyFile).
+			Validate(func(value string) error {
+				if strings.TrimSpace(value) == "" {
+					return errors.New("enter the key's file")
+				}
+				if _, err := os.Stat(strings.TrimSpace(value)); err != nil {
+					return fmt.Errorf("can't read it: %w", err)
+				}
+				return nil
+			}),
+	)).Run()
+	return strings.TrimSpace(keyFile), err
 }
