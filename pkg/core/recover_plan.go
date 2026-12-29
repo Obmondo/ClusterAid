@@ -192,7 +192,7 @@ func restorePointOptions(inventory databaseInventory, now time.Time) []huh.Optio
 	if inventory.LeaveOut {
 		empty = restorePointOption("Leave out", "", "don't test this one", restorePoint{kind: restoreEmpty})
 	}
-	if !inventory.Restorable() {
+	if !inventory.restoresFromBackups() {
 		return []huh.Option[restorePoint]{empty}
 	}
 
@@ -345,7 +345,7 @@ func latestPointLines(inventories []databaseInventory, now time.Time) []string {
 		if len(inventory.BaseBackups) > 0 && !kubeAidRestoresToAPoint() {
 			latest = "starts empty: this KubeAid can't restore it"
 		}
-		if inventory.Restorable() {
+		if inventory.restoresFromBackups() {
 			latest = fmt.Sprintf("%-14s %s", shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)))
 		}
 		lines = append(lines, fmt.Sprintf("  %-11s %s", inventory.instance, latest))
@@ -452,7 +452,9 @@ func newRecoveryPlan(inventories []databaseInventory, yes bool) (recoveryPlan, e
 
 	useDefaults := yes
 	// With a gap, the latest point misses what was written after it, so each database is asked about.
-	if !yes && !anyGap(inventories) && slices.ContainsFunc(inventories, databaseInventory.Restorable) {
+	// So is each one when none can come back from its backups: on an old KubeAid, starting one empty
+	// is picked by hand, not as the shortcut for "the latest".
+	if !yes && !anyGap(inventories) && slices.ContainsFunc(inventories, databaseInventory.restoresFromBackups) {
 		var err error
 		if useDefaults, err = askAllToLatest(inventories); err != nil {
 			return recoveryPlan{}, err

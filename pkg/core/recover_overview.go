@@ -309,7 +309,7 @@ func (s recoveryScope) overviewLines(width int) []string {
 		if len(database.BaseBackups) > 0 && !kubeAidRestoresToAPoint() {
 			text = ui.Warning("✗ this KubeAid can't restore its backups: it starts empty")
 		}
-		if database.Restorable() {
+		if database.restoresFromBackups() {
 			text = "from its backups, up to " + shortTime(database.Latest) + " UTC"
 			if database.Gap {
 				text += ", where the gap starts"

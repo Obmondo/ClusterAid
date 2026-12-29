@@ -53,9 +53,15 @@ type databaseInventory struct {
 	LeaveOut bool
 }
 
-// Restorable reports whether a point-in-time restore is possible at all.
+// Restorable reports whether the database has a backup to restore from.
 func (d databaseInventory) Restorable() bool {
-	return len(d.BaseBackups) > 0 && kubeAidRestoresToAPoint()
+	return len(d.BaseBackups) > 0
+}
+
+// restoresFromBackups reports whether the database can come back from its backups here: it has
+// one, and this KubeAid can restore it.
+func (d databaseInventory) restoresFromBackups() bool {
+	return d.Restorable() && kubeAidRestoresToAPoint()
 }
 
 // kubeAidRestoresToAPoint reports whether the cluster's KubeAid can restore a database from its
