@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	goGit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,4 +58,37 @@ func TestInitRepo(t *testing.T) {
 	pushed, err := originRepo.Reference(plumbing.Main, true)
 	require.NoError(t, err)
 	assert.Equal(t, head.Hash(), pushed.Hash(), "the clone's first commit is on the remote")
+}
+
+// A cluster moved to an older KubeAid fetches that tag into the shallow clone of the newer one. Its
+// commit must come too, or resetting to it fails with "object not found".
+func TestRefreshPinnedRefToAnOlderTag(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+	origin, older, _ := createTestRepoWithTagAndBranch(t)
+	worktree, err := origin.Worktree()
+	require.NoError(t, err)
+	newer, err := worktree.Commit("newer release", &goGit.CommitOptions{
+		AllowEmptyCommits: true,
+		Author:            &object.Signature{Name: "Tester", Email: "tester@example.com", When: time.Now()},
+	})
+	require.NoError(t, err)
+	_, err = origin.CreateTag("42.2.0", newer, nil)
+	require.NoError(t, err)
+
+	clone, err := tryShallowClone(ctx, filepath.Join(t.TempDir(), "kubeaid"), "file://"+worktree.Filesystem.Root(),
+		plumbing.NewTagReferenceName("42.2.0"), nil)
+	require.NoError(t, err)
+
+	cloneTree, err := clone.Worktree()
+	require.NoError(t, err)
+	refreshPinnedRef(ctx, clone, cloneTree, "v1.2.3", nil)
+	hash, err := resolveGitRefToCommitHash(clone, "v1.2.3")
+	require.NoError(t, err)
+	assert.Equal(t, older, hash)
+	_, err = clone.CommitObject(hash)
+	require.NoError(t, err, "the older tag's commit was fetched")
+	HardResetRepoToRef(ctx, clone, "v1.2.3")
 }
