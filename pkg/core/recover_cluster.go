@@ -120,6 +120,12 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		stop(ctx, err.Error())
 		return
 	}
+	// Every rebuild is confirmed by typing the cluster's name, so without a terminal it can't start:
+	// say so before the lock is written or a backup read.
+	if !stdinIsTerminal() {
+		stopWithoutReport(ctx, noTerminalToConfirm)
+		return
+	}
 
 	lock, refusal := takeRecoveryLock(ctx, recoverKindDisasterRecovery, !args.Yes && stdinIsTerminal())
 	defer lock.leave(ctx)
@@ -263,6 +269,8 @@ func keyBackupsToRestore(ctx context.Context) (backups []kubernetes.SealedSecret
 	return backups, ""
 }
 
+const noTerminalToConfirm = "There's no terminal to confirm the recovery on. Nothing was changed. Run recover in a terminal."
+
 // planRecovery shows where everything comes back from, asks how to restore the disks and each
 // database the backups buckets hold, shows the plan and has the operator type the cluster's name, with
 // --yes too. With an unfinished rebuild's plan, it shows that one and asks nothing else. It returns a
@@ -272,8 +280,7 @@ func planRecovery(
 ) (recoveryPlan, recoveryScope, string) {
 	if !stdinIsTerminal() {
 		failure.MarkNotAFailure()
-		return recoveryPlan{}, recoveryScope{}, "There's no terminal to confirm the recovery on. " +
-			"Nothing was changed. Run recover in a terminal."
+		return recoveryPlan{}, recoveryScope{}, noTerminalToConfirm
 	}
 
 	var inventories []databaseInventory

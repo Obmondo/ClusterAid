@@ -21,6 +21,7 @@ import (
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
+	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
 )
 
 // setUpRecoverTest is setUpPivotTest for recover: nothing on this machine is looked at, listened
@@ -428,6 +429,16 @@ func TestRecoverClusterConfirmsWithoutDatabaseBackups(t *testing.T) {
 		t.Run(fmt.Sprintf("no terminal, --yes=%t", yes), func(t *testing.T) {
 			messages, bootstraps := setUp(t)
 			stdinIsTerminal = func() bool { return false }
+			savedOpen := openBackupsBucketFn
+			t.Cleanup(func() { openBackupsBucketFn = savedOpen })
+			openBackupsBucketFn = func(context.Context) (objectstore.Bucket, string, error) {
+				t.Error("opened the backups bucket, for the lock")
+				return nil, "", nil
+			}
+			readSealedSecretsKeyBackupsFn = func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) {
+				t.Error("read the key backups")
+				return nil, nil
+			}
 
 			got := runWith(t, messages, RecoverClusterArgs{Kind: string(recoverKindDisasterRecovery), Yes: yes})
 			assert.Contains(t, got, "Nothing was changed. Run recover in a terminal")
