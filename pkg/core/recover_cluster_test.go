@@ -242,6 +242,24 @@ func TestRecoverLeftovers(t *testing.T) {
 		assert.Empty(t, recorded.asked)
 	})
 
+	t.Run("another run here owns them: --yes deletes nothing either", func(t *testing.T) {
+		_, deleted := setUp(t, constants.CloudProviderAWS, true)
+		c, recorded := testConsent(true, false, false)
+		saved := globals.ConfigsDirectory
+		t.Cleanup(func() { globals.ConfigsDirectory = saved })
+		globals.ConfigsDirectory = t.TempDir()
+		// The other run has the note locked, as a run in another process does.
+		other, busy := lockLocalFile(os.O_CREATE)
+		require.NotNil(t, other)
+		require.False(t, busy)
+		t.Cleanup(func() { _ = other.Close() })
+
+		newRecoverLeftovers("", c).offerToDelete(context.Background())
+
+		assert.Empty(t, *deleted)
+		assert.Empty(t, recorded.asked)
+	})
+
 	t.Run("asks on a terminal, and Keep deletes nothing", func(t *testing.T) {
 		_, deleted := setUp(t, constants.CloudProviderAWS, true)
 		c, recorded := testConsent(false, true, false)

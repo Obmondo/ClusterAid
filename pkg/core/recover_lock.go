@@ -104,7 +104,8 @@ func takeRecoveryLock(ctx context.Context, kind recoverKind, canAsk bool) (*reco
 	lock.local, busy = openLocalLock()
 	if busy {
 		// The other run has the lock, and this one can't tell it's that run's: asking to take
-		// over would let both run at once.
+		// over would let both run at once. What's on this machine is that run's too.
+		anotherRunHere = true
 		failure.MarkNotAFailure()
 		return lock, fmt.Sprintf("Another recover of %s is still running on this machine, from %s. Finish it, "+
 			"or stop it with Ctrl+C, then run recover again. Nothing was changed.", clusterName(), globals.ConfigsDirectory)
@@ -414,6 +415,10 @@ func openBackupsBucket(ctx context.Context) (objectstore.Bucket, string, error) 
 	return awsServices.NewBucket(s3.NewFromConfig(awsSDKConfig), name), name, nil
 }
 
+// anotherRunHere is set when another recover runs on this machine: the files on it are that run's,
+// so this one doesn't offer to delete them.
+var anotherRunHere bool
+
 // localLock is this machine's note of the lock it wrote. The run that has it open is the only one on
 // this machine that may carry on from it. A nil one knows nothing.
 type localLock struct {
@@ -424,22 +429,52 @@ type localLock struct {
 // openLocalLock returns nil when it can't be opened, and busy too when another run on this machine
 // has it open.
 func openLocalLock() (lock *localLock, busy bool) {
-	name := filepath.Join(globals.ConfigsDirectory, localLockFile)
-	file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // In the operator's own configs folder.
-	if err != nil {
-		return nil, false
-	}
-	// The system lets go of it when the process ends, however it ends.
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = file.Close()
-		return nil, errors.Is(err, syscall.EWOULDBLOCK)
+	file, busy := lockLocalFile(os.O_CREATE)
+	if file == nil {
+		return nil, busy
 	}
 	content, err := objectstore.ReadSmall(file)
 	if err != nil {
 		_ = file.Close()
 		return nil, false
 	}
+	localLockHeld = true
 	return &localLock{file: file, id: strings.TrimSpace(string(content))}, false
+}
+
+// lockLocalFile opens and locks the note, with os.O_CREATE to make it. The system lets go of it
+// when the process ends, however it ends.
+func lockLocalFile(create int) (file *os.File, busy bool) {
+	name := filepath.Join(globals.ConfigsDirectory, localLockFile)
+	file, err := os.OpenFile(name, os.O_RDWR|create, 0o600) //nolint:gosec // In the operator's own configs folder.
+	if err != nil {
+		return nil, false
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	return file, false
+}
+
+// localLockHeld is set once this run has the note open.
+var localLockHeld bool
+
+// anotherRunOnThisMachine reports whether another recover on this config runs on this machine now,
+// whatever this run got to.
+func anotherRunOnThisMachine() bool {
+	if anotherRunHere {
+		return true
+	}
+	if localLockHeld {
+		return false
+	}
+	// A run that runs has made the note, so there's nothing to make.
+	file, busy := lockLocalFile(0)
+	if file != nil {
+		_ = file.Close()
+	}
+	return busy
 }
 
 func (l *localLock) wrote(id string) bool { return l != nil && id != "" && l.id == id }
@@ -461,6 +496,7 @@ func (l *localLock) forget() {
 	if l == nil {
 		return
 	}
+	localLockHeld = false
 	_ = os.Remove(l.file.Name())
 	_ = l.file.Close()
 }

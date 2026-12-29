@@ -66,7 +66,7 @@ func (l *recoverLeftovers) offerToDelete(ctx context.Context) {
 }
 
 func (l *recoverLeftovers) offer(ctx context.Context) {
-	if l.keepAll {
+	if l.keepAll || anotherRunOnThisMachine() {
 		return
 	}
 	found := l.find(ctx)

@@ -162,7 +162,9 @@ func TestRecoveryLockOfAStoppedRun(t *testing.T) {
 				return nil
 			}
 
+			t.Cleanup(func() { anotherRunHere = false })
 			second, refusal := takeTestLock(t, canAsk)
+			assert.True(t, anotherRunHere, "what's on this machine is the other run's: it isn't offered for deletion")
 			assert.Contains(t, refusal, "still running on this machine")
 			assert.Contains(t, refusal, "Nothing was changed")
 			second.leave(t.Context())
