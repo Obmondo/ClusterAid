@@ -153,14 +153,22 @@ func TestRecoveryLockOfAStoppedRun(t *testing.T) {
 	})
 
 	t.Run("while it still runs here, another run stops", func(t *testing.T) {
-		bucket := setUpLockTest(t)
-		_, _ = takeTestLock(t, true)
-		before := string(bucket.content)
+		for _, canAsk := range []bool{false, true} {
+			bucket := setUpLockTest(t)
+			first, _ := takeTestLock(t, true)
+			before := string(bucket.content)
+			askTakeOverRecoverFn = func(recoveryLockRecord, string) error {
+				t.Error("asked to take over from a run on this machine")
+				return nil
+			}
 
-		second, refusal := takeTestLock(t, false)
-		assert.Contains(t, refusal, whoRecovers())
-		second.leave(t.Context())
-		assert.Equal(t, before, string(bucket.content))
+			second, refusal := takeTestLock(t, canAsk)
+			assert.Contains(t, refusal, "still running on this machine")
+			assert.Contains(t, refusal, "Nothing was changed")
+			second.leave(t.Context())
+			assert.Equal(t, before, string(bucket.content))
+			endOfProcess(first)
+		}
 	})
 
 	t.Run("a cancelled run is cleaned up although its context is over", func(t *testing.T) {

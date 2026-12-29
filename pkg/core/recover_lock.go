@@ -100,7 +100,15 @@ func takeRecoveryLock(ctx context.Context, kind recoverKind, canAsk bool) (*reco
 		return lock, ""
 	}
 	lock.bucket, lock.bucketName, lock.id = bucket, name, rand.Text()
-	lock.local = openLocalLock()
+	var busy bool
+	lock.local, busy = openLocalLock()
+	if busy {
+		// The other run has the lock, and this one can't tell it's that run's: asking to take
+		// over would let both run at once.
+		failure.MarkNotAFailure()
+		return lock, fmt.Sprintf("Another recover of %s is still running on this machine, from %s. Finish it, "+
+			"or stop it with Ctrl+C, then run recover again. Nothing was changed.", clusterName(), globals.ConfigsDirectory)
+	}
 	failure.BeforeExit(func() { lock.leave(ctx) })
 
 	for range recoveryLockTries {
@@ -413,24 +421,25 @@ type localLock struct {
 	id   string
 }
 
-// openLocalLock returns nil when another run on this machine has it, or it can't be opened.
-func openLocalLock() *localLock {
+// openLocalLock returns nil when it can't be opened, and busy too when another run on this machine
+// has it open.
+func openLocalLock() (lock *localLock, busy bool) {
 	name := filepath.Join(globals.ConfigsDirectory, localLockFile)
 	file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // In the operator's own configs folder.
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	// The system lets go of it when the process ends, however it ends.
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
-		return nil
+		return nil, errors.Is(err, syscall.EWOULDBLOCK)
 	}
 	content, err := objectstore.ReadSmall(file)
 	if err != nil {
 		_ = file.Close()
-		return nil
+		return nil, false
 	}
-	return &localLock{file: file, id: strings.TrimSpace(string(content))}
+	return &localLock{file: file, id: strings.TrimSpace(string(content))}, false
 }
 
 func (l *localLock) wrote(id string) bool { return l != nil && id != "" && l.id == id }
