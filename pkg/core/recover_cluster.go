@@ -23,6 +23,7 @@ import (
 	awsServices "github.com/Obmondo/clusteraid/pkg/cloud/aws/services"
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/config/clusterdir"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils"
@@ -82,6 +83,8 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 		stopWithoutReport(ctx, refusal)
 		return
 	}
+	// "Run it again" must pick the same kind, on the same config, the same way.
+	globals.CommandPath = recoverRerunCommand(globals.ConfigsDirectory, clusterName(), kind, args.SkipPRWorkflow)
 	switch kind {
 	case recoverKindRestoreInPlace:
 		// This run makes no k3d cluster, and one that's here may still manage the running cluster.
@@ -523,4 +526,14 @@ func stoppedBeforeAppsReport(problem error) string {
 	}
 	return fmt.Sprintf("Stopped before the apps started: %s.\n  The backups are untouched, and the new servers keep running. "+
 		next, problem, rerunCommand())
+}
+
+// recoverRerunCommand is how to run this recovery again: on the same config, of the same kind, and
+// with the same PR workflow. --yes isn't kept: it also deletes what the run leaves on this machine.
+func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, skipPRWorkflow bool) string {
+	command := clusterdir.Command("cluster recover", configsDirectory, cluster) + " --" + constants.FlagNameKind + " " + string(kind)
+	if skipPRWorkflow {
+		command += " --" + constants.FlagNameSkipPRWorkflow
+	}
+	return command
 }

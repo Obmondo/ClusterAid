@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/huh"
@@ -448,4 +449,14 @@ func haveValuesFiles(t *testing.T) {
 	saved := missingValuesFilesFn
 	t.Cleanup(func() { missingValuesFilesFn = saved })
 	missingValuesFilesFn = func([]backedUpDatabase) []backedUpDatabase { return nil }
+}
+
+// "Run it again" picks the same kind, on the same config, the same way.
+func TestRecoverRerunCommand(t *testing.T) {
+	dir := t.TempDir()
+	got := recoverRerunCommand(dir, "demo-cluster", recoverKindDisasterRecovery, true)
+	assert.Contains(t, got, "cluster recover --configs-directory "+dir)
+	assert.Contains(t, got, "--kind disaster-recovery")
+	assert.True(t, strings.HasSuffix(got, " --skip-pr-workflow"), got)
+	assert.NotContains(t, recoverRerunCommand(dir, "demo-cluster", recoverKindRestoreInPlace, false), "skip-pr-workflow")
 }
