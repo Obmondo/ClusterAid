@@ -53,7 +53,7 @@ func lastLoggedError(ctx context.Context, clientset k8sclientset.Interface, name
 			if err != nil {
 				continue // A container that never started has none.
 			}
-			if last := lastErrorLine(logs); last.at > newest.at {
+			if last := lastErrorLine(logs); last.text != "" && !newest.after(last) {
 				newest = last
 			}
 		}
@@ -61,8 +61,20 @@ func lastLoggedError(ctx context.Context, clientset k8sclientset.Interface, name
 	return newest.text, nil
 }
 
-// loggedError is an error line. Its RFC3339 times sort as text.
-type loggedError struct{ at, text string }
+// loggedError is an error line. Its RFC3339 times sort as text. fatal is Postgres's own FATAL or
+// PANIC, which says why it stopped: the errors CNPG logs after it only say that it did.
+type loggedError struct {
+	at, text string
+	fatal    bool
+}
+
+// after reports whether e is the better reason to show than other.
+func (e loggedError) after(other loggedError) bool {
+	if e.fatal != other.fatal {
+		return e.fatal
+	}
+	return e.at > other.at
+}
 
 func lastErrorLine(logs []byte) loggedError {
 	last := loggedError{}
@@ -74,15 +86,31 @@ func lastErrorLine(logs []byte) loggedError {
 			At      string `json:"ts"`
 			Message string `json:"msg"`
 			Error   string `json:"error"`
+			// Record is a line Postgres logged, as CNPG passes it on.
+			Record struct {
+				Severity string `json:"error_severity"`
+				Message  string `json:"message"`
+			} `json:"record"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &line) != nil || line.Level != "error" || line.At < last.at {
+		if json.Unmarshal(scanner.Bytes(), &line) != nil {
 			continue
 		}
-		text := []rune(joinNonEmpty(": ", line.Message, line.Error))
-		if len(text) > maxLoggedError {
-			text = append(text[:maxLoggedError], '…')
+		found := loggedError{at: line.At}
+		switch {
+		case line.Record.Severity == "FATAL" || line.Record.Severity == "PANIC":
+			found.text, found.fatal = "Postgres: "+line.Record.Message, true
+		case line.Level == "error":
+			found.text = joinNonEmpty(": ", line.Message, line.Error)
+		default:
+			continue
 		}
-		last = loggedError{line.At, string(text)}
+		if last.after(found) {
+			continue
+		}
+		if text := []rune(found.text); len(text) > maxLoggedError {
+			found.text = string(append(text[:maxLoggedError], '…'))
+		}
+		last = found
 	}
 	return last
 }
