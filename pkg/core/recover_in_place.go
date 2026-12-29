@@ -58,6 +58,11 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 			"Run recover in a terminal.")
 		return
 	}
+	// Before any question: on such a KubeAid, no database can come back from its backups.
+	if refusal := oldKubeAidRefusal(""); refusal != "" {
+		stopWithoutReport(ctx, "Couldn't restore in place: "+refusal+".")
+		return
+	}
 
 	clusterClient, disconnect, err := connectToRunningClusterFn(ctx)
 	if err != nil {

@@ -252,6 +252,9 @@ func ago(age time.Duration) string {
 // backupsNote says what the list of restore points leaves out, or "".
 func backupsNote(inventory databaseInventory) string {
 	count := len(inventory.BaseBackups)
+	if note := oldKubeAidNote(); note != "" && count > 0 {
+		return note
+	}
 	folder := strings.TrimSuffix(inventory.backupFolder(inventory.Revision), "/")
 	if count == 0 && inventory.Unusable > 0 {
 		return fmt.Sprintf("No backup in %s has all the log files it needs.", folder)
@@ -338,6 +341,9 @@ func latestPointLines(inventories []databaseInventory, now time.Time) []string {
 		latest := "no backup: starts empty"
 		if inventory.LeaveOut {
 			latest = "no backup: left out"
+		}
+		if len(inventory.BaseBackups) > 0 && !kubeAidRestoresToAPoint() {
+			latest = "starts empty: this KubeAid can't restore it"
 		}
 		if inventory.Restorable() {
 			latest = fmt.Sprintf("%-14s %s", shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)))
@@ -477,14 +483,19 @@ func databaseRecoveryRefusal(plan recoveryPlan) string {
 		return ""
 	}
 
-	kubeAidVersion := config.ParsedGeneralConfig.Forks.KubeaidFork.Version
-	older, known := kubeAidVersionOlderThan(kubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion)
-	if !known || !older {
+	return oldKubeAidRefusal(", or pick \"Start empty\" for every database")
+}
+
+// oldKubeAidRefusal says why this cluster's KubeAid can't restore a database from its backups, or "".
+// orElse is the other way out, if there is one.
+func oldKubeAidRefusal(orElse string) string {
+	if kubeAidRestoresToAPoint() {
 		return ""
 	}
+	kubeAidVersion := config.ParsedGeneralConfig.Forks.KubeaidFork.Version
 	return fmt.Sprintf("this cluster runs KubeAid %s (forkURLs.kubeaid.version), older than %s, the first "+
 		"release whose kubeaid-addons restores a database to a point in time and gives it the owner its app "+
 		"logs in with. Nothing was changed. Move the cluster to KubeAid %s or newer in a reviewed pull request "+
-		"to kubeaid-config, or pick \"Start empty\" for every database, then run recover again",
-		kubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion)
+		"to kubeaid-config%s, then run recover again",
+		kubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion, orElse)
 }

@@ -4,13 +4,14 @@
 package core
 
 import (
-	"strings"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -337,6 +338,15 @@ func planRecovery(
 	}
 	if err != nil {
 		return recoveryPlan{}, recoveryScope{}, "Couldn't read the apps' database backups: " + err.Error() + ". Nothing was changed."
+	}
+
+	// --yes means the latest backups, which this KubeAid can't restore. Asked, the operator can
+	// start the databases empty instead.
+	if args.Yes && slices.ContainsFunc(inventories, func(inventory databaseInventory) bool { return len(inventory.BaseBackups) > 0 }) {
+		if refusal := oldKubeAidRefusal(", or run recover without --yes and start the databases empty"); refusal != "" {
+			failure.MarkNotAFailure()
+			return recoveryPlan{}, recoveryScope{}, strings.ToUpper(refusal[:1]) + refusal[1:] + "."
+		}
 	}
 
 	secrets, refusal := checkBackups(args, folder, keyBackups, inventories, unfinished != nil)

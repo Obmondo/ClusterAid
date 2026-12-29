@@ -465,3 +465,22 @@ func TestRaiseLocalRevisions(t *testing.T) {
 	assert.Contains(t, string(config.GeneralConfigFileContents), "keycloak: 3")
 	assert.Contains(t, string(config.GeneralConfigFileContents), "# kept", "the operator's comments stay")
 }
+
+// Before KubeAid 42.1.0 no database comes back from its backups: the only choice is to start it
+// empty, and the question says why.
+func TestRestorePointsOnAnOldKubeAid(t *testing.T) {
+	useRecoveryConfig(t, "41.1.0")
+	inventory := restorableInventory(t)
+
+	options := restorePointOptions(inventory, time.Now())
+	require.Len(t, options, 1)
+	assert.Equal(t, restoreEmpty, options[0].Value.kind)
+	assert.Contains(t, backupsNote(inventory), "KubeAid 41.1.0 can't restore a database from its backups")
+	assert.Contains(t, strings.Join(latestPointLines([]databaseInventory{inventory}, time.Now()), "\n"), "this KubeAid can't restore it")
+	assert.Contains(t, oldKubeAidRefusal(""), "Nothing was changed")
+	assert.Contains(t, inventory.checkRow().text, "has backups, but this KubeAid can't restore them")
+
+	useRecoveryConfig(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+	assert.Greater(t, len(restorePointOptions(inventory, time.Now())), 1)
+	assert.Empty(t, oldKubeAidRefusal(""))
+}

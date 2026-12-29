@@ -72,6 +72,8 @@ func (c secretsCheck) row() scopeRow {
 // checkRow says whether a database can be restored, and to which times.
 func (d databaseInventory) checkRow() scopeRow {
 	switch {
+	case len(d.BaseBackups) > 0 && !kubeAidRestoresToAPoint():
+		return scopeRow{"✗ " + d.instance, ui.Warning("has backups, but this KubeAid can't restore them")}
 	case !d.Restorable() && d.Unusable > 0:
 		return scopeRow{"✗ " + d.instance, ui.Warning("no backup has all the log files it needs")}
 	case !d.Restorable():
