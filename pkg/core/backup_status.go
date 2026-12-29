@@ -140,6 +140,11 @@ func BackupStatus(ctx context.Context, outputFormat string) {
 	assert.AssertErrNil(ctx, err, "Failed constructing cluster client from your kubeconfig")
 
 	body, err := fetchBackupStatus(ctx, clientset, restConfig)
+	if errors.Is(err, errNoBackupExporter) {
+		// Not a fault in clusteraid: the cluster doesn't run the app this command asks.
+		stopWithoutReport(ctx, noBackupExporterReport)
+		return
+	}
 	assert.AssertErrNil(ctx, err, "Failed fetching backup status from backup-exporter")
 
 	if outputFormat == outputFormatJSON {
@@ -162,6 +167,13 @@ func BackupStatus(ctx context.Context, outputFormat string) {
 // naming what it found. Returns the full Service (not just its namespace/name) so callers
 // needing .Spec.Selector or .Spec.Ports - port-forwarding does - don't need a second List/Get
 // round trip, and RBAC stays to `list` on services rather than also needing `get`.
+// errNoBackupExporter is a cluster without kubeaid-agent's backup exporter.
+var errNoBackupExporter = errors.New("no backup exporter")
+
+const noBackupExporterReport = "Can't show the backups: this cluster doesn't run kubeaid-agent's backup exporter, " +
+	"which backup status reads them from. Turn on kubeaid-backup-exporter in kubeaid-agent's values in kubeaid-config, " +
+	"then run backup status again."
+
 func findBackupExporterService(ctx context.Context, clientset k8sclientset.Interface) (*coreV1.Service, error) {
 	if services, err := listBackupExporterServices(ctx, clientset, backupExporterDefaultNamespace); err == nil && len(services) == 1 {
 		return &services[0], nil
@@ -175,8 +187,8 @@ func findBackupExporterService(ctx context.Context, clientset k8sclientset.Inter
 	switch len(services) {
 	case 0:
 		return nil, fmt.Errorf(
-			"no backup-exporter service found (label %s=%s) in any namespace; is kubeaid-agent's kubeaid-backup-exporter enabled?",
-			backupExporterComponentLabelKey, backupExporterLabelValue)
+			"%w: no backup-exporter service found (label %s=%s) in any namespace; is kubeaid-agent's kubeaid-backup-exporter enabled?",
+			errNoBackupExporter, backupExporterComponentLabelKey, backupExporterLabelValue)
 
 	case 1:
 		return &services[0], nil
