@@ -272,6 +272,18 @@ func TestRecoverLeftovers(t *testing.T) {
 		assert.Empty(t, *deleted)
 	})
 
+	t.Run("after Ctrl+C, asks nothing and deletes nothing, even with --yes", func(t *testing.T) {
+		_, deleted := setUp(t, constants.CloudProviderAWS, true)
+		c, recorded := testConsent(true, true, false)
+		leftovers := newRecoverLeftovers("", c)
+		leftovers.stopped.Store(true)
+
+		leftovers.offerToDelete(context.Background())
+
+		assert.Empty(t, recorded.asked)
+		assert.Empty(t, *deleted)
+	})
+
 	t.Run("without a terminal, deletes nothing", func(t *testing.T) {
 		_, deleted := setUp(t, constants.CloudProviderAWS, true)
 		c, recorded := testConsent(false, false, false)

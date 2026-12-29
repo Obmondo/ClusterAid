@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -51,6 +52,10 @@ type recoverLeftovers struct {
 	// Offer nothing: the run cleans up after itself.
 	keepAll bool
 
+	// The operator pressed Ctrl+C. The run's work may still be going, so nothing is asked or
+	// deleted: the list says how to delete it by hand.
+	stopped atomic.Bool
+
 	once sync.Once
 }
 
@@ -74,6 +79,10 @@ func (l *recoverLeftovers) offer(ctx context.Context) {
 		return
 	}
 
+	if l.stopped.Load() {
+		printLeftoversBox(noteLines([]string{keptLeftoversNote(found, "the run was stopped with Ctrl+C")}))
+		return
+	}
 	printLeftoversBox(leftoverLines(found))
 
 	agreed, reason := l.consent.confirm(ctx, deletionPrompt{

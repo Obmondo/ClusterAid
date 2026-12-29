@@ -75,7 +75,14 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 	leftovers := newRecoverLeftovers(args.ManagementClusterName, newConsent(args.Yes))
 	offerToDeleteLeftovers := func() { leftovers.offerToDelete(ctx) }
 	failure.BeforeExit(offerToDeleteLeftovers)
-	stopListening := sync.OnceFunc(onInterruptFn(offerToDeleteLeftovers))
+	// On Ctrl+C the run's work may still be going: nothing is asked or deleted, and it ends at once.
+	stopListening := sync.OnceFunc(onInterruptFn(func() {
+		leftovers.stopped.Store(true)
+		offerToDeleteLeftovers()
+		if globals.CommandPath != "" {
+			fmt.Fprintf(os.Stderr, "  To carry on, run `%s` again.\n", rerunCommand())
+		}
+	}))
 	defer stopListening()
 	defer offerToDeleteLeftovers()
 
