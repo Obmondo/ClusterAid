@@ -23,23 +23,20 @@ import (
 
 // sealedSecretNamespaces returns the namespaces the SealedSecrets under dir go to, sorted. The
 // secrets app applies them all at once, before the apps that make those namespaces, so a missing
-// one stops its sync: "namespaces ... not found".
-func sealedSecretNamespaces(dir string) ([]string, error) {
+// one stops its sync: "namespaces ... not found". A file it can't read leaves out only that file's
+// namespaces, and err names it.
+func sealedSecretNamespaces(dir string) (namespaces []string, err error) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	secrets, err := kubernetes.ReadSealedSecrets(dir)
-	if err != nil {
-		return nil, err
-	}
-	var namespaces []string
 	for _, secret := range secrets {
 		if !slices.Contains(namespaces, secret.Namespace) {
 			namespaces = append(namespaces, secret.Namespace)
 		}
 	}
 	slices.Sort(namespaces)
-	return namespaces, nil
+	return namespaces, err
 }
 
 // createSealedSecretNamespaces makes the namespaces the SealedSecrets in the cluster's folder go to,
@@ -51,10 +48,9 @@ func createSealedSecretNamespaces(ctx context.Context, clusterDir string, cluste
 		slog.WarnContext(ctx, "Couldn't read the SealedSecrets to make their namespaces", logger.Error(err))
 		bar := progress.FromCtx(ctx)
 		bar.Pause()
-		fmt.Fprintln(os.Stderr, ui.Warning("  ⚠ Couldn't read sealed-secrets/: "+err.Error()+
+		fmt.Fprintln(os.Stderr, ui.Warning("  ⚠ Couldn't read all of sealed-secrets/: "+err.Error()+
 			". The secrets app may not sync until that's fixed."))
 		bar.Resume()
-		return nil
 	}
 	for _, namespace := range namespaces {
 		if err := kubernetes.CreateNamespace(ctx, namespace, clusterClient); err != nil {

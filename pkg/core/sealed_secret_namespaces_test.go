@@ -61,8 +61,9 @@ metadata: {name: b}
 
 	writeFileIn(t, filepath.Join(dir, "broken", "half.yaml"),
 		"apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\nmetadata: {name: d, namespace: broken}\n---\nnot yaml: [\n")
-	_, err = sealedSecretNamespaces(dir)
+	namespaces, err = sealedSecretNamespaces(dir)
 	require.ErrorContains(t, err, filepath.Join("broken", "half.yaml"))
+	assert.Equal(t, []string{"orders", "shop", "whoami"}, namespaces, "the other files' namespaces are still made")
 }
 
 func TestCreateSealedSecretNamespaces(t *testing.T) {
