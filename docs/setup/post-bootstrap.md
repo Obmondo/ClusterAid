@@ -43,7 +43,6 @@ steps:
 3. Open the new user and click **Create Access Token**. Set **Expires in** to 365
    days, the longest it takes, and note the date: the operator needs a new token
    by then. The token is shown only once.
-4. With a mesh domain set, go to **DNS > Zones**, and create a zone for it.
 
 Then pick one of:
 
@@ -168,7 +167,10 @@ On every machine that should be on the mesh:
    `netbird-client`, expiry), finds or creates the NetBird user for its `sub`
    claim, and, if you set **JWT allow groups** in step 2, rejects a token without
    an allowed group. It never changes anything in Keycloak.
-5. The machine is on the mesh. `netbird status` on another peer shows it.
+5. The first time someone signs in, approve them: in the NetBird dashboard, go
+   to **Users** and click **Approve**. NetBird holds every user after the first
+   until an admin does that.
+6. The machine is on the mesh. `netbird status` on another peer shows it.
 
 ### Servers without a browser
 

@@ -138,6 +138,11 @@ NetBird Management can't log in. The list of what to create is in the
 [NetBird chart README](https://github.com/Obmondo/KubeAid/blob/master/argocd-helm-charts/netbird/README.md#keycloak-realm-prerequisites):
 the same clients, scopes, mapper and role grant managed mode creates.
 
+Your Keycloak has to serve its pages under `/auth`, because clusteraid gives
+NetBird addresses that start with `https://<keycloak.dns>/auth/`. Keycloak 17
+and newer leave that path out by default. Set it with
+`--http-relative-path=/auth`, or `KC_HTTP_RELATIVE_PATH=/auth` in a container.
+
 ```yaml
 # general.yaml
 cluster:
@@ -174,6 +179,8 @@ Users are managed in Keycloak, by you:
    [set up groups](../setup/post-bootstrap.md#2-set-up-groups-optional)),
    and NetBird policies refer to the same group names, so membership is
    managed in one place.
+4. After the user's first sign-in to NetBird, approve them in the NetBird
+   dashboard under **Users**. Only the first user gets in without that.
 
 Use `admin` only for Keycloak administration, not as your everyday user.
 
