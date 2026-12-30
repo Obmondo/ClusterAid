@@ -61,10 +61,8 @@ the bootstrap run below does both.
    others in its group. It then attaches the new server to the vSwitch.
 
    > [!IMPORTANT]
-   > If the cluster is locked down, the API server only answers its own nodes,
-   > so connect through NetBird or an SSH tunnel first. The run also renders the
-   > host firewall policy as off again and offers the lockdown again at the end:
-   > accept it, and merge its pull request.
+   > If the cluster is locked down, first follow
+   > [On a locked-down cluster](#on-a-locked-down-cluster).
 
    After that it renders the kubeaid-config files again, pushes the changes
    through a pull request as on the first run, and syncs the Argo CD apps.
@@ -87,6 +85,25 @@ the bootstrap run below does both.
    kubectl get hetznerbaremetalhosts -A    # new host: provisioning → provisioned
    kubectl get machines -A                 # new Machine: Provisioning → Running
    ```
+
+## On a locked-down cluster
+
+After the host firewall lockdown the API server only answers the cluster's own
+nodes, and bootstrap connects to it from your machine. So take the lockdown off
+for the run:
+
+1. Reach the API over NetBird or an SSH tunnel, as in
+   [Reach the API when it's closed to the internet](../setup/hetzner.md#reach-the-api-when-its-closed-to-the-internet).
+2. Delete the policy:
+
+   ```sh
+   kubectl delete ciliumclusterwidenetworkpolicy kubeaid-host-firewall
+   ```
+
+   Every port on the nodes' public IPs is now open, so start the run right away.
+3. Run `clusteraid cluster bootstrap`. It writes the policy as off to
+   kubeaid-config and offers the lockdown again at the end. Accept it, and merge
+   its pull request.
 
 ## Check the node
 
