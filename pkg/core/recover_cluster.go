@@ -277,16 +277,23 @@ func keyBackupsToRestore(ctx context.Context) (backups []kubernetes.SealedSecret
 	}
 	if len(backups) == 0 {
 		bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName
-		refusal := fmt.Sprintf("The sealed-secrets bucket %s holds no key backups (*.gz at its top level), "+
-			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.", bucket)
-		if folders, err := keyBackupFoldersFn(ctx); err == nil && len(folders) > 0 {
-			refusal += fmt.Sprintf("\n  It has %s: %s. If the key backups are in one, give it in "+
-				"cloud.disasterRecovery.sealedSecretsBackups.bucketName, such as %s, and run recover again.",
-				pluralize(len(folders), "folder"), strings.Join(folders, ", "), path.Join(bucket, folders[0]))
-		}
-		return nil, refusal
+		return nil, fmt.Sprintf("The sealed-secrets bucket %s holds no key backups (*.gz at its top level), "+
+			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.", bucket) + KeyBackupFolderHint(ctx)
 	}
 	return backups, ""
+}
+
+// KeyBackupFolderHint is for a sealed-secrets bucket with no key backups at its top level: the
+// folders they may be in instead, on a line of its own, or "".
+func KeyBackupFolderHint(ctx context.Context) string {
+	folders, err := keyBackupFoldersFn(ctx)
+	if err != nil || len(folders) == 0 {
+		return ""
+	}
+	bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName
+	return fmt.Sprintf("\n  It has %s: %s. If the key backups are in one, give it in "+
+		"cloud.disasterRecovery.sealedSecretsBackups.bucketName, such as %s, and run recover again.",
+		pluralize(len(folders), "folder"), strings.Join(folders, ", "), path.Join(bucket, folders[0]))
 }
 
 // keyBackupFolders lists the folders at the top of the sealed-secrets bucket, where the key backups

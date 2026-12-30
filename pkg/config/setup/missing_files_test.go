@@ -253,3 +253,30 @@ func TestTheFetchKeyIsntAskedForAgain(t *testing.T) {
 	assert.Equal(t, []string{"/elsewhere/ca.pem", "/elsewhere/argocd", "/elsewhere/servers"}, paths)
 	assert.Equal(t, "/here/operator", config.ParsedGeneralConfig.Git.PrivateKeyFilePath)
 }
+
+// A general.yaml that reads git through the SSH agent, fetched with a key file on a machine with
+// no agent, reads git with that key file.
+func TestTheFetchKeyReplacesAMissingAgent(t *testing.T) {
+	configs := filepath.Join(useMachine(t), "configs")
+	t.Cleanup(func() { fetchKeyFile = "" })
+	fetchKeyFile = "/here/operator"
+	const general = `git:
+  useSSHAgent: true
+cluster:
+  name: demo
+cloud:
+  hetzner:
+    mode: hcloud
+    sshKeyPair:
+      useSSHAgent: true
+`
+	_, _, err := findFiles(t, Recovery{}, configs, general, noQuestion(t))
+	require.NoError(t, err)
+	assert.False(t, config.ParsedGeneralConfig.Git.UseSSHAgent)
+	assert.Equal(t, "/here/operator", config.ParsedGeneralConfig.Git.PrivateKeyFilePath)
+
+	fetchKeyFile = ""
+	_, _, err = findFiles(t, Recovery{}, configs, general, noQuestion(t))
+	require.NoError(t, err)
+	assert.True(t, config.ParsedGeneralConfig.Git.UseSSHAgent, "with the agent, it stays as it is")
+}

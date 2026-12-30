@@ -63,9 +63,13 @@ func (r *Recovery) findMissingFiles(ctx context.Context) error {
 	if err := yaml.Unmarshal(config.GeneralConfigFileContents, &root); err != nil {
 		return fmt.Errorf("parsing general.yaml: %w", err)
 	}
+	gitKeyChanged := fetchKeyFile != "" && useKeyFileForGit(&root, fetchKeyFile)
 	var missing []*missingFile
 	addMissing(&root, "", &missing)
 	if len(missing) == 0 {
+		if gitKeyChanged {
+			return useAnswers(ctx, &root)
+		}
 		return nil
 	}
 	if r.Yes || !stdinIsTerminal() {
@@ -94,6 +98,31 @@ func (r *Recovery) findMissingFiles(ctx context.Context) error {
 		file.use(found)
 	}
 	return useAnswers(ctx, &root)
+}
+
+// useKeyFileForGit has git use keyFile, the key that fetched general.yaml, where general.yaml says
+// to use the SSH agent: this machine has none, or the key wouldn't have been asked for. It reports
+// whether it changed root.
+func useKeyFileForGit(root *yaml.Node, keyFile string) bool {
+	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
+		return false
+	}
+	git := valueOf(root.Content[0], "git")
+	if git == nil || git.Kind != yaml.MappingNode {
+		return false
+	}
+	agent := valueOf(git, useAgentField)
+	if agent == nil || agent.Value != "true" {
+		return false
+	}
+	agent.Value = "false"
+	if key := valueOf(git, privateKeyField); key != nil {
+		key.Kind, key.Tag, key.Value = yaml.ScalarNode, "!!str", keyFile
+		return true
+	}
+	git.Content = append(git.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: privateKeyField},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: keyFile})
+	return true
 }
 
 // addMissing adds the files that node, at path in general.yaml, names and this machine doesn't have.

@@ -87,6 +87,10 @@ type Recovery struct {
 	// config.ParsedSecretsConfig.
 	ReadKeyBackups func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error)
 
+	// KeyBackupsHint says where the key backups may be, when the bucket holds none at its top
+	// level, or "".
+	KeyBackupsHint func(context.Context) string
+
 	// Check says, from general.yaml alone, why the recovery can't run, or what it can't do.
 	Check func() (refusal, warning string)
 
