@@ -103,6 +103,14 @@ func readBucketAsking(ctx context.Context, bucket backupsBucket, database string
 // errBucketUnreachable stops the run: the store with the backups doesn't answer.
 var errBucketUnreachable = errors.New("can't reach the bucket")
 
+// unreachableNextStep is what to do when err is a store that doesn't answer, or "".
+func unreachableNextStep(err error) string {
+	if !errors.Is(err, errBucketUnreachable) {
+		return ""
+	}
+	return " Check that the S3 store is up and this machine can reach it, then run `" + rerunCommand() + "` again."
+}
+
 // bucketUnreachable reports whether err says the store didn't answer, rather than that it refused.
 func bucketUnreachable(err error) bool {
 	var opErr *net.OpError

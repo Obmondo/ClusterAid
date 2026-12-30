@@ -237,6 +237,7 @@ func TestUnreachableBucketStopsTheRun(t *testing.T) {
 	assert.Contains(t, err.Error(), "can't reach the bucket acme-backups")
 	assert.Contains(t, err.Error(), "connection refused")
 	assert.Zero(t, asked, "no keys are asked for")
+	assert.Contains(t, unreachableNextStep(err), "Check that the S3 store is up")
 
 	err = readBucketAsking(context.Background(), backupsBucket{name: "acme-backups"}, "crm", true, func() error {
 		return errors.New("access denied")
@@ -244,6 +245,7 @@ func TestUnreachableBucketStopsTheRun(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errBucketUnreachable)
 	assert.Equal(t, 1, asked, "a refusal still asks for keys")
+	assert.Empty(t, unreachableNextStep(err))
 }
 
 // A rebuild leaves a database without looking at its app's automatic sync.

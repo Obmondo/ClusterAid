@@ -358,7 +358,8 @@ func planRecovery(
 		return recoveryPlan{}, recoveryScope{}, cancelledUnchanged
 	}
 	if err != nil {
-		return recoveryPlan{}, recoveryScope{}, "Couldn't read the apps' database backups: " + err.Error() + ". Nothing was changed."
+		return recoveryPlan{}, recoveryScope{}, "Couldn't read the apps' database backups: " + err.Error() + ". Nothing was changed." +
+			unreachableNextStep(err)
 	}
 
 	// --yes means the latest backups, which this KubeAid can't restore. Asked, the operator can

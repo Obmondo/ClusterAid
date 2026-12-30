@@ -114,9 +114,8 @@ func takeRecoveryLock(ctx context.Context, kind recoverKind, canAsk bool) (*reco
 
 	for range recoveryLockTries {
 		found, err := lock.read(ctx)
-		if err != nil && !errors.Is(err, objectstore.ErrNotFound) && !errors.Is(err, objectstore.ErrDenied) {
-			lock.goOnWithout(err)
-			return lock, ""
+		if refusal, done := lock.readFailed(err); done {
+			return lock, refusal
 		}
 		if err == nil {
 			record := parseRecoveryLock(found)
@@ -157,6 +156,21 @@ func takeRecoveryLock(ctx context.Context, kind recoverKind, canAsk bool) (*reco
 	}
 	lock.goOnWithout(errors.New("it keeps changing"))
 	return lock, ""
+}
+
+// readFailed settles a read of the lock that failed for another reason than its being missing or
+// unreadable to these keys. done is set when the run takes no lock, and refusal when it stops.
+func (l *recoveryLock) readFailed(err error) (refusal string, done bool) {
+	if err == nil || errors.Is(err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrDenied) {
+		return "", false
+	}
+	if bucketUnreachable(err) {
+		// The run reads its backups from here too, so it can't go on.
+		return fmt.Sprintf("Can't reach the backups bucket %s: %s. Nothing was changed. Run recover again "+
+			"once the store answers.", l.bucketName, err), true
+	}
+	l.goOnWithout(err)
+	return "", true
 }
 
 // takeOver replaces another run's lock once the operator types the cluster's name. again is set when

@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -285,6 +286,16 @@ func TestRecoverGoesOnWithoutALock(t *testing.T) {
 			lock.release(t.Context())
 		})
 	}
+
+	t.Run("a store that refuses the connection stops the run", func(t *testing.T) {
+		bucket := setUpLockTest(t)
+		bucket.readErr = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		lock, refusal := takeTestLock(t, false)
+		assert.Contains(t, refusal, "Can't reach the backups bucket demo-backups")
+		assert.Contains(t, refusal, "connection refused. Nothing was changed.")
+		assert.Nil(t, bucket.content, "no lock is written")
+		lock.release(t.Context())
+	})
 
 	t.Run("read-only keys still see another run's lock", func(t *testing.T) {
 		bucket := setUpLockTest(t)

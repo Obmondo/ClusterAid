@@ -73,7 +73,9 @@ Recover first shows what the backups can bring back:
   be opened. You can go on without it, and seal it again afterwards.
 - Databases: up to when each Postgres can be restored, and whether log files are missing.
 
-If it can't read an app's bucket, it asks for keys that can. Leave the question empty to go on without that database.
+If its keys can't read an app's bucket, it asks for keys that can. Leave the question empty to go on without that
+database. If the bucket's S3 store doesn't answer at all, recover stops and changes nothing: run it again once the
+store is up.
 
 ## 4. Choose
 
