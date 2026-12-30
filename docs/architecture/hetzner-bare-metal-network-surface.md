@@ -28,8 +28,7 @@ instead of clusteraid calling the Robot API.
 | A freshly booted node | Open until cilium-agent first loads the policy | Enforced from first boot |
 
 The only real gap is a freshly booted node before cilium-agent first loads
-the policy. A small Robot firewall that allows only SSH could cover that
-window. clusteraid doesn't set one up.
+the policy.
 
 Two more things learned from the Robot firewall:
 
@@ -49,7 +48,12 @@ Two more things learned from the Robot firewall:
 
 The Hetzner vSwitch is an L2 segment between the bare-metal nodes (and to
 the HCloud network in hybrid mode). Its traffic never leaves Hetzner's
-network, and closing the public IP doesn't affect anything in this table.
+network, but it isn't encrypted.
+
+The host firewall filters the vSwitch too. It lets the cluster's own nodes
+through, but Cilium only knows a new node once its addresses are on the Node
+object, and drops its traffic until then. To prevent that, put the vSwitch
+subnet in [`privateCIDRs`](https://github.com/Obmondo/KubeAid/blob/master/docs/guides/cilium-host-firewall.md#nodes-on-a-private-l2-vswitch).
 
 | Traffic | Source IP | Destination IP | Why it matters |
 |---|---|---|---|
@@ -80,45 +84,97 @@ this into `values-cilium.yaml`:
   datapath;
 - `hostNetworkPolicy.enabled: false`, so the policy isn't applied yet;
 - `hostNetworkPolicy.allowSshFrom`, from `firewall.allowSshFrom`;
-- `hostNetworkPolicy.apiserverSourceCIDRs`: each node's public IP as a `/32`.
+- `hostNetworkPolicy.apiserverSourceCIDRs`: each node's public IP as a `/32`,
+  when `bareMetal.vSwitch` is set. Without a vSwitch the list stays empty, so
+  add a new node's IP yourself before it joins.
 
-The policy goes live in the lockdown step at the end of `cluster bootstrap`,
-once `clusterctl move` has moved the Cluster API objects into the cluster.
+Until the lockdown, every port on the nodes' public IPs is open. The policy
+goes live in the lockdown step at the end of `cluster bootstrap`, once
+`clusterctl move` has moved the Cluster API objects into the cluster.
 clusteraid applies the CCNP to the cluster directly, then pushes a branch
 named `enable-host-firewall-<cluster>` that flips `hostNetworkPolicy.enabled`
 to `true` in kubeaid-config, so Git matches the cluster once you merge it.
 On GitHub the clusteraid app opens the pull request; elsewhere clusteraid
 prints the link to open it. It doesn't merge this one: review and merge it
-yourself, before the next Argo CD sync of `cilium`, or the sync removes the
-policy again and the nodes are open.
+yourself, so that Argo CD manages the policy from then on.
 `cluster.lockdown` decides whether it asks first: unset asks, `true` applies
 without asking, `false` skips the step.
 
+Every later bootstrap writes `enabled: false` to Git again and offers the
+lockdown at its end. Accept it and merge that pull request too: while Git says
+`false`, a sync of `cilium` with **Prune** on deletes the policy.
+
 After lockdown, 6443 only answers the node IPs. clusteraid prints how to
-reach the API server: `netbird kubernetes write-kubeconfig <cluster>` when
-`cluster.netbird` is set, otherwise an SSH tunnel such as
+reach the API server. With `cluster.netbird` set, that is
+`netbird kubernetes write-kubeconfig <cluster>`, which needs the
+[cluster proxy](../setup/post-bootstrap.md#2-set-up-groups-optional) turned on.
+Otherwise it's an SSH tunnel such as
 `ssh -L 6443:127.0.0.1:6443 root@<control-plane-ip>` and then
 `kubectl --server https://127.0.0.1:6443`. Add `--tls-server-name kubernetes` to
 that command: the API server's certificate doesn't cover `127.0.0.1`.
+
+### Check the lockdown
+
+A lockdown that fails doesn't stop bootstrap. Look for the policy afterwards:
+
+```sh
+kubectl get ciliumclusterwidenetworkpolicy kubeaid-host-firewall
+```
+
+If it isn't there, the run's log in `~/.config/clusteraid/<cluster>/logs/` says
+why.
+
+### Hybrid clusters
+
+On a hybrid cluster the API server sits behind an HCloud load balancer, which
+connects from its private address, and the HCloud nodes get their addresses by
+DHCP. The policy blocks both unless they're listed. So set
+`cluster.lockdown: false` before you bootstrap, and turn the policy on
+afterwards with `privateCIDRs` and `dhcpServerCIDRs`. KubeAid's
+[host firewall guide](https://github.com/Obmondo/KubeAid/blob/master/docs/guides/cilium-host-firewall.md#hybrid-clusters) has the values.
 
 ### Ingress rules
 
 1. Identity allow, any port: `fromEntities: [host, remote-node, health,
    cluster, kube-apiserver]`. This covers node-to-node etcd and kubelet
-   traffic, pods, apiserver probes, Cilium health checks and localhost, so
-   the cluster can't lock itself out.
+   traffic, pods, apiserver probes, Cilium health checks and localhost.
 2. SSH from listed sources, when `allowSshFrom` is set: port 22/TCP from
    those CIDRs. A bare IP becomes a `/32`.
 3. The API server and etcd from the node IPs, when `apiserverSourceCIDRs` is
    set: ports 6443, 2379 and 2380/TCP from each node's public IP. Every
    node's kubelet dials the public failover IP, so every node IP has to be
-   listed.
+   listed. When you
+   [add a server by hand](../operations/add-bare-metal-worker-manual.md), add
+   its IP here and sync `cilium` before it joins.
 4. World: the ports in `publicPorts` (default 80 and 443), plus 22/TCP when
    `allowSshFrom` is empty.
 5. ICMP echo from the world, for ping.
 
-The chart also supports `dhcpServerCIDRs` and `privateCIDRs` rules.
-clusteraid doesn't set them.
+The chart also has rules for `privateCIDRs` and `dhcpServerCIDRs`. clusteraid
+doesn't set them. If your cluster needs them, add them to the lockdown's pull
+request, each time bootstrap opens one.
+
+The policy doesn't cover NodePort Services. Cilium sends their traffic to the
+pods [before the host firewall sees it](https://github.com/cilium/cilium/issues/12781),
+so a NodePort is open to the internet. Use a ClusterIP Service behind Traefik
+for anything that shouldn't be.
+
+### If you lock yourself out
+
+A wrong list can cut off the nodes and you with them. If you can still reach
+the API over NetBird or an SSH tunnel, delete the policy:
+
+```sh
+kubectl delete ciliumclusterwidenetworkpolicy kubeaid-host-firewall
+```
+
+If not, delete it on the console of a control plane server. The console needs a
+root password that you set beforehand, so read
+[If SSH is closed too](https://github.com/Obmondo/KubeAid/blob/master/docs/guides/cilium-host-firewall.md#if-ssh-is-closed-too)
+before you accept the lockdown. It has the command as well.
+
+Then set `hostNetworkPolicy.enabled: false` in Git, or the next sync puts the
+policy back.
 
 ### Why 6443 isn't open to the world
 
@@ -130,9 +186,14 @@ decided when the cluster is created.
 
 So 6443 is never in the default `publicPorts`. Rule 3 opens it only to the
 node IPs. Port 6443 is still protected by mTLS and RBAC; the host firewall's
-job is to close every other port. To open the API server to the internet,
-add `6443` to `hostNetworkPolicy.publicPorts` in `values-cilium.yaml` in
-kubeaid-config.
+job is to close every other port. To open the API server to the internet, set
+this in `values-cilium.yaml` in kubeaid-config. The list replaces the default,
+so it has to name 80 and 443 too:
+
+```yaml
+hostNetworkPolicy:
+  publicPorts: [80, 443, 6443]
+```
 
 ## Settings in `general.yaml`
 
@@ -140,12 +201,13 @@ These live under `cloud.hetzner.bareMetal.firewall`:
 
 | Key | Default | Purpose |
 |---|---|---|
-| `enabled` | `true` | Set `false` to leave the policy out, for example when an upstream firewall already fronts the cluster |
-| `allowSshFrom` | `[]` | Limit SSH (22) on every node to these IPv4 addresses or CIDRs. A bare address means `/32`; host names aren't accepted. Empty allows SSH from anywhere |
+| `enabled` | `true` | Set `false` to leave the policy out, for example when an upstream firewall already fronts the cluster. Set `cluster.lockdown: false` with it, so bootstrap skips the lockdown too |
+| `allowSshFrom` | `[]` | Limit SSH (22) on every node to these IPv4 addresses or CIDRs. Include the public address you connect from. A bare address means `/32`; host names aren't accepted. Empty allows SSH from anywhere |
 
 `firewall.allowPublic` is left over from the Robot firewall. It's parsed and
-validated, and only logs a warning when set. To open more public ports, add them to
-`hostNetworkPolicy.publicPorts` in `values-cilium.yaml` in kubeaid-config.
+validated, and only logs a warning when set. To open more public ports, list
+them with 80 and 443 in `hostNetworkPolicy.publicPorts` in `values-cilium.yaml`
+in kubeaid-config.
 
 ## Why closing the public IPs doesn't break the cluster
 
@@ -155,4 +217,6 @@ validated, and only logs a warning when set. To open more public ports, add them
   1 and 3.
 - Only `hostNetwork` pods send internet traffic from the host's own
   network. Regular pods go out through Cilium's NAT or a load balancer.
-- Access for people (`kubectl`, SSH, admin UIs) moves to NetBird.
+- `kubectl` and the admin UIs move to NetBird. SSH doesn't, because the nodes
+  aren't NetBird peers: they only see your public address. With nothing but
+  mesh addresses in `allowSshFrom`, nobody can log in.

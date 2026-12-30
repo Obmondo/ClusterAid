@@ -431,8 +431,10 @@ unless `cluster.lockdown` is `false`. When `cluster.lockdown` isn't set at all,
 bootstrap asks first. The lockdown closes the Kubernetes API to the internet and
 pushes a branch to kubeaid-config that turns the firewall on in Git too. On
 GitHub it opens the pull request, elsewhere it prints the link to open one.
-Review and merge it before the next sync of the `cilium` app, which applies
-what's in Git.
+Review and merge it, so that Argo CD manages the policy from then on. In
+`hybrid` mode, set `cluster.lockdown: false` and
+[turn the policy on yourself](../architecture/hetzner-bare-metal-network-surface.md#hybrid-clusters)
+after the run.
 
 If the run stops halfway, fix the problem and run the same command again. See
 [Troubleshooting](troubleshooting.md), and
