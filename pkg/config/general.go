@@ -472,6 +472,8 @@ type (
 	// SealedSecretsBackupsConfig is the sealed-secrets bucket. The name is required on AWS and Azure.
 	// With the other providers, an empty name means there is none.
 	SealedSecretsBackupsConfig struct {
+		// BucketName is the bucket. On an S3 store other than AWS, it may end in a folder, such as
+		// keys/sealed-secrets, when the key backups are there instead of at the bucket's top level.
 		BucketName string `yaml:"bucketName"`
 
 		// Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.

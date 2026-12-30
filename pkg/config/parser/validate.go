@@ -276,6 +276,11 @@ func validateKeyBackupFolder(cloudProviderName string, disasterRecovery *config.
 	if disasterRecovery == nil || !strings.Contains(disasterRecovery.SealedSecretsBackups.BucketName, "/") {
 		return nil
 	}
+	if strings.HasSuffix(disasterRecovery.SealedSecretsBackups.BucketName, "/") {
+		// The chart adds its own slash, so the key backups would land where they're never looked for.
+		return fmt.Errorf("cloud.disasterRecovery.sealedSecretsBackups.bucketName %q ends in a slash. Leave it out",
+			disasterRecovery.SealedSecretsBackups.BucketName)
+	}
 	if cloudProviderName != constants.CloudProviderAWS && cloudProviderName != constants.CloudProviderAzure {
 		return nil
 	}

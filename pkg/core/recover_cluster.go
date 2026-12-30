@@ -292,7 +292,8 @@ func keyBackupsToRestore(ctx context.Context) (backups []kubernetes.SealedSecret
 // keyBackupFolders lists the folders at the top of the sealed-secrets bucket, where the key backups
 // may be instead. Tests replace it.
 var keyBackupFoldersFn = func(ctx context.Context) ([]string, error) {
-	if globals.CloudProviderName == constants.CloudProviderAzure {
+	// On AWS and Azure, ClusterAid makes the bucket, and the key backups are at its top level.
+	if globals.CloudProviderName == constants.CloudProviderAzure || globals.CloudProviderName == constants.CloudProviderAWS {
 		return nil, nil
 	}
 	client, err := sealedSecretsBucketClient(ctx)

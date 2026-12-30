@@ -316,6 +316,10 @@ func liveBuckets(live *config.GeneralConfig) []string {
 	if disasterRecovery.DatabaseBackups != nil {
 		buckets = append(buckets, disasterRecovery.DatabaseBackups.BucketName)
 	}
+	// A drill app may write to the bucket, whatever folder of it the live cluster uses.
+	for i, bucket := range buckets {
+		buckets[i], _, _ = strings.Cut(bucket, "/")
+	}
 	return slices.DeleteFunc(buckets, func(bucket string) bool { return bucket == "" })
 }
 

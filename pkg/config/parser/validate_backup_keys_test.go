@@ -89,4 +89,8 @@ func TestValidateKeyBackupFolder(t *testing.T) {
 	for _, provider := range []string{constants.CloudProviderAWS, constants.CloudProviderAzure} {
 		assert.ErrorContains(t, validateKeyBackupFolder(provider, inFolder), "has a folder")
 	}
+
+	// The chart adds a slash of its own, so the backups would land under "sealed-secret//".
+	trailing := &config.DisasterRecoveryConfig{SealedSecretsBackups: config.SealedSecretsBackupsConfig{BucketName: "keys/sealed-secret/"}}
+	assert.ErrorContains(t, validateKeyBackupFolder(constants.CloudProviderHetzner, trailing), "ends in a slash")
 }

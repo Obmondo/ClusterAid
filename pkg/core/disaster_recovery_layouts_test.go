@@ -130,3 +130,13 @@ func TestDrillRefusesTheLiveBucketsOfBothLayouts(t *testing.T) {
 		}
 	}
 }
+
+// A live bucket named with a folder is still the bucket for a drill app that writes to it.
+func TestLiveBucketsLeaveOutTheFolder(t *testing.T) {
+	live := &config.GeneralConfig{}
+	live.Cloud.DisasterRecovery = &config.DisasterRecoveryConfig{
+		VeleroBackups:        config.VeleroBackupsConfig{BucketName: "demo-velero"},
+		SealedSecretsBackups: config.SealedSecretsBackupsConfig{BucketName: "keys/sealed-secret"},
+	}
+	assert.Equal(t, []string{"demo-velero", "keys"}, liveBuckets(live))
+}
