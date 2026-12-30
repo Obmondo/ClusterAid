@@ -118,7 +118,7 @@ func TestHydrateSSHKeyPairFromFileAsksWhenNoPathIsSet(t *testing.T) {
 	promptSSHPrivateKeyPath = func(path *string) error {
 		asked++
 		// The prompt opens on the usual location rather than an empty field.
-		assert.Equal(t, defaultSSHPrivateKeyPath, *path)
+		assert.Equal(t, DefaultSSHPrivateKeyPath, *path)
 		*path = keyPath
 		return nil
 	}
@@ -163,22 +163,22 @@ func TestValidateSSHPrivateKeyAtPath(t *testing.T) {
 	privatePEM, _, _ := sshTestKeyPair(t)
 	keyPath := sshTestTempFile(t, "id_ed25519", privatePEM)
 
-	assert.NoError(t, validateSSHPrivateKeyAtPath(keyPath))
-	assert.Error(t, validateSSHPrivateKeyAtPath(""), "an empty answer is not a path")
-	assert.Error(t, validateSSHPrivateKeyAtPath(filepath.Join(t.TempDir(), "absent")))
+	assert.NoError(t, ValidateSSHPrivateKeyAtPath(keyPath))
+	assert.Error(t, ValidateSSHPrivateKeyAtPath(""), "an empty answer is not a path")
+	assert.Error(t, ValidateSSHPrivateKeyAtPath(filepath.Join(t.TempDir(), "absent")))
 
 	notAKey := sshTestTempFile(t, "notes.txt", []byte("this is not a key\n"))
-	assert.Error(t, validateSSHPrivateKeyAtPath(notAKey))
+	assert.Error(t, ValidateSSHPrivateKeyAtPath(notAKey))
 
 	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	encryptedBlock, err := ssh.MarshalPrivateKeyWithPassphrase(privateKey, "", []byte("secret"))
 	require.NoError(t, err)
 	encryptedKey := sshTestTempFile(t, "id_encrypted", pem.EncodeToMemory(encryptedBlock))
-	assert.ErrorIs(t, validateSSHPrivateKeyAtPath(encryptedKey), errSSHKeyHasPassphrase)
+	assert.ErrorIs(t, ValidateSSHPrivateKeyAtPath(encryptedKey), errSSHKeyHasPassphrase)
 
 	home, err := os.UserHomeDir()
 	require.NoError(t, err)
-	assert.Error(t, validateSSHPrivateKeyAtPath("~/"+filepath.Base(t.TempDir())+"/definitely-absent"),
+	assert.Error(t, ValidateSSHPrivateKeyAtPath("~/"+filepath.Base(t.TempDir())+"/definitely-absent"),
 		"a ~ path must be resolved against %s, not read literally", home)
 }

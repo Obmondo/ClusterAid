@@ -192,9 +192,14 @@ func (r *Recovery) fetchGeneralConfig(ctx context.Context, source KubeAidConfigS
 			globals.ConfigsDirectory, constants.FlagNameKubeAidConfigURL, constants.FlagNameKubeAidConfigFolder)
 	}
 
+	// Without an SSH agent this asks for a key file, so it comes before the spinner.
+	auth, err := configRepoAuth(source.RepoURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading %s: %w", source.RepoURL, err)
+	}
 	var repo configRepo
 	progress.While(os.Stderr, "Fetching general.yaml from kubeaid-config", func() {
-		repo, err = openConfigRepoFn(ctx, source.RepoURL)
+		repo, err = openConfigRepoFn(ctx, source.RepoURL, auth)
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("reading %s: %w", source.RepoURL, err)
@@ -339,15 +344,10 @@ func (r gitRepo) Folders() []string {
 	return folders
 }
 
-// openConfigRepo clones the newest commit of kubeaid-config's default branch into memory: nothing
-// lands on disk. Over SSH it authenticates with the SSH agent and checks the host against the
+// openConfigRepo clones the newest commit of kubeaid-config's default branch into memory, with the
+// login from configRepoAuth: nothing lands on disk. Over SSH it checks the host against the
 // operator's known_hosts, as git does.
-func openConfigRepo(ctx context.Context, repoURL string) (configRepo, error) {
-	auth, err := configRepoAuth(repoURL)
-	if err != nil {
-		return nil, err
-	}
-
+func openConfigRepo(ctx context.Context, repoURL string, auth transport.AuthMethod) (configRepo, error) {
 	return cloneConfigRepo(ctx, repoURL, auth)
 }
 
@@ -446,26 +446,27 @@ func configRepoAuth(repoURL string) (transport.AuthMethod, error) {
 		return nil, fmt.Errorf("reading the key %s: %w. A key with a passphrase works from the SSH agent: load it "+
 			"with ssh-add, then run recover again", keyFile, err)
 	}
+	fetchKeyFile = keyFile
 	return keyAuth, nil
 }
 
-// askKeyFile asks for the private key that reads kubeaid-config, when there's no SSH agent.
+// fetchKeyFile is the key file that read kubeaid-config, when there was no SSH agent. If
+// general.yaml's key for git isn't on this machine, it's this one, so it isn't asked for again.
+var fetchKeyFile string
+
+// askKeyFile asks for the private key that reads kubeaid-config, when there's no SSH agent. It
+// returns the key's absolute path.
 func askKeyFile(repo string) (string, error) {
-	var keyFile string
+	keyFile := parser.DefaultSSHPrivateKeyPath
 	err := ui.NewForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Private SSH key that can read " + repo).
 			Description("There's no SSH agent. Give the key's file, or load it with ssh-add and run recover again.").
 			Value(&keyFile).
-			Validate(func(value string) error {
-				if strings.TrimSpace(value) == "" {
-					return errors.New("enter the key's file")
-				}
-				if _, err := os.Stat(strings.TrimSpace(value)); err != nil {
-					return fmt.Errorf("can't read it: %w", err)
-				}
-				return nil
-			}),
+			Validate(parser.ValidateSSHPrivateKeyAtPath),
 	)).Run()
-	return strings.TrimSpace(keyFile), err
+	if err != nil {
+		return "", err
+	}
+	return utils.ToAbsolutePath(strings.TrimSpace(keyFile))
 }

@@ -17,6 +17,7 @@ import (
 
 	goGit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	gossh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,7 +66,7 @@ func useFetchSeams(t *testing.T, repo configRepo, terminal bool, ask func(KubeAi
 	globals.ConfigsDirectory = directory
 	globals.ClusterName = "demo"
 
-	openConfigRepoFn = func(_ context.Context, url string) (configRepo, error) {
+	openConfigRepoFn = func(_ context.Context, url string, _ transport.AuthMethod) (configRepo, error) {
 		if url != "git@example.com:org/kubeaid-config.git" {
 			return nil, errors.New("unexpected repo " + url)
 		}
@@ -126,7 +127,7 @@ func TestGetGeneral(t *testing.T) {
 
 	t.Run("leaves an existing general.yaml alone", func(t *testing.T) {
 		directory := useFetchSeams(t, mapRepo{}, false, nil)
-		openConfigRepoFn = func(context.Context, string) (configRepo, error) {
+		openConfigRepoFn = func(context.Context, string, transport.AuthMethod) (configRepo, error) {
 			t.Fatal("fetched although general.yaml exists")
 			return nil, nil
 		}
@@ -198,7 +199,7 @@ func TestOpenConfigRepo(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	configRepo, err := openConfigRepo(context.Background(), directory)
+	configRepo, err := openConfigRepo(context.Background(), directory, nil)
 	require.NoError(t, err)
 
 	content, found, err := committedGeneralConfig(configRepo, "legacy")
@@ -215,6 +216,7 @@ func TestOpenConfigRepo(t *testing.T) {
 // Mutates SSH_AUTH_SOCK — sequential only.
 func TestConfigRepoAuth(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Cleanup(func() { fetchKeyFile = "" })
 
 	for _, url := range []string{"https://example.com/org/kubeaid-config.git", "/srv/kubeaid-config"} {
 		auth, err := configRepoAuth(url)
@@ -247,6 +249,7 @@ func TestConfigRepoAuth(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "org/kubeaid-config", askedFor)
 	assert.IsType(t, &gossh.PublicKeys{}, auth)
+	assert.Equal(t, keyFile, fetchKeyFile, "general.yaml's key for git won't be asked for again")
 
 	askKeyFileFn = func(string) (string, error) { return filepath.Join(t.TempDir(), "missing"), nil }
 	_, err = configRepoAuth("git@example.com:org/kubeaid-config.git")

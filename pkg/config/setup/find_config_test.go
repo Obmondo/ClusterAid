@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -198,7 +199,7 @@ func TestFetchedGeneralConfigStaysOutOfACheckout(t *testing.T) {
 	put(t, "", home, "repo/.git/HEAD")
 	source := KubeAidConfigSource{RepoURL: "git@example.com:org/kubeaid-config.git", Folder: "demo"}
 	stdinIsTerminal = func() bool { return false }
-	openConfigRepoFn = func(context.Context, string) (configRepo, error) {
+	openConfigRepoFn = func(context.Context, string, transport.AuthMethod) (configRepo, error) {
 		return mapRepo{"k8s/demo/clusteraid.general.yaml": "cluster: {name: demo}\n"}, nil
 	}
 	checkout := filepath.Join(home, "repo")

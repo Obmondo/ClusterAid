@@ -73,6 +73,10 @@ func (r *Recovery) findMissingFiles(ctx context.Context) error {
 	}
 
 	for _, file := range missing {
+		if fetchKeyFile != "" && slices.Equal(file.loginTo, []string{"git"}) {
+			file.use(prompt.FoundFile{Path: fetchKeyFile})
+			continue
+		}
 		found, err := askMissingFileFn(ctx, file.MissingFile)
 		if err != nil {
 			return err

@@ -233,3 +233,23 @@ func TestPrepareRecoverChecksInOrder(t *testing.T) {
 	refusal = "no backups"
 	require.EqualError(t, PrepareRecover(context.Background(), recovery), "no backups")
 }
+
+// The key file that fetched general.yaml is git's key, so it isn't asked for again.
+func TestTheFetchKeyIsntAskedForAgain(t *testing.T) {
+	configs := filepath.Join(useMachine(t), "configs")
+	t.Cleanup(func() { fetchKeyFile = "" })
+	fetchKeyFile = "/here/operator"
+	general := strings.Replace(elsewhere, "    sshKeyPair:\n      privateKeyFilePath: /elsewhere/operator\n",
+		"    sshKeyPair:\n      privateKeyFilePath: /elsewhere/servers\n", 1)
+
+	asked, _, err := findFiles(t, Recovery{}, configs, general, func(file prompt.MissingFile) (prompt.FoundFile, error) {
+		return prompt.FoundFile{Path: "/here/" + filepath.Base(file.Path)}, nil
+	})
+	require.NoError(t, err)
+	var paths []string
+	for _, file := range asked {
+		paths = append(paths, file.Path)
+	}
+	assert.Equal(t, []string{"/elsewhere/ca.pem", "/elsewhere/argocd", "/elsewhere/servers"}, paths)
+	assert.Equal(t, "/here/operator", config.ParsedGeneralConfig.Git.PrivateKeyFilePath)
+}
