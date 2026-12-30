@@ -1,483 +1,753 @@
-# ClusterAid - Architecture
+# How clusteraid works
 
-> A GitOps-native, multi-cloud Kubernetes provisioning tool.
-> Go • ClusterAPI • ArgoCD • AWS / Azure / Hetzner / KubeOne
+clusteraid is a command-line tool that builds a Kubernetes cluster and then
+leaves. What stays behind is an ordinary cluster and a folder in your own Git
+repository that describes it. Argo CD, in the cluster, compares the two and
+installs the difference when you sync.
 
-**License:** Apache-2.0 &nbsp;•&nbsp; **Runtime:** single `clusteraid` binary (+ Docker for K3D) &nbsp;•&nbsp; **Source:** [Obmondo/clusteraid](https://github.com/Obmondo/clusteraid)
-
----
-
-## Who should read this
-
-This document is the single entry point for understanding how ClusterAid is put together. It is written for three audiences:
-
-- **Operators** who want to know what the tool does before trusting it with a production cluster.
-- **Contributors** who need to find the right file to edit for a given feature.
-- **Integrators** who are adding a new cloud provider, template, or addon.
-
-If you only want to *use* the CLI, start at the [README](../../README.md). This doc assumes you already understand Kubernetes, ClusterAPI, and GitOps at a conceptual level.
-
-## Table of contents
-
-1. [Introduction](#1-introduction)
-2. [Architecture at a glance](#2-architecture-at-a-glance)
-3. [Binary model](#3-binary-model)
-4. [Bootstrap flow](#4-bootstrap-flow)
-5. [Cloud providers](#5-cloud-providers)
-6. [Configuration system](#6-configuration-system)
-7. [Template engine](#7-template-engine)
-8. [GitOps with ArgoCD](#8-gitops-with-argocd)
-9. [Secrets & identity flow](#9-secrets--identity-flow)
-10. [Cluster lifecycle](#10-cluster-lifecycle)
-11. [Codebase map](#11-codebase-map)
-12. [Development guide](#12-development-guide)
-
----
-
-## 1. Introduction
-
-ClusterAid provisions, upgrades, tests, and recovers production Kubernetes clusters across multiple clouds, from a single YAML config. Everything it does eventually lands as commits in a Git repository called **KubeAid Config**, and [ArgoCD](https://argo-cd.readthedocs.io/) reconciles that repository onto the target cluster.
-
-**What makes it different:**
-
-- **GitOps-native.** Day-2 operations are Git commits, not `kubectl apply`.
-- **One config, many clouds.** The same `general.yaml` shape provisions AWS, Azure, Hetzner, or bare-metal clusters.
-- **Opinionated addon stack.** Cilium, Cert-Manager, Sealed Secrets, KubePrometheus, Rook-Ceph, Velero - pre-wired.
-- **Self-managing result.** After `clusterctl move`, the target cluster manages itself; the bootstrap environment can be thrown away.
-
+This page explains how that works and why it was built this way. It's for
+people who operate clusteraid and want to know what it does to their cloud
+account, and for people who change its code. To use the CLI, start with the
+[README](../../README.md) and the [setup guides](../setup/README.md).
 For the boundary between ClusterAid, Cluster API, and `clusterctl`, see
 [How ClusterAid uses Cluster API](why-clusteraid-builds-on-cluster-api.md).
 
-**Supported providers:**
+## Contents
 
-| Provider            | Provisioning           | Management cluster   |
-| ------------------- | ---------------------- | -------------------- |
-| AWS                 | ClusterAPI (CAPA)      | K3D (local)          |
-| AWS EKS             | ClusterAPI (CAPA, `AWSManagedControlPlane`) | K3D (local) |
-| Azure               | ClusterAPI (CAPZ) + CrossPlane | K3D (local) |
-| Azure AKS           | ClusterAPI (CAPZ, managed) | K3D (local)     |
-| Hetzner HCloud      | ClusterAPI (CAPH)      | K3D (local)          |
-| Hetzner bare metal  | ClusterAPI (CAPH) + Robot API | K3D (local)   |
-| Hetzner hybrid      | ClusterAPI (CAPH)      | K3D (local)          |
-| Generic bare metal  | KubeOne (deprecated)   | None (direct)        |
-| BYOH bare metal (experimental) | ClusterAPI (Platform9 BYOH) | K3D (local) |
+1. [The short version](#the-short-version)
+2. [Why it works this way](#why-it-works-this-way)
+3. [What happens when something goes wrong](#what-happens-when-something-goes-wrong)
+4. [Terms used here](#terms-used-here)
+5. [What runs where](#what-runs-where)
+6. [Bootstrap, step by step](#bootstrap-step-by-step)
+7. [The pull request workflow](#the-pull-request-workflow)
+8. [Providers](#providers)
+9. [Configuration](#configuration)
+10. [What clusteraid writes to kubeaid-config](#what-clusteraid-writes-to-kubeaid-config)
+11. [Secrets and cloud access](#secrets-and-cloud-access)
+12. [Commands after bootstrap](#commands-after-bootstrap)
+13. [Code map](#code-map)
+14. [Related documents](#related-documents)
 
----
+## The short version
 
-## 2. Architecture at a glance
+You run `clusteraid config generate`, answer some questions, and get
+`general.yaml` and `secrets.yaml`. You run `clusteraid cluster bootstrap`.
+clusteraid then:
 
-Five diagrams. Each zooms in on one concern; together they cover the whole system.
+1. Starts a small temporary Kubernetes cluster in Docker on your machine, the
+   management cluster.
+2. Writes the description of your cluster into your `kubeaid-config` Git
+   repository.
+3. Lets [Cluster API](https://cluster-api.sigs.k8s.io/), running in the
+   management cluster, create the real cluster in your cloud.
+4. Installs Argo CD in the new cluster, pointed at `kubeaid-config`.
+5. Moves the Cluster API objects into the new cluster, so it manages itself
+   and the temporary cluster is no longer needed, then waits until every
+   Argo CD application is in sync.
 
-### 2.1 System overview
-
-```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart LR
-  subgraph U["User workstation"]
-    CFG["general.yaml + secrets.yaml"]
-    CLI["clusteraid (single binary, engine built in)"]
-  end
-
-  subgraph DK["Docker"]
-    K3D["K3D management cluster (CAPI clouds only)"]
-  end
-
-  subgraph CLOUD["Cloud / infra APIs"]
-    AWS["AWS"]
-    AZ["Azure"]
-    HZ["Hetzner HCloud + Robot"]
-    BM["Bare metal (KubeOne)"]
-  end
-
-  subgraph GIT["GitOps"]
-    REPO["KubeAid Config Git repo"]
-    ARGO["ArgoCD on target cluster"]
-  end
-
-  CFG --> CLI
-  CLI -- "creates + runs" --> K3D
-  K3D -- "clusterctl / CAPI" --> CLOUD
-  CLI -- "KubeOne: installs directly (no K3D)" --> BM
-  CLI -- "render + git push" --> REPO
-  REPO -- "sync" --> ARGO
-  ARGO -- "manages addons" --> CLOUD
-
-  classDef user fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef engine fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef cloud fill:#fef3c7,stroke:#d97706,color:#451a03;
-  classDef gitops fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  class CFG,CLI user;
-  class K3D engine;
-  class AWS,AZ,HZ,BM cloud;
-  class REPO,ARGO gitops;
-```
-
-### 2.2 Bootstrap sequence
+From then on you change the cluster by changing `kubeaid-config` and syncing
+the app in Argo CD.
 
 ```mermaid
-sequenceDiagram
-  autonumber
-  participant Op as Operator
-  participant Cli as clusteraid
-  participant Core as kubeaid-core
-  participant CP as CloudProvider
-  participant Mgmt as K3D mgmt cluster
-  participant Tgt as Target cluster
-  participant Git as KubeAid Config
-
-  Op->>Cli: cluster bootstrap
-  Cli->>Core: in-process call (embedded, no container)
-  Core->>CP: ProvisionPrerequisiteInfrastructure
-  Note over CP: Network, SSH keys, VSwitch, Hetzner OS install (parallel)
-  Core->>Mgmt: create K3D + install CAPI providers
-  Core->>Git: render templates, push CAPI manifest
-  Mgmt->>Tgt: clusterctl apply (CAPI reconciles)
-  Tgt-->>Mgmt: control-plane + nodes ready
-  Core->>Tgt: install ArgoCD + Sealed Secrets
-  Core->>Git: push addons (root app)
-  Tgt->>Git: ArgoCD pulls, applies addons
-  Core->>Tgt: clusterctl move (pivot)
-  Note over Mgmt,Tgt: target becomes self-managing, K3D is disposed
-  Core-->>Op: kubeconfig + PR link
-```
-
-### 2.3 Config → templates → GitOps data flow
-
-```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart LR
-  subgraph IN["Inputs"]
-    gy["general.yaml"]
-    sy["secrets.yaml"]
-    env["env / flags: AWS_*, HCLOUD_TOKEN, ROBOT_*"]
-  end
-
-  subgraph PARSE["pkg/config"]
-    parser["parser + defaults + validate"]
-    psg["Parsed{General,Secrets}Config"]
-  end
-
-  subgraph RENDER["pkg/core/templates"]
-    tpl["Go templates (embed.FS)"]
-    out["kubeaid-config clone: k8s/<cluster>/*.yaml"]
-  end
-
-  subgraph DEPLOY["Cluster"]
-    repo[("KubeAid Config repo")]
-    argo["ArgoCD"]
-    addons["Sealed Secrets, Cilium, Cert-Mgr, KubePrometheus, Rook-Ceph, Velero"]
-  end
-
-  gy --> parser
-  sy --> parser
-  env --> parser
-  parser --> psg
-  psg --> tpl
-  tpl --> out
-  out --> repo
-  repo -- "ArgoCD sync" --> argo
-  argo --> addons
-
-  classDef in fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef mid fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef out fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  class gy,sy,env in;
-  class parser,psg,tpl,out mid;
-  class repo,argo,addons out;
-```
-
----
-
-## 3. Binary model
-
-`clusteraid` is a **single self-contained binary**. `cmd/clusteraid` embeds the `cmd/kubeaid-core` command tree and runs it in-process, so Cluster API, ArgoCD, templating, and the cloud SDKs are all compiled in — there is no separate engine process or container to pull. A second small binary, `kubeaid-storagectl`, runs on bare-metal hosts to apply storage plans.
-
-```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
 flowchart TB
-  user(["Operator"]) --> cli["clusteraid (single binary)"]
-  cli -- "embeds" --> core["cmd/kubeaid-core (engine)"]
-  core --> pkgs{{"pkg/core · pkg/cloud · pkg/kubernetes · pkg/templates"}}
-  cli -. "runs a local K3D cluster (CAPI clouds)" .-> docker["Docker"]
-  sctl["kubeaid-storagectl (cmd/kubeaid-storagectl)"] -. "runs on each bare-metal host" .-> disks[("disks: OS / ZFS / Ceph")]
+  cli["clusteraid<br/>on your machine"]:::cli
+  mgmt["Management cluster<br/>K3D in Docker, temporary"]
+  config[("kubeaid-config<br/>your repository")]:::repo
+  kubeaid[("KubeAid<br/>Helm charts")]:::repo
+  main["Main cluster, in your cloud<br/>Argo CD, Cilium, cert-manager, ..."]:::good
 
-  classDef client fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef engine fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef util fill:#fdf4ff,stroke:#a21caf,color:#3b0764;
-  class cli client;
-  class core,pkgs engine;
-  class sctl,disks,docker util;
+  cli -->|"1. starts"| mgmt
+  cli -->|"2. commits the config"| config
+  mgmt -->|"3. Cluster API creates it"| main
+  config -->|"4. Argo CD syncs"| main
+  kubeaid -->|"charts"| main
+  mgmt -.->|"5. Cluster API moves in"| main
+  classDef cli fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#1e1b4b
+  classDef repo fill:#fffbeb,stroke:#d97706,color:#451a03
+  classDef good fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#052e16
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
 ```
 
-| Binary               | Role                                                                                          | Where it runs           |
-| -------------------- | --------------------------------------------------------------------------------------------- | ----------------------- |
-| `clusteraid`        | The whole tool — parses config, renders manifests, drives Cluster API / KubeOne and ArgoCD. The `kubeaid-core` engine is compiled in. | Operator workstation    |
-| `kubeaid-storagectl` | Applies storage plans (disk partition, ZFS pool, Ceph prep).                                  | On each bare-metal host |
+Some providers skip parts of this. Local has no separate cluster to create:
+the K3D cluster, or k0s on your Linux machine, is the cluster. Bare metal with
+KubeOne has no management cluster. See [Providers](#providers).
 
-Operators install only `clusteraid`. Go, the CAPI providers, `kubectl`, `clusterctl`, and `helm` are vendored into the binary; **Docker** is required only to run a local [K3D](https://k3d.io/) cluster (Kubernetes-in-Docker) — and only for the Cluster API clouds, since the bare-metal (KubeOne) path installs directly onto the hosts.
+## Why it works this way
 
----
+Most of the design follows from a few choices. Each one costs something.
 
-## 4. Bootstrap flow
+### Git holds the configuration
 
-`kubeaid-core cluster bootstrap` is the most important code path. It runs four phases sequentially. Entry point: [pkg/core/bootstrap_cluster.go](../../pkg/core/bootstrap_cluster.go).
+clusteraid could install the apps straight into the cluster, which would be
+quicker. It writes them to `kubeaid-config` first and lets Argo CD install
+them. You can then review a change before it happens, see who made it, and
+read what a cluster runs without having access to it.
+
+The price is a slower first run and more to set up: a repository, two deploy
+keys and a pull request before there's a cluster to look at.
+
+### Merging doesn't change the cluster
+
+After bootstrap, only the `secrets` app syncs by itself. For every other app,
+Argo CD shows what a merged change would do and waits for you to sync it. You
+pick the moment a CNI upgrade or a new control plane version rolls out.
+
+It also means that a merged change can sit there unapplied. `cluster status`
+lists the apps that are out of sync.
+
+### The first cluster is temporary
+
+Cluster API creates clusters, but it has to run in one. Many setups keep a
+permanent management cluster for that, which then needs its own upgrades,
+backups and access control. clusteraid starts one in Docker, uses it to create
+yours, and moves Cluster API across. Nothing is left over to look after.
+
+In exchange, each cluster looks after itself. If its own Cluster API is broken,
+there is no second cluster to repair it from until you make one.
+[How ClusterAid uses Cluster API](why-clusteraid-builds-on-cluster-api.md#the-k3d-pivot)
+has the way back.
+
+### Existing tools do the hard parts
+
+Cluster API creates the machines, `clusterctl` moves the objects, KubeOne
+handles generic bare metal, k0sctl installs k0s and Argo CD installs apps.
+clusteraid puts them in order and writes their configuration. After bootstrap
+their own documentation applies to your cluster, and you can use `kubectl`,
+`clusterctl` and the Argo CD UI on it.
+
+They're compiled into the binary, so there's nothing to install and everyone
+on the same release runs the same versions. A fix in one of them reaches you with a new clusteraid
+release.
+
+### A run can be repeated
+
+Creating a cluster depends on cloud quotas, DNS and somebody else's API, so a
+bootstrap will stop halfway sometimes. A second run looks at what's already
+there and goes on from it, so after you fix the cause you run the same command
+again. With an unchanged config, a re-run commits nothing.
+
+### Rules the code keeps
+
+If you change clusteraid, keep these true:
+
+- The Git keys are checked before anything is created.
+- Secrets never go to Git unencrypted.
+- clusteraid only writes to `k8s/<cluster>/` in kubeaid-config, so clusters can
+  share a repository.
+- It doesn't push to the default branch unless `--skip-pr-workflow` is set. The
+  one exception is an empty first commit in an empty repository.
+- It never gives Argo CD's deploy key write access.
+- A half-finished pivot stops the run. clusteraid doesn't guess which cluster
+  owns the machines.
+
+## What happens when something goes wrong
+
+| If | Then |
+|---|---|
+| Bootstrap stops partway | Fix the cause and run it again. Until you do, or delete the cluster, the cloud resources it made are still there and cost money |
+| Your machine dies before the pivot | The temporary cluster was on it, and with it the Cluster API objects. If Docker brings the K3D cluster back, run bootstrap again. If the machine is gone, remove the cloud resources by hand |
+| Your machine dies after the pivot | The cluster doesn't notice. What you need from the machine is `secrets.yaml` and the SSH keys, so keep a copy in a password store |
+| Your Git server is down | The cluster keeps running what it has. Argo CD can't fetch new changes until it's back |
+| Someone changes an app with `kubectl` | Argo CD shows the app as out of sync, and the next sync of it puts the version from Git back. In the `secrets` app that happens by itself |
+| You lose the Sealed Secrets private key | Nobody can decrypt the files in Git. Restore the key from [its backup](#secrets-and-cloud-access), or seal the secrets again from `secrets.yaml` |
+| etcd loses its quorum | On Hetzner, `cluster recover --kind control-plane` [restores it from a snapshot](../operations/recover-control-plane.md) |
+| The whole cluster is lost | `cluster recover` [builds it again](../operations/rebuild-a-cluster.md) from kubeaid-config and the backups |
+| You stop using clusteraid | The cluster keeps working. Argo CD still reads your repository, and you make changes there by hand |
+
+## Terms used here
+
+| Term | Meaning |
+|---|---|
+| KubeAid | Obmondo's [repository of Helm charts](https://github.com/Obmondo/KubeAid) and Argo CD apps. clusteraid installs a pinned version of it, set in `forkURLs.kubeaid.version`. |
+| kubeaid-config | Your own Git repository. clusteraid writes each cluster's configuration to `k8s/<cluster>/` in it, and Argo CD reads it from there. |
+| Management cluster | A K3D cluster (K3s in Docker) that clusteraid starts on your machine. It runs Cluster API, which creates the real cluster. |
+| Main cluster | The cluster you asked for, the one that runs your workloads. |
+| Cluster API (CAPI) | A Kubernetes project that creates and upgrades clusters from Kubernetes objects. Each cloud has its own provider: CAPA for AWS, CAPZ for Azure, CAPH for Hetzner. |
+| Pivot | Moving the Cluster API objects from the management cluster into the main cluster with `clusterctl move`. After it, the main cluster manages its own machines. |
+| App of apps | One Argo CD Application, `root`, whose job is to create the other Applications. |
+| Sealed Secret | A Kubernetes Secret encrypted with the public key of the cluster's [Sealed Secrets](https://github.com/bitnami-labs/sealed-secrets) controller, so it's safe to commit to Git. Only that controller can decrypt it. |
+| Deploy key | An SSH key that gives access to one Git repository. clusteraid uses two for kubeaid-config: a read-only one for Argo CD and one that can push. |
+
+## What runs where
+
+clusteraid is one Go binary. Cluster API, `clusterctl`, Helm, KubeOne,
+k0sctl, the Argo CD client and the cloud SDKs are compiled into it, so there's
+nothing else to install except Docker, which runs the K3D cluster and the
+kube-prometheus build. Only bare metal and Local k0s run without Docker, and
+only with `--skip-monitoring-setup`.
+`cluster test` also needs the Cilium CLI in your `PATH`, under the name
+`cilium-cli`. It installs as `cilium`, so add a symlink.
+
+| Component | Where it runs | What it does |
+|---|---|---|
+| `clusteraid` | Your machine | Asks the setup questions, renders the cluster's configuration, pushes it to kubeaid-config, and drives the management cluster, Cluster API and Argo CD. |
+| Management cluster | Docker on your machine | Runs Argo CD, Cluster API and its cloud provider for the length of a bootstrap. On Local it's your actual cluster, and with k0s it isn't in Docker but on the machine itself. |
+| `kubeaid-storagectl` | Each Hetzner bare metal server | Partitions disks and creates the ZFS pool and Ceph partition, following a storage plan clusteraid generates. A second, small binary. |
+| Argo CD | The management cluster, then the main cluster | Compares kubeaid-config with the cluster it runs in, and installs the difference when an app is synced. |
+
+A run keeps its files in the cluster's config directory, by default
+`~/.config/clusteraid/<cluster>/`:
+
+| Path | Contents |
+|---|---|
+| `configs/general.yaml`, `configs/secrets.yaml` | The two config files |
+| `kubeconfigs/management/host.yaml` | Kubeconfig of the management cluster (on Local, of your cluster) |
+| `k3d.config.yaml`, `k0sctl.yaml` | The K3D config, or on Local k0s the k0sctl config |
+| `kubeconfigs/main.yaml` | Kubeconfig of the main cluster |
+| `workspace/` | Clones of KubeAid and kubeaid-config, and the SSH `known_hosts` file |
+| `logs/` | One log file per run |
+
+With `--configs-directory`, the config files sit directly in that directory
+and the rest of the layout goes under it.
+
+## Bootstrap, step by step
+
+`clusteraid cluster bootstrap` runs
+[`BootstrapCluster`](../../pkg/core/bootstrap_cluster.go). The CLI numbers
+each step, like `[3/6] Creating management cluster`. How many there are
+depends on the provider and the options; this is what each one does.
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart TB
-  start(["kubeaid-core cluster bootstrap"]) --> p1
-
-  subgraph p1["Phase 1 - Prerequisite infra (Hetzner only)"]
+flowchart LR
+  subgraph prepare ["Prepare"]
     direction TB
-    net["Create Hetzner Network"]
-    sshk["Create SSH keys (HCloud + Robot)"]
-    nat["Create NAT Gateway"]
-    vsw["Create VSwitch + attach servers"]
-    osi["Install OS on bare metal (Robot API, parallel)"]
-    sp["Generate storage plans"]
-    lb["Create control-plane LB"]
-    net --> sshk --> nat --> vsw --> osi --> sp --> lb
+    s1["1 · Check access<br/>to kubeaid-config"]
+    hz["Hetzner only:<br/>network, NAT gateway,<br/>scan bare metal disks"]:::opt
+    s1 --> hz
   end
 
-  p1 --> p2
-
-  subgraph p2["Phase 2 - Management cluster"]
+  subgraph build ["Build"]
     direction TB
-    iam["[AWS] IAM CloudFormation stack"]
-    cfg["Clone KubeAid Config repo"]
-    k3d["Create K3D cluster"]
-    scm["SetupCluster(management)"]
-    caps["Install CAPI + infra providers (CAPA / CAPZ / CAPH)"]
-    iam --> cfg --> k3d --> scm --> caps
+    s2["2 · Start the<br/>management cluster"]
+    s3["3 · Cluster API creates<br/>the main cluster"]
+    s4["4 · Sealed Secrets and<br/>Argo CD on the main cluster"]
+    s2 --> s3 --> s4
   end
 
-  p2 --> p3
-
-  subgraph p3["Phase 3 - Main cluster"]
+  subgraph handover ["Hand over"]
     direction TB
-    dec{"Provider?"}
-    km["KubeOne apply (bare metal)"]
-    capi["Sync capi-cluster ArgoCD app (AWS / Azure / Hetzner)"]
-    wait["Wait for nodes, save kubeconfig"]
-    smm["SetupCluster(main)"]
-    piv["clusterctl move (pivot)"]
-    dec -- "bare metal" --> km --> wait
-    dec -- "CAPI" --> capi --> wait
-    wait --> smm --> piv
+    pv["Pivot:<br/>clusterctl move"]:::cli
+    s5["5 · Sync every<br/>Argo CD app"]
+    bk["With backups set up:<br/>first backups"]:::opt
+    pv --> s5 --> bk
   end
 
-  p3 --> p4
-
-  subgraph p4["Phase 4 - Finalize"]
-    direction TB
-    dr["[optional] Velero DR setup"]
-    sync["SyncAllArgoCDApps"]
-    bkp["[optional] Initial backup"]
-    dr --> sync --> bkp
-  end
-
-  p4 --> done(["Main cluster ready"])
-
-  classDef phase1 fill:#fef3c7,stroke:#d97706,color:#451a03;
-  classDef phase2 fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef phase3 fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  classDef phase4 fill:#fdf4ff,stroke:#a21caf,color:#3b0764;
-  class net,sshk,nat,vsw,osi,sp,lb phase1;
-  class iam,cfg,k3d,scm,caps phase2;
-  class dec,km,capi,wait,smm,piv phase3;
-  class dr,sync,bkp phase4;
+  prepare --> build --> handover
+  classDef cli fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#1e1b4b
+  classDef opt fill:#ffffff,stroke:#94a3b8,stroke-dasharray:5 4,color:#334155
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
+  classDef group fill:transparent,stroke:#94a3b8
+  class prepare,build,handover group
 ```
 
-### Why only Hetzner has a "prerequisite infra" phase
+### 1. Check access to kubeaid-config
 
-AWS and Azure are provisioned declaratively by ClusterAPI + CrossPlane. Hetzner bare-metal has no such provider - networks, VSwitches, and OS installs must be done imperatively via the Robot API before CAPH can reconcile machines.
+Before it creates anything, clusteraid checks that Argo CD's deploy key can
+read kubeaid-config and that the push key (or your SSH agent) can push to it.
+Nothing is pushed by this check. It runs first because every later step depends
+on Git, and finding a missing key after the cloud resources exist leaves you
+paying for half a cluster. Argo CD's key is stored in the cluster, so it
+should be read-only. On github.com, clusteraid fixes what it can through the
+GitHub App: it adds a key the repository refuses and checks again, and makes
+an Argo CD key that can push read-only. Elsewhere, or when that fails,
+bootstrap stops with the key to add, or warns that Argo CD's key can push. See
+[Git and SSH keys](../setup/git-ssh-keys.md).
+
+`clusteraid config check` runs this check, the config validation and the
+Docker check on their own, without creating anything, so you can run it
+before a bootstrap or in CI.
+
+### Hetzner infrastructure
+
+Only Hetzner has this step. AWS and Azure resources are created by Cluster API
+(and Crossplane on Azure) once the management cluster runs. Hetzner's bare
+metal servers can't be created that way, and there is no Crossplane provider
+for the Robot API, so clusteraid creates the pieces itself: SSH keys, the
+HCloud network or vSwitch, and a NAT gateway (not for a single public control
+plane node). For a VPN cluster, or one joining a VPN cluster's network, it
+also creates the control plane load balancer and waits for you to add its DNS
+records; otherwise Cluster API creates the load balancer later. Bare metal
+servers are booted into rescue mode so clusteraid can scan their disks and
+write a storage plan for each one; Cluster API installs the OS later. See
+[Bare metal provisioning](bare-metal-provisioning.md).
+
+### 2. Create the management cluster
+
+[`CreateDevEnv`](../../pkg/core/create_dev_env.go) checks Docker, clones
+kubeaid-config, starts the K3D cluster and calls
+[`SetupCluster`](../../pkg/core/setup_cluster.go) on it. On AWS it first
+creates the IAM roles with a CloudFormation stack.
+
+`SetupCluster` does the same work on any cluster it's given:
+
+1. Clones KubeAid at the version in `forkURLs.kubeaid.version`.
+2. Installs the Sealed Secrets controller.
+3. Renders the cluster's configuration into the kubeaid-config clone and
+   pushes it, through a pull request unless `--skip-pr-workflow` is set. See
+   [The pull request workflow](#the-pull-request-workflow).
+4. Installs Argo CD and syncs the `root`, `secrets` and `cert-manager` apps.
+5. On Azure (not AKS), installs Crossplane, which creates the resource group, the
+   storage account that serves the OIDC issuer documents for Workload Identity,
+   and the `capi` identity with its role assignments. CAPZ creates the network
+   later.
+6. Syncs the Cluster API operator and the cloud's Cluster API provider.
+7. On the management cluster only, syncs the `capi-cluster` app.
+
+That last step is what starts the real cluster. The `capi-cluster` app holds
+the Cluster API objects (a `Cluster`, its control plane and machine
+deployments), and Cluster API reacts to them by creating machines in the cloud.
+
+### 3. Provision the main cluster
+
+On Hetzner with a bare metal control plane behind a failover IP, clusteraid
+first points the failover IP at the first control plane server. Then it
+waits until Cluster API reports a reachable control plane and at
+least one worker, then saves the new cluster's kubeconfig. It waits for the
+control plane nodes' networking (Cilium) and, if the cluster has worker
+groups, for a worker to become ready.
+
+On EKS and AKS the cloud runs the control plane and its own network plugin is
+turned off, so clusteraid installs Cilium directly with Helm
+(`installCiliumOnManagedCluster`). Argo CD takes over that install later.
+
+### 4. Set up the main cluster
+
+`SetupCluster` runs again, this time on the main cluster. One difference
+matters: before Sealed Secrets starts there, clusteraid copies the
+management cluster's Sealed Secrets keys into it. The Sealed Secrets in
+kubeaid-config were encrypted for the management cluster, so the main cluster
+needs the same keys to decrypt them.
 
 ### The pivot
 
-After Phase 3, the target cluster hosts its own CAPI controllers and ArgoCD. `clusterctl move` transfers all CAPI custom resources from the K3D management cluster to the target, and the K3D cluster can be disposed.
+Until now the management cluster owns the Cluster API objects. If your laptop
+went away, nothing would manage the main cluster's machines. The pivot moves
+those objects into the main cluster with `clusterctl move`, so the cluster
+manages its own machines from then on.
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
 flowchart LR
-  subgraph B["Before pivot"]
+  subgraph before ["Before the pivot"]
     direction TB
-    mgmt1["K3D mgmt: CAPI · ArgoCD · Cluster CR · Machines"]
-    tgt1["Target: worker nodes · workloads"]
-    mgmt1 -- reconciles --> tgt1
+    b1["<b>Management cluster</b><br/>Cluster API<br/>Cluster objects"]:::cli
+    b2["<b>Main cluster</b><br/>nodes and workloads"]
+    b1 -->|manages| b2
   end
 
-  subgraph A["After pivot"]
+  subgraph after ["After the pivot"]
     direction TB
-    mgmt2["K3D mgmt (disposable)"]
-    tgt2["Target: CAPI · ArgoCD · Cluster CR · Machines · nodes · workloads"]
+    a1["<b>Management cluster</b><br/>empty, can be deleted"]:::muted
+    a2["<b>Main cluster</b><br/>Cluster API, Cluster objects,<br/>nodes and workloads"]:::cli
+    a1 ~~~ a2
   end
 
-  tgt1 -. clusterctl move .-> tgt2
-
-  classDef before fill:#fef3c7,stroke:#d97706,color:#451a03;
-  classDef after fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  class mgmt1,tgt1 before;
-  class mgmt2,tgt2 after;
+  before ==>|"clusterctl move"| after
+  classDef cli fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#1e1b4b
+  classDef muted fill:#f8fafc,stroke:#cbd5e1,color:#64748b
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
+  classDef group fill:transparent,stroke:#94a3b8
+  class before,after group
 ```
 
----
+Before the move, on AWS (not EKS), clusteraid replaces the static
+credentials the Cluster API AWS controller started with: from then on the
+controller uses the control plane nodes' IAM instance profile from the
+CloudFormation stack. EKS has no control plane nodes to take that role, so
+there the controller keeps the credentials. Then it
+waits for every machine to be running, and moves.
 
-## 5. Cloud providers
+A bootstrap that stopped halfway can be run again. clusteraid checks where
+the Cluster API objects are and goes on from there. It stops with an
+explanation when a pivot is half done (the cluster is paused in the main
+cluster, or active in both clusters), or when a cluster that could hold the
+objects doesn't answer. See
+[Recovering from a clusterctl move that didn't finish](../operations/clusterctl-move-recovery.md).
 
-Every provider implements the [`CloudProvider`](../../pkg/cloud/cloud_provider.go) interface. The interface is deliberately small - it only covers operations that differ meaningfully between clouds; provisioning is delegated to ClusterAPI/KubeOne, and addons to ArgoCD.
+### 5. Sync every Argo CD app
+
+clusteraid syncs the `root` app, then Sealed Secrets, the storage driver and
+kube-prometheus, then every other app, and waits until each one is synced.
+For VPN clusters on Hetzner the order is fixed, because each app needs the one
+before it: the cloud controller gives the ingress load balancer an IP, you
+point DNS at it, cert-manager issues certificates, then Keycloak and NetBird
+come up. See [Hetzner VPN cluster](hetzner-hcloud-vpn-cluster.md).
+
+If `cloud.disasterRecovery` is set, clusteraid sets it up before this sync.
+On AWS it creates the two S3 buckets and the IAM roles for Velero and the
+Sealed Secrets backup, then syncs kube2iam, Velero and Sealed Secrets. On
+Azure, Crossplane already created the storage, so it syncs the Workload
+Identity webhook, Velero and Sealed Secrets. Velero runs only on AWS and
+self-managed Azure. The Sealed Secrets key backup runs on Hetzner too. On
+AWS and Hetzner it needs keys for an S3 bucket under `disasterRecovery.sealedSecretsBackups` in
+`secrets.yaml`, and the backups of the Keycloak and NetBird databases need
+keys under `disasterRecovery.databaseBackups`.
+
+After the sync, clusteraid starts the first of each backup the cluster has: a
+Velero backup, the Sealed Secrets keys, and a base backup and a dump of each
+database. A recovery then has something to restore before the first nightly
+run.
+
+### After the apps
+
+These steps only apply to some clusters:
+
+- A managed-Keycloak VPN cluster has its Keycloak and NetBird endpoints
+  checked. See [Keycloak bootstrap](keycloak-bootstrap.md).
+- A cluster that runs the NetBird operator (a VPN cluster, or a workload
+  cluster in the mesh) needs its API key. If `secrets.yaml` doesn't have it,
+  clusteraid asks for it. If you skip the question, clusteraid also skips the
+  next two steps, and the API stays public until you run bootstrap again with
+  the key.
+- A Hetzner bare metal cluster gets a lockdown, which you can decline: a
+  Cilium host firewall policy that limits what the nodes' public IPs accept.
+  clusteraid applies it, then opens a pull request for it in kubeaid-config
+  and leaves the merge to you. Merge it before you sync the `cilium` app:
+  a sync before the merge removes the policy again. `cluster.lockdown: true`
+  applies it without asking, `false` skips it. If it fails, bootstrap goes on
+  and only the log says so.
+- A Hetzner VPN cluster, or one joining a VPN cluster's network, has the
+  control plane load balancer's public interface turned off, last, because it
+  cuts off public access to the API.
+
+Bootstrap ends with a box of next steps: the kubeconfig, the Argo CD
+dashboard, and how to change or upgrade the cluster.
+
+### The whole run
 
 ```mermaid
-classDiagram
-  class CloudProvider {
-    <<interface>>
-    +GetVMSpecs(ctx, vmType) VMSpec
-    +SetupDisasterRecovery(ctx)
-    +UpdateCapiClusterValuesFile(ctx, path, updates)
-    +UpdateMachineTemplate(ctx, client, name, updates)
-  }
-  class AWS
-  class Azure
-  class Hetzner {
-    -hcloudClient
-    -robotClient
-    +InstallOSOnBareMetalServers(ctx)
-    +GenerateStoragePlans(ctx, cfg)
-  }
+sequenceDiagram
+  actor You
+  participant CLI as clusteraid
+  participant Git as kubeaid-config
+  participant Mgmt as Management cluster
+  participant Cloud as Cloud API
+  participant Main as Main cluster
 
-  CloudProvider <|.. AWS
-  CloudProvider <|.. Azure
-  CloudProvider <|.. Hetzner
+  You->>CLI: cluster bootstrap
+  CLI->>Git: check both deploy keys
+
+  rect rgba(99, 102, 241, 0.08)
+    Note over CLI,Mgmt: Management cluster
+    CLI->>Mgmt: start K3D, install Sealed Secrets
+    CLI->>Git: push a branch, open the pull request
+    Git-->>CLI: merged, by the GitHub App or by you
+    CLI->>Mgmt: install Argo CD and Cluster API
+    Mgmt->>Git: read capi-cluster
+  end
+
+  rect rgba(22, 163, 74, 0.08)
+    Note over Mgmt,Main: Main cluster
+    Mgmt->>Cloud: create machines
+    Cloud-->>Main: nodes join
+    CLI->>Main: copy Sealed Secrets keys, install Argo CD
+    CLI->>Main: clusterctl move
+    Main->>Git: Argo CD syncs every app
+  end
+
+  CLI-->>You: kubeconfig and next steps
 ```
 
-Only `aws`, `azure`, `hetzner` and `byoh` (under [`pkg/cloud`](../../pkg/cloud)) implement `CloudProvider`. BareMetal (KubeOne, no CAPI) and Local (the K3D management cluster *is* the main cluster) don't - see their rows in the table below.
+## The pull request workflow
 
-| Provider  | Package                                 | Distinctive work                                           |
-| --------- | --------------------------------------- | ---------------------------------------------------------- |
-| AWS       | [`pkg/cloud/aws`](../../pkg/cloud/aws)     | CloudFormation IAM stack; CAPA provider. `cloud.aws.eks: true` swaps in `AWSManagedControlPlane` - see [§5.1](#51-managed-control-planes-eks--aks) |
-| Azure     | [`pkg/cloud/azure`](../../pkg/cloud/azure) | CrossPlane provisions resource group, VNet, OIDC blob; Workload Identity. `cloud.azure.aks: true` swaps in a CAPZ managed control plane - see [§5.1](#51-managed-control-planes-eks--aks) |
-| Hetzner   | [`pkg/cloud/hetzner`](../../pkg/cloud/hetzner) | Network, VSwitch, NAT GW, failover IP; Robot API for bare-metal OS install and storage plans |
-| BareMetal | embedded in core (KubeOne, deprecated)  | No CAPI; `kubeone apply` runs directly against target hosts, for both bootstrap and Kubernetes version upgrades (see [`upgrade-bare-metal.md`](../operations/upgrade-bare-metal.md)) |
-| BYOH      | [`pkg/cloud/byoh`](../../pkg/cloud/byoh)   | Checks the hosts, installs Platform9's BYOH agent on them over SSH (one `BootstrapKubeconfig` per host), kube-vip VIP; after `clusterctl move`, rehomes every agent to the new cluster (`byohctl rehome`). `cluster sync` adds and removes hosts. See [`byoh-provisioning.md`](./byoh-provisioning.md) |
-| Local     | not applicable                          | The K3D management cluster *is* the main cluster            |
+clusteraid doesn't push to kubeaid-config's default branch unless you pass
+`--skip-pr-workflow`, or the repository is empty and needs a first commit. When it has changes to push, it:
 
-### 5.1 Managed control planes (EKS / AKS)
+1. Commits them to the cluster's branch for that command, such as
+   `kubeaid-<folder>-setup` for bootstrap or `kubeaid-<folder>-upgrade`, and
+   pushes it over SSH, with the push key or your SSH agent. A rerun adds to the
+   same branch, so an open pull request is reused. If someone else made the last
+   commit there, clusteraid asks before it replaces their changes.
+2. On github.com, opens the pull request as the clusteraid GitHub App and
+   merges it, with a merge commit, or a squash merge when the repository allows
+   no merge commits.
+3. Otherwise, prints a link to the pull request, or to open one, and waits:
+   merge it, then press ENTER. Each ENTER fetches the default branch once, so
+   a YubiKey asks for one touch per press, not one every few seconds.
+4. Carries on once its change is on the default branch.
 
-Setting `cloud.aws.eks: true` or `cloud.azure.aks: true` in `general.yaml` swaps the self-managed `KubeadmControlPlane` for the cloud's managed control plane - CAPA's `AWSManagedControlPlane` (EKS) or CAPZ's managed control plane (AKS). Workers stay self-managed MachineDeployments on AWS, and become `AzureManagedMachinePool` agent pools on AKS. Both flavours are guarded by `config.ManagedControlPlaneEnabled()` and cross-field validation in `pkg/config/parser/validate.go` (`validateAWSConfig` / `validateAzureConfig`).
+It falls back to the link when the repository isn't on github.com,
+`git.disableGitHubApp: true` is set, the build has no GitHub App, or the run
+has no GitHub login. It also does when GitHub won't merge yet, for example
+when the branch needs a review: GitHub's reason is shown above the link.
 
-Managed clusters have no control-plane Nodes and no `KubeadmControlPlane` postKubeadm hook, so the cloud's default CNI is disabled (EKS: `AWSManagedControlPlane.spec.vpcCni.disable`; AKS: `networkPlugin: "none"`) and `installCiliumOnManagedCluster` (in [`pkg/core/bootstrap_cluster.go`](../../pkg/core/bootstrap_cluster.go)) Helm-installs Cilium directly against the just-provisioned cluster - the `cilium` ArgoCD App adopts the same manifests once the main cluster's ArgoCD is up.
+Merge with a merge commit if you can. A squash or rebase merge also works: it
+puts new commits on the default branch, so the pushed commit never shows up
+there, and clusteraid then counts the branch as merged when every file the
+commit changed has the same content on the default branch. That fails if
+someone changed those files on the default branch since.
 
-`cluster bootstrap` and `cluster delete` are fully supported on managed control planes. `cluster upgrade` is guarded off, and so is rebuilding an AKS cluster with `cluster recover`, because AKS has no backups yet (EKS can be rebuilt, and both can restore databases in place): on a managed cluster, "upgrade" is just a GitOps bump of `global.kubernetes.version` (the cloud manages the control-plane version), not the `KubeadmControlPlane`/MachineTemplate recreate-and-replace `cluster upgrade` performs for self-managed clusters.
+The GitHub login is a device code you enter at `github.com/login/device`, the
+first time a run needs it. The token stays in memory and ends with the run.
+`config generate` uses it to pick or create the repository and to add both
+deploy keys, and its last question, "Bootstrap the cluster now?", reuses it.
+A bootstrap you start later asks for a new code. On GitLab, Gitea or another
+server you add the deploy keys by hand. See
+[GitHub App login](github-app-login.md).
 
----
+Every change is in kubeaid-config's history. To review each one before
+it reaches a cluster, require a review on the default branch: the app then
+leaves the merge to you. Bootstrap, `cluster upgrade`, `cluster sync`,
+`cluster recover` and `devenv create` all work this way. The Hetzner bare
+metal lockdown opens its pull request but doesn't merge it, so you review the
+firewall change first.
 
-## 6. Configuration system
+A bootstrap can open more than one pull request: one when it sets up the
+management cluster, and another when the main cluster's setup changes files.
+Self-managed Azure adds one, because some values are only known once Crossplane
+has created the infrastructure.
+A run that changes nothing commits nothing.
 
-Two YAML files drive everything: `general.yaml` (shape of the cluster) and `secrets.yaml` (API tokens, SSH keys). They are parsed, defaults are filled in, the result is validated, and the parsed structs become globals for the rest of the run.
+## Providers
+
+The provider is set by which block is present under `cloud` in
+`general.yaml`. Each one creates the cluster differently.
+
+| Provider | Creates the cluster with | Management cluster | Pivot |
+|---|---|---|---|
+| AWS | Cluster API (CAPA), EC2 instances | Yes | Yes |
+| AWS with `eks: true` | Cluster API (CAPA), EKS control plane | Yes | Yes |
+| Azure | Cluster API (CAPZ) and Crossplane | Yes | Yes |
+| Azure with `aks: true` | Cluster API (CAPZ), AKS control plane | Yes | Yes |
+| Hetzner | Cluster API (CAPH), on HCloud, bare metal or both | Yes | Yes |
+| BYOH (experimental) | Cluster API (Platform9 BYOH) on Ubuntu servers you already have | Yes | Optional |
+| Bare metal (deprecated) | KubeOne, over SSH | No | No |
+| Local (`local-k3d`) | K3D on your machine | It's your cluster | No |
+| Local with `distribution: k0s` (`local-k0s`) | k0sctl, which installs k0s on this Linux machine | No | No |
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart TD
-  g["general.yaml"] --> merge
-  s["secrets.yaml"] --> merge
-  env["env vars / flags"] --> merge
-  merge["merge into structs (pkg/config)"] --> defaults
-  defaults["apply struct-tag defaults"] --> validate
-  validate["validate (go-playground/validator)"] --> hydrate
-  hydrate["cross-field hydration"] --> globals[("Parsed{General,Secrets}Config")]
+flowchart TB
+  subgraph capi ["AWS, Azure, Hetzner, BYOH"]
+    direction LR
+    c1["Management cluster<br/>K3D"] -->|"Cluster API creates it,<br/>then pivots"| c2["Main cluster"]:::good
+  end
 
-  classDef in fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef step fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef out fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  class g,s,env in;
-  class merge,defaults,validate,hydrate step;
-  class globals out;
+  subgraph kubeone ["Bare metal"]
+    direction LR
+    k1["clusteraid"]:::cli -->|"kubeone apply<br/>over SSH"| k2["Main cluster<br/>on your servers"]:::good
+  end
+
+  subgraph local ["Local"]
+    direction LR
+    l1["clusteraid"]:::cli -->|starts| l2["K3D cluster,<br/>which is the main cluster"]:::good
+    l1 -->|"k0sctl installs"| l3["k0s on this Linux machine,<br/>which is the main cluster"]:::good
+  end
+
+  capi ~~~ kubeone ~~~ local
+  classDef cli fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#1e1b4b
+  classDef good fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#052e16
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
+  classDef group fill:transparent,stroke:#94a3b8
+  class capi,kubeone,local group
 ```
 
-**Key files:**
+Code for each provider lives under [`pkg/cloud`](../../pkg/cloud). AWS, Azure,
+Hetzner and BYOH implement the
+[`CloudProvider`](../../pkg/cloud/cloud_provider.go) interface, which covers
+the few things that differ per cloud: VM sizes, disaster recovery setup, and
+changing the Cluster API values and machine templates during an upgrade.
+Bare metal and Local don't use Cluster API, so they don't implement it.
 
-- [pkg/config/general.go](../../pkg/config/general.go) - `GeneralConfig` struct tree.
-- [pkg/config/secrets.go](../../pkg/config/secrets.go) - `SecretsConfig` struct tree.
-- [pkg/config/parser/](../../pkg/config/parser) - orchestrates parse → defaults → validate → hydrate (`parse.go`, `validate.go`, …).
+### EKS and AKS
 
-### 6.1 AWS credential resolution
+With `cloud.aws.eks: true` or `cloud.azure.aks: true`, the cloud runs the
+control plane instead of kubeadm. Workers stay self-managed machine
+deployments on EKS and become AKS agent pools. The cloud's own network plugin
+is turned off and clusteraid installs Cilium, as described in
+[step 3](#3-provision-the-main-cluster).
 
-`secrets.yaml` can name a `~/.aws` profile instead of carrying keys, so a machine that manages several AWS accounts does not have to have its `~/.aws/config` rewritten per cluster:
+`cluster upgrade` refuses managed control planes: you upgrade them by changing
+`global.kubernetes.version` in `k8s/<cluster>/argocd-apps/values-capi-cluster.yaml`
+and merging it, then syncing the `capi-cluster` app. AWS or Azure does the rest.
+
+`cluster recover` can rebuild an EKS cluster. It can't rebuild an AKS one,
+because clusteraid can't set up backups there yet. On both it can restore the
+databases of a running cluster.
+
+In the code, `config.ManagedControlPlaneEnabled()` picks the managed paths,
+and `validateAWSEKSConfig` and `validateAzureAKSConfig` in
+[`validate.go`](../../pkg/config/parser/validate.go) reject fields that don't
+apply to them.
+
+### Hetzner
+
+Hetzner has three modes: `hcloud` (cloud servers), `bare-metal` (dedicated
+servers through the Robot API) and `hybrid` (control plane on HCloud, workers
+on bare metal). It can also build a VPN cluster, which runs Keycloak and a
+NetBird mesh that other clusters join. These are covered in
+[Hetzner VPN cluster](hetzner-hcloud-vpn-cluster.md),
+[NetBird VPN architecture](netbird-vpn-architecture.md) and
+[Hetzner bare metal network surface](hetzner-bare-metal-network-surface.md).
+
+### BYOH
+
+BYOH (bring your own host) uses Ubuntu servers you already run. clusteraid
+checks the hosts over SSH, installs Platform9's BYOH agent on each one, and
+Cluster API turns them into nodes. After the pivot, clusteraid points every
+agent at the main cluster. With `--skip-clusterctl-move`, the agents keep
+talking to the management cluster, so your machine has to stay up.
+`cluster sync` adds and removes hosts. See
+[BYOH provisioning](byoh-provisioning.md).
+
+### Bare metal (KubeOne)
+
+clusteraid renders a KubeOne manifest and runs `kubeone apply` against your
+servers over SSH. There's no management cluster and no Cluster API. This
+provider is deprecated and stays on Kubernetes 1.35 and 1.36. See
+[Upgrading bare metal](../operations/upgrade-bare-metal.md).
+
+### Local
+
+Local has no Cluster API and no pivot. The cluster it creates is your
+cluster, with Sealed Secrets and Argo CD like any other. `config generate`
+offers it in two ways:
+
+- `local-k3d`: the K3D cluster clusteraid starts is your cluster. It runs the
+  K3s image clusteraid carries for the Kubernetes version you chose. See
+  [Local K3D](../setup/local-k3d.md).
+- `local-k0s`, on Linux only, writes `distribution: k0s` under `cloud.local`.
+  clusteraid installs k0s on the machine it runs on with the built-in k0sctl,
+  as a service that starts with the machine, with no Docker and no K3D. It
+  needs sudo, and Docker only to build kube-prometheus. A new install stops
+  when a kernel update removed the running kernel's modules and the machine
+  wasn't rebooted. `cluster upgrade` upgrades k0s in place, one minor
+  version at a time, and `cluster delete` removes it from the machine. See
+  [Local k0s](../setup/local-k0s.md) and
+  [`local_k0s.go`](../../pkg/core/local_k0s.go).
+
+## Configuration
+
+Two files describe a cluster:
+
+- `general.yaml` holds everything that isn't secret: the provider, sizes,
+  versions, Git URLs.
+- `secrets.yaml` holds the cloud credentials and other secrets. It stays on
+  your machine. What the cluster needs from it goes into kubeaid-config as
+  Sealed Secrets.
+
+`config generate` writes both from your answers. Every field is described in
+the [config reference](../reference/config-reference.md).
+
+```mermaid
+flowchart LR
+  g["general.yaml"]:::repo --> read
+  s["secrets.yaml"]:::repo --> read
+  read["Read"] --> defaults["Fill defaults"] --> derive["Derive values"] --> validate["Validate"]
+  validate --> parsed["Parsed config,<br/>used by every command"]:::good
+  classDef repo fill:#fffbeb,stroke:#d97706,color:#451a03
+  classDef good fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#052e16
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
+```
+
+The parser lives in [`pkg/config/parser`](../../pkg/config/parser). The
+parsed configs are package-level globals that the rest of the run reads. A
+config that fails validation stops every command, not only bootstrap, so a
+broken file is caught before anything is created.
+
+`general.yaml` has these sections:
+
+| Section | Contents |
+|---|---|
+| `git` | How clusteraid reaches Git: SSH username, push key or SSH agent, known hosts, CA bundle, and `disableGitHubApp` |
+| `forkURLs` | The KubeAid repository and version to install, and your kubeaid-config repository and the folder in it |
+| `cluster` | Name, Kubernetes version, cluster type, Argo CD deploy key, NetBird, Keycloak, security apps |
+| `cloud` | Exactly one provider block (`aws`, `azure`, `hetzner`, `byoh`, `bare-metal` or `local`), plus `disasterRecovery` |
+| `kubePrometheus` | The kube-prometheus version and Grafana URL |
+| `kubeaidStoragectl` | The `kubeaid-storagectl` release bare metal servers download |
+| `obmondo` | Obmondo support: customer ID, monitoring, client certificate |
+
+### AWS credentials
+
+`secrets.yaml` can name a profile from `~/.aws` instead of carrying keys, so
+one machine can manage clusters in several AWS accounts:
 
 ```yaml
 aws:
   profile: acme-prod
 ```
 
-Resolution order, in `hydrateAWSCredentials` ([`pkg/config/parser/parse.go`](../../pkg/config/parser/parse.go)):
+Keys written in `secrets.yaml` win over the profile. Without either, the AWS
+SDK's usual lookup applies (`AWS_PROFILE`, the `[default]` profile, an instance
+role). Every AWS client in clusteraid is built with the chosen profile, and
+`AWS_PROFILE` is exported too, so the embedded `clusterawsadm` reads the same
+one. The lookup is `hydrateAWSCredentials` in
+[`parse.go`](../../pkg/config/parser/parse.go).
 
-1. `accessKeyID` / `secretAccessKey` / `sessionToken` spelled out in `secrets.yaml` win outright.
-2. Otherwise the credentials are read from `aws.profile` in `~/.aws`.
-3. With neither, the SDK's own default resolution applies (`AWS_PROFILE`, `[default]`, instance role, …).
+`clusterawsadm` still gets its credentials from the static keys exported next
+to `AWS_PROFILE`: in the AWS SDK, `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` win over an `AWS_PROFILE` environment variable. Only a
+profile set in code (`WithSharedConfigProfile`, in `LoadSDKConfig` in
+[`aws.go`](../../pkg/cloud/aws/aws.go)) wins over them.
 
-`config generate` fills `aws.profile` in: it lists the profiles across `~/.aws/config` and `~/.aws/credentials` and, when there is more than one, asks which account this cluster belongs to (with "enter credentials manually" as the way out). A lone profile that isn't `default` is recorded too, since the SDK would otherwise look for a `[default]` section that doesn't exist.
+`config generate` asks which profile to use when `~/.aws` has more than one.
+A single profile is recorded without asking, unless it's `default`. With no
+profile, or when you choose to type keys, it fills the inputs from
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` for you to
+confirm, because environment variables are gone in the next shell and later
+runs need the keys in `secrets.yaml`. A config never holds both a profile and
+keys: the keys would win, and the profile would be misleading.
 
-When there is no profile to use — no `~/.aws`, or the operator chose to type keys in — the credential inputs are seeded from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, blanks only, so values recovered from an existing `secrets.yaml` still win. They are prefilled rather than accepted silently because environment variables last one shell session while `cluster bootstrap` needs the credentials on every later run, so they have to be confirmed into `secrets.yaml`. A config never ends up carrying both a profile and keys: the keys would win at bootstrap, making the profile a lie.
+## What clusteraid writes to kubeaid-config
 
-Every AWS SDK client is built through `awsCloudProvider.LoadSDKConfig` ([`pkg/cloud/aws/aws.go`](../../pkg/cloud/aws/aws.go)), which pins the selected profile via `WithSharedConfigProfile`. `SetAWSSpecificEnvs` also exports `AWS_PROFILE`, so the embedded `clusterawsadm` commands — which build their own SDK config — read the same profile's shared config as the rest of the run, and a stale profile inherited from the operator's shell is cleared.
+clusteraid renders Go templates from
+[`pkg/core/templates`](../../pkg/core/templates) with the parsed config, and
+writes the result to `k8s/<cluster>/` in your kubeaid-config clone (the
+folder name is `forkURLs.kubeaidConfig.directory`, which defaults to the
+cluster name). Only that folder is touched, so one repository can hold many
+clusters.
 
-Their *credentials* come from the static keys exported alongside it. Worth knowing when reasoning about this: an `AWS_PROFILE` env var does **not** outrank `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`. `resolveCredentialChain` only takes the profile branch when the profile was set programmatically (it inspects the `LoadOptions`, not the `EnvConfig`), so env-var credentials win over an env-var profile — but lose to `WithSharedConfigProfile`.
-
-**Top-level `GeneralConfig` fields:**
-
-| Field            | Purpose                                                       |
-| ---------------- | ------------------------------------------------------------- |
-| `Git`            | KubeAid Config repo URL, branch, credentials reference        |
-| `Cluster`        | Name, Kubernetes version, pod/service CIDRs, feature flags    |
-| `Cloud`          | Discriminated union: exactly one of `aws`/`azure`/`hetzner`/`bareMetal`/`local` |
-| `Forks`          | The KubeAid repo (Obmondo's or a fork) and your own KubeAid Config repo |
-| `MonitoringSetup`| KubePrometheus, Grafana, alerting config                      |
-| `DisasterRecovery`| Velero backup target (S3/Azure Blob)                         |
-
-### Why a two-file split?
-
-`general.yaml` is expected to land in Git (the KubeAid Config repo itself). `secrets.yaml` stays on the operator's machine and is referenced via Sealed Secrets inside the cluster.
-
----
-
-## 7. Template engine
-
-Go templates live in two trees. [`pkg/core/templates`](../../pkg/core/templates) embeds every KubeAid Config manifest (CAPI cluster, ArgoCD apps, Sealed Secrets, KubeOne) - rendered with `ParsedGeneralConfig` as their data context and written into the local clone of the KubeAid Config repo (under `/tmp/kubeaid-core/`), from where they are committed and pushed. [`pkg/render/templates`](../../pkg/render/templates) embeds just `general.yaml.tmpl` and `secrets.yaml.tmpl` - rendered by `config generate` from the interactive prompt's answers.
-
-```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart LR
-  embed[("embed.FS: pkg/core/templates/*.yaml")] --> render
-  cfg["ParsedGeneralConfig"] --> render
-  render["text/template render"] --> files["kubeaid-config clone: k8s/<cluster>/*.yaml"]
-  files --> commit["git add / commit / push"]
-  commit --> repo[("KubeAid Config repo")]
-  repo -- "ArgoCD sync" --> cluster["Target cluster"]
-
-  classDef src fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef mid fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef out fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  class embed,cfg src;
-  class render,files,commit mid;
-  class repo,cluster out;
+```text
+k8s/<cluster>/
+├── clusteraid.general.yaml     your general.yaml, the source the rest is rendered from
+├── argocd-apps/
+│   ├── Chart.yaml
+│   ├── templates/               one Argo CD Application per app, plus root
+│   └── values-<app>.yaml        values for each app's KubeAid chart
+├── sealed-secrets/<namespace>/  encrypted secrets: cloud credentials, repo keys, ...
+├── k8s-configs/                 plain manifests: namespaces, CoreDNS, Argo CD TLS
+├── infrastructure/              Crossplane resources (Azure)
+├── kubeone/                     the KubeOne manifest (bare metal)
+├── <cluster>-vars.jsonnet       settings for the kube-prometheus build
+└── kube-prometheus/             manifests built by KubeAid's build script, run in Docker
 ```
 
-**Template categories:**
+Every cluster gets `root`, `argocd`, `sealed-secrets`, `secrets` and
+`cert-manager`, and `kube-prometheus` unless you pass
+`--skip-monitoring-setup`. The provider adds its own apps:
 
-| Category             | Example output path                                       | Purpose                                |
-| -------------------- | --------------------------------------------------------- | -------------------------------------- |
-| CAPI cluster         | `argocd-apps/capi-cluster/values.yaml`                    | Cluster CR, control-plane, node groups |
-| ArgoCD apps          | `argocd-apps/<addon>/Chart.yaml`, `values.yaml`           | One directory per addon                |
-| Root app             | `argocd-apps/root/templates/*.yaml`                       | App-of-apps manifest                   |
-| Sealed Secrets       | `sealed-secrets/*.yaml`                                   | Encrypted secret material              |
-| KubeOne (bare metal) | `kubeone.yaml`                                            | Direct install manifest                |
+| Provider | Apps |
+|---|---|
+| AWS, Azure, Hetzner and BYOH | `cilium`, `cluster-api-operator`, `capi-cluster`, plus the rows below |
+| AWS | `ccm-aws`, `cluster-autoscaler`, `snapshot-controller`. No CSI driver: add one before you create volumes |
+| AWS with `eks: true` | `aws-ebs-csi-driver`, `cluster-autoscaler`, `snapshot-controller` |
+| Azure | `crossplane`, `crossplane-provider`, `infrastructure`, `ccm-azure`, `azuredisk-csi-driver`, `azure-workload-identity-webhook`, `cluster-autoscaler`, `snapshot-controller` |
+| Azure with `aks: true` | None |
+| Hetzner `hcloud` | `ccm-hcloud`, `hcloud-csi-driver`, `cluster-autoscaler` |
+| Hetzner `bare-metal` | `ccm-hetzner`, `kubelet-csr-approver`; `rook-ceph` and `snapshot-controller` with enough bare metal workers; `hetzner-robot` when the control plane has a failover IP |
+| Hetzner `hybrid` | Both of the rows above |
+| BYOH | `localpv-provisioner` |
+| Bare metal (KubeOne) | `cilium`, `localpv-provisioner` |
+| Local | K3D: none. k0s: `localpv-provisioner` |
 
-Rendering is deterministic: re-running `bootstrap` on the same config regenerates the same files byte-for-byte, which makes the PR workflow reviewable.
+Options add more:
 
----
+| Option | Apps |
+|---|---|
+| `cloud.disasterRecovery` | AWS: `velero`, `kube2iam`, `k8s-configs`. Azure: `velero` |
+| A VPN cluster (`cluster.type: vpn`) | `traefik`, `cloudnative-pg`, `netbird`, `netbird-operator`; `traefik-internal` once there's a NetBird API key; `keycloakx` when clusteraid manages Keycloak; `hcloud-fip-controller` with more than one control plane node |
+| A workload cluster with `cluster.netbird.dns` | `netbird-operator` |
+| `cluster.security.vulnerabilityScanning` | `trivy-operator`, `version-checker` |
+| `cluster.security.runtimeDetection` | `tetragon` |
+| `obmondo.monitoring` | `kubeaid-agent` |
+| A Git CA bundle, or a hostname for an HCloud control plane load balancer that clusteraid creates | `k8s-configs` |
 
-## 8. GitOps with ArgoCD
+The lists are in [`pkg/constants/templates.go`](../../pkg/constants/templates.go),
+and `getEmbeddedNonSecretTemplateNames` in
+[`templates.go`](../../pkg/core/templates.go) picks from them.
 
-KubeAid uses the **app-of-apps** pattern. A single "root" ArgoCD Application manages many child Applications, each representing one addon.
+Argo CD reads this folder through one app, `root`. `root` creates an
+Application for every app, and each Application installs its chart from the
+pinned KubeAid version with its `values-<app>.yaml`.
 
 ```mermaid
 %%{init: {'flowchart': {'htmlLabels': false}}}%%
@@ -575,188 +845,155 @@ flowchart LR
   class cilium,capiop,capi,prom,k8scfg,ccmaws,ebs,kube2iam,ccmazure,azdisk,azwi,xp,xpprov,infra,ccmhcloud,ccmhetzner,hcsi,robot,fip,csrapprover,autoscaler,snap,velero,rook,localpv,agent,trivy,vchecker,tetragon,traefik,traefikint,cnpg,keycloak,netbird,nbop optional;
 ```
 
-Solid apps run on every cluster. Dashed ones depend on the provider or the config. Bare metal, BYOH and Local add no apps of their own.
+Solid apps run on every cluster. Dashed ones depend on the provider or your
+options, as in the tables above.
 
-**Why app-of-apps?** Operators only hand ArgoCD one manifest (`root`); every other addon is reconciled transitively. Enabling or disabling an addon is a one-line flip in `general.yaml`.
+Running bootstrap again re-renders the folder. Plain files only change when
+their content does. Sealed Secrets are encrypted with a random nonce, so the
+same secret encrypts differently every time; clusteraid stores a hash of the
+plaintext and the controller's certificate in each file and leaves the file
+alone while the hash matches. A
+re-run with no config changes produces an empty diff.
 
-**Related code:**
+## Secrets and cloud access
 
-- [pkg/utils/kubernetes/argo.go](../../pkg/utils/kubernetes/argo.go) - ArgoCD install, client, sync helpers.
-- [pkg/constants/constants.go](../../pkg/constants/constants.go) - `ArgoCDApp*` names.
-- [pkg/core/setup_cluster.go](../../pkg/core/setup_cluster.go) - the sync orchestration.
-
----
-
-## 9. Secrets & identity flow
-
-One of the most important architectural properties of ClusterAid is that **no long-lived secret is ever committed to Git**. There are two parallel flows: user-provided secrets (API tokens, SSH keys, registry creds) go through Sealed Secrets; cloud access for in-cluster controllers goes through provider-native identity (Workload Identity on Azure, kube2iam-brokered IAM roles on AWS, Basic Auth on Hetzner Robot). Both flows converge at the target cluster without leaving plaintext material in the KubeAid Config repo.
+No secret is committed to kubeaid-config in plain text. Secrets reach the
+cluster in one of two ways.
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
 flowchart LR
-  subgraph OP["Operator machine"]
-    sy["secrets.yaml (plaintext, local)"]
-    env["env / flags: AWS · HCloud · Robot"]
+  subgraph you ["Your machine"]
+    s["secrets.yaml"]
+  end
+  subgraph git ["kubeaid-config"]
+    ss[("SealedSecret<br/>encrypted")]:::repo
+  end
+  subgraph cluster ["Cluster"]
+    direction LR
+    ctrl["Sealed Secrets controller<br/>holds the private key"]:::cli
+    secret["Secret"]:::good
+    ctrl -->|decrypts| secret
   end
 
-  subgraph CORE["kubeaid-core (in-process)"]
-    parse["pkg/config → ParsedSecretsConfig"]
-    render["pkg/core/templates → SealedSecret CRs"]
-    kubeseal["kubeseal (via controller pubkey)"]
-  end
-
-  subgraph REPO["KubeAid Config (Git)"]
-    ss["SealedSecret CRs (ciphertext only)"]
-  end
-
-  subgraph TGT["Target cluster"]
-    ssc["sealed-secrets controller"]
-    k8s["native Secret (in namespace)"]
-    wi["Workload Identity / kube2iam / Robot auth"]
-  end
-
-  sy --> parse
-  env --> parse
-  parse --> render --> kubeseal --> ss
-  ss --> ssc --> k8s
-  parse -. "cloud creds (in-memory only)" .-> wi
-
-  classDef op fill:#eef2ff,stroke:#4f46e5,color:#1e1b4b;
-  classDef engine fill:#ecfeff,stroke:#0891b2,color:#083344;
-  classDef git fill:#fef3c7,stroke:#d97706,color:#451a03;
-  classDef cluster fill:#dcfce7,stroke:#16a34a,color:#052e16;
-  class sy,env op;
-  class parse,render,kubeseal engine;
-  class ss git;
-  class ssc,k8s,wi cluster;
+  s -->|"clusteraid encrypts<br/>with the public key"| ss
+  ss -->|"Argo CD applies"| ctrl
+  classDef cli fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#1e1b4b
+  classDef repo fill:#fffbeb,stroke:#d97706,color:#451a03
+  classDef good fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#052e16
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
+  classDef group fill:transparent,stroke:#94a3b8
+  class you,git,cluster group
 ```
 
-**Two-plane model:**
+The first way is Sealed Secrets. clusteraid fetches the Sealed Secrets
+controller's public certificate from the cluster and encrypts each secret with
+it, using the `kubeseal` Go library. The encrypted files go into
+kubeaid-config, and only the controller holding the private key can decrypt
+them. The repository can be shared with anyone who should see the cluster's
+configuration without exposing a credential.
 
-| Plane               | Source                          | Transit                                   | At rest in cluster         |
-| ------------------- | ------------------------------- | ----------------------------------------- | -------------------------- |
-| User secrets        | `secrets.yaml` on operator host | Encrypted by `kubeseal` → Git → ArgoCD    | `Secret` decrypted by controller |
-| Cloud identity (AWS) | CLI flags / env                | Used to bootstrap the CloudFormation IAM stack; then CAPA instance profiles + kube2iam take over | IAM role assumed via kube2iam pod annotation |
-| Cloud identity (Azure) | CLI flags / env              | Used to create CrossPlane + UAMI; then Workload Identity | Federated token, no secret stored |
-| Cloud identity (Hetzner) | `ROBOT_USER`/`ROBOT_PASSWORD` + `HCLOUD_TOKEN` | Mounted into kubeaid-core; wired to `hetzner-robot` addon via SealedSecret | Controller reads SealedSecret |
+The second way is the cloud's own identity, for controllers that call the
+cloud API:
 
-**Why this matters:**
+| Provider | How in-cluster controllers reach the cloud |
+|---|---|
+| AWS | Cluster API uses the IAM role from the CloudFormation stack: before the pivot, bootstrap switches it over from the static keys it started with (not on EKS). With disaster recovery on, kube2iam gives Velero an IAM role for its S3 bucket. |
+| Azure | Workload Identity: Crossplane creates a storage account that serves the OIDC issuer documents, and pods get federated tokens instead of a stored secret. |
+| Hetzner | The HCloud token and Robot credentials are Sealed Secrets. The cloud controller's credentials Secret is also applied directly during bootstrap, so the controller can start before Sealed Secrets runs. |
 
-- **Git repo is safe to share.** The KubeAid Config repo contains only manifests and ciphertext; operators can open PRs, grant team-wide read access, or mirror it publicly without leaking credentials.
-- **Rotation is surgical.** Rotating a cloud credential means editing `secrets.yaml` and re-running `bootstrap` (or a dedicated rotation command). The sealed-secrets controller's keypair is the only long-lived secret, and it is backed up by the `backup-sealed-secrets` CronJob.
-- **Disaster recovery preserves identity.** Velero backs up the sealed-secrets controller's private key; a recovered cluster can decrypt the same SealedSecret manifests from Git without operator intervention.
----
+The Sealed Secrets private key is the one long-lived secret in the cluster.
+KubeAid's controller runs as `sealed-secrets-controller` in the
+`sealed-secrets` namespace. With `cloud.disasterRecovery` set, and keys for
+the bucket under `disasterRecovery.sealedSecretsBackups` in `secrets.yaml` (on
+Azure, the storage account is enough), a CronJob backs the key up to a bucket,
+so a recovered cluster can decrypt the same files from Git.
 
-## 10. Cluster lifecycle
+To rotate a cloud credential, change it in `secrets.yaml` and run
+`cluster bootstrap` again. It seals the changed files again, pushes them
+through a pull request, and Argo CD updates the Secrets. Pods that read a
+Secret as an environment variable need a restart to see the new value.
 
-Every lifecycle command has its own entry point under [pkg/core](../../pkg/core). The commands share configuration parsing, template rendering, and ArgoCD sync; they differ in which subset of phases they run.
+Git access is separate. Argo CD reads kubeaid-config with its read-only deploy
+key, stored in the cluster as a Sealed Secret. clusteraid pushes with a
+second key, or your SSH agent, that never leaves your machine.
 
-| Command                  | Entry point                                                     | What it does                                         |
-| ------------------------ | --------------------------------------------------------------- | ---------------------------------------------------- |
-| `cluster bootstrap`      | [bootstrap_cluster.go](../../pkg/core/bootstrap_cluster.go)        | Four-phase provision (see §4)                        |
-| `cluster upgrade`        | [upgrade_cluster.go](../../pkg/core/upgrade_cluster.go)            | Bump K8s version: update values file, recreate MachineTemplates, rolling replace. Refused on EKS/AKS - see [§5.1](#51-managed-control-planes-eks--aks) |
-| `cluster test`           | [test_cluster.go](../../pkg/core/test_cluster.go)                  | Smoke-test a provisioned cluster (Cilium, DNS, storage) |
-| `cluster delete`         | [delete_cluster.go](../../pkg/core/delete_cluster.go)              | Delete Cluster CR, wait for CAPI cleanup, tear down infra |
-| `cluster recover`        | [recover_cluster.go](../../pkg/core/recover_cluster.go)            | Rebuild the cluster from its backups: the sealed-secrets keys, then each Postgres database to a point in time or empty, as the operator picks, then the Velero volumes on AWS and Azure. AWS, EKS, Azure and Hetzner, where bare-metal servers are wiped and installed again; not AKS, which has no backups yet. Or, on a running cluster, restore only the databases the operator picks ([recover_in_place.go](../../pkg/core/recover_in_place.go)) |
+## Commands after bootstrap
 
-The shared primitives - create dev env, setup cluster, setup KubeAid Config - live alongside them ([create_dev_env.go](../../pkg/core/create_dev_env.go), [setup_cluster.go](../../pkg/core/setup_cluster.go), [setup_kubeaid_config.go](../../pkg/core/setup_kubeaid_config.go)).
+Each command has its own entry point in [`pkg/core`](../../pkg/core), and they
+share the config parsing, rendering and Argo CD code.
 
----
+| Command | What it does |
+|---|---|
+| `config generate` | Asks the setup questions and writes `general.yaml` and `secrets.yaml`. On GitHub it logs in as the clusteraid GitHub App, lets you pick or create the repository, and adds both deploy keys. It ends by offering to bootstrap now |
+| `config check` | Runs the checks bootstrap runs before it creates anything: config validation, Docker, both deploy keys, and the BYOH hosts. Changes nothing, and exits non-zero on a failure, so it works in CI |
+| `cluster bootstrap` | Creates the cluster, as described above |
+| `cluster upgrade` | Changes the Kubernetes version: updates `values-capi-cluster.yaml` through the PR workflow, then replaces the control plane and each node group in turn. Bare metal upgrades with KubeOne, BYOH reinstalls one host at a time, and Local k0s upgrades k0s in place. Not for Local K3D, EKS or AKS |
+| `cluster sync` | Brings a bare metal or BYOH cluster in line with `general.yaml` without a version change, for example adding hosts |
+| `cluster recover` | [Rebuilds the cluster from its backups](../operations/rebuild-a-cluster.md): the Sealed Secrets keys, then each Postgres database to a point in time or empty, as you pick, other databases from their newest dump, and on AWS and Azure the volumes from Velero. It commits the recovery settings to kubeaid-config first, and puts them back to normal once the apps are up. AWS, EKS, Azure and Hetzner, where bare metal servers are wiped and installed again; not AKS. With `--kind` it can also restore [a lost control plane](../operations/recover-control-plane.md) or databases in place, or run [a drill](../operations/recovery-drill.md) |
+| `cluster status` | Shows the nodes, the Argo CD apps that aren't synced or healthy, cert-manager certificates and when they expire, and the kubeconfig path |
+| `cluster test` | Runs Cilium connectivity tests against the cluster, with `cilium-cli` |
+| `cluster delete main` | Deletes a Cluster API cluster and waits for its cloud resources to go. After a pivot it first moves Cluster API back into K3D. On Local k0s it removes k0s from the machine |
+| `cluster delete management` | Deletes the K3D cluster (for Local, your cluster). On Local k0s it removes k0s from the machine |
+| `devenv create` | Creates only the management cluster |
+| `backup status` | Shows the state of the CNPG and Velero backups |
+| `version` | Prints the version |
 
-## 11. Codebase map
+## Code map
+
+To build clusteraid and try a change, see [DEVELOPMENT.md](../development/DEVELOPMENT.md).
 
 ```text
-clusteraid/
-├── cmd/
-│   ├── clusteraid/         # Binary entry point (embeds kubeaid-core root)
-│   ├── kubeaid-core/        # Engine: Cobra command tree, compiled into clusteraid
-│   └── kubeaid-storagectl/  # Bare-metal storage plan executor
-├── pkg/
-│   ├── core/                # Lifecycle orchestration (bootstrap, upgrade, delete…)
-│   │   └── templates/       # embed.FS: KubeAid Config manifests (CAPI, ArgoCD apps, Sealed Secrets, KubeOne)
-│   ├── cloud/
-│   │   ├── aws/             # IAM, CAPA wiring
-│   │   ├── azure/           # CrossPlane, OIDC, Workload Identity
-│   │   ├── hetzner/         # Network, VSwitch, Robot API, storage plans
-│   │   └── cloud_provider.go
-│   ├── config/
-│   │   ├── parser/          # parse → defaults → validate → hydrate
-│   │   └── ...              # GeneralConfig, SecretsConfig
-│   ├── render/
-│   │   └── templates/       # embed.FS: general.yaml.tmpl, secrets.yaml.tmpl (config generate)
-│   ├── constants/           # Shared names, env vars, flag names, timeouts
-│   ├── globals/             # Process-wide state (parsed configs, CP instance)
-│   └── utils/
-│       ├── assert/          # Fail-fast helpers (os.Exit on error)
-│       ├── git/             # Clone, commit, PR
-│       ├── commandexecutor/ # Run external CLIs (kubeone, clusterctl, helm)
-│       ├── kubernetes/      # Client factories, apply, wait, argo.go (ArgoCD), clusterapi.go (CAPI helpers, clusterctl move)
-│       ├── logger/          # slog setup, context-attached attrs
-│       └── templates/       # Template rendering primitives
-├── docs/                    # This file + per-feature guides
-├── tools/generators/        # Code generation for config schema
-└── Makefile                 # Build, lint, image, run targets
+cmd/
+  clusteraid/          the binary; runs the kubeaid-core command tree in-process
+  kubeaid-core/         the Cobra commands
+  kubeaid-storagectl/   disk setup on bare metal servers
+pkg/
+  core/                 bootstrap, upgrade, recover, sync, delete, Local k0s
+    templates/          the kubeaid-config templates (embedded)
+    netbird/            NetBird bootstrap steps: operator API key, Postgres
+  cloud/                one package per provider: aws, azure, hetzner, byoh
+  config/
+    parser/             read, default, derive, validate
+    prompt/             the config generate questions
+    clusterdir/         per-cluster directories under ~/.config/clusteraid
+  keycloak/             creates the realm and clients on a VPN cluster
+  obmondo/              downloads a config made in the Obmondo portal
+  storageplanner/       decides which disks get the OS, ZFS and Ceph
+  render/               renders general.yaml and secrets.yaml for config generate
+  constants/            names, paths, template lists
+  globals/              the parsed configs and a few shared clients
+  utils/
+    git/                clone, commit, push, pull request wait, deploy key checks
+    githubapp/          GitHub App login, repositories, deploy keys and pull requests
+    kubernetes/         clients, Argo CD, Cluster API, Sealed Secrets, K3D, k0s
+    progress/           the step headers and spinner
+    assert/             stops the run with a logged message on any error
+tools/generators/       writes the config and CLI references and the sample configs
 ```
 
-**Global state** lives in [pkg/globals/globals.go](../../pkg/globals/globals.go) - intentionally small: the cloud provider instance, parsed configs, the ArgoCD client, and a handful of cloud-specific handles. New state should have a strong reason before going here.
+A few conventions run through the code:
 
-**Error handling** is fail-fast. [pkg/utils/assert](../../pkg/utils/assert) wraps `assert.AssertErrNil` / `assert.Assert` and exits the process with a structured log line on any unexpected failure. This keeps call sites free of repetitive error-plumbing while still producing readable incident logs.
+- Errors stop the run. `assert.AssertErrNil` logs the message and exits, so
+  call sites don't pass errors up through every layer.
+- Process-wide state lives in [`pkg/globals`](../../pkg/globals/globals.go):
+  the parsed configs, the cloud provider and the Argo CD client. New state
+  should go there only when there's no other way.
+- Logs use `log/slog`. INFO and above go to the run's log file; the terminal
+  only shows errors unless `--debug` is set. Attach per-host or per-cluster
+  attributes with `logger.AppendSlogAttributesToCtx`, so parallel work can be
+  told apart in the log.
 
----
+## Related documents
 
-## 12. Development guide
-
-### 12.1 Build
-
-All build targets live in the [Makefile](../../Makefile). Version, commit, and build date are injected into the binary via `-ldflags -X`.
-
-| Target                     | Output                                                   |
-| -------------------------- | -------------------------------------------------------- |
-| `make build`               | `./build/clusteraid` (CGO-off, ready to ship)           |
-| `make build-storagectl`    | `./build/kubeaid-storagectl`                             |
-| `make lint`                | `golangci-lint run ./...`                                |
-| `make format`              | `golangci-lint fmt` - imports, golines, etc.             |
-| `make test`                | Unit tests; writes `coverage.out`                        |
-| `make check-coverage`      | Enforce `testcoverage.yaml` thresholds                   |
-| `make addlicense`          | Adds Apache-2.0 headers to any Go file that lacks one    |
-| `make run-generators`      | Regenerates config artifacts from the struct definitions |
-| `make fetch-k8s-eol`       | Refreshes embedded Kubernetes end-of-life data and the built-in K3s images |
-| `make management-cluster-delete` | Deletes the local K3D management cluster           |
-
-### 12.2 Local dev loop
-
-```bash
-# 1. Build the CLI.
-make build
-
-# 2. Generate a config, then bootstrap against it. The kubeaid-core engine
-#    is compiled into the binary and runs in-process - no image to pull.
-./build/clusteraid config generate --configs-directory ./outputs/configs/<cluster>/
-./build/clusteraid cluster bootstrap --configs-directory ./outputs/configs/<cluster>/
-
-# 3. Tear down the local management cluster when done.
-make management-cluster-delete
-```
-
-### 12.3 Coding standards
-
-- Follow Google's [Go style decisions](https://google.github.io/styleguide/go/decisions) and [best practices](https://google.github.io/styleguide/go/best-practices).
-- Run `make lint` and `make format` before pushing; CI is strict.
-- Fail fast via [pkg/utils/assert](../../pkg/utils/assert) instead of bubbling errors up through every caller.
-- Use `log/slog` everywhere; attach per-entity attrs with `logger.AppendSlogAttributesToCtx` so parallel flows remain filterable.
-
-### 12.4 Contributing
-
-1. Open an [issue](https://github.com/Obmondo/clusteraid/issues) describing the problem or feature.
-2. Fork the repo and create a topic branch.
-3. Run `make lint` and any relevant tests (`go test ./...`).
-4. Open a PR that references the issue; describe the why in the body, not just the what.
-5. For multi-step features, include a short architecture note in [docs/](..)
-
-### 12.5 External references
-
-- [ClusterAPI book](https://cluster-api.sigs.k8s.io/)
-- [Hetzner Robot webservice API](https://robot.hetzner.com/doc/webservice/en.html)
-- [ArgoCD docs](https://argo-cd.readthedocs.io/)
-- [KubeOne docs](https://docs.kubermatic.com/kubeone/)
-- [KubeAid (the upstream Helm/ArgoCD library)](https://github.com/Obmondo/KubeAid)
+- [How ClusterAid uses Cluster API](why-clusteraid-builds-on-cluster-api.md): what ClusterAid owns and what it leaves to Cluster API and `clusterctl`
+- [GitHub App login](github-app-login.md): how clusteraid adds the deploy keys and merges its pull requests on GitHub
+- [Bare metal provisioning](bare-metal-provisioning.md): how Hetzner bare metal servers are prepared
+- [BYOH provisioning](byoh-provisioning.md): the BYOH provider in detail
+- [Hetzner VPN cluster](hetzner-hcloud-vpn-cluster.md) and [NetBird VPN architecture](netbird-vpn-architecture.md): VPN clusters and the mesh
+- [Keycloak bootstrap](keycloak-bootstrap.md): how Keycloak is set up on a VPN cluster
+- [Hetzner bare metal network surface](hetzner-bare-metal-network-surface.md): what's reachable on bare metal nodes
+- [Git and SSH keys](../setup/git-ssh-keys.md): the two deploy keys
+- [Local K3D](../setup/local-k3d.md) and [Local k0s](../setup/local-k0s.md): the Local provider
+- [CLI reference](../reference/cli-reference.md): every command and flag
+- [Config reference](../reference/config-reference.md): every field in `general.yaml` and `secrets.yaml`
+- [Cluster API book](https://cluster-api.sigs.k8s.io/), [Argo CD](https://argo-cd.readthedocs.io/), [KubeOne](https://docs.kubermatic.com/kubeone/), [Hetzner Robot API](https://robot.hetzner.com/doc/webservice/en.html)
