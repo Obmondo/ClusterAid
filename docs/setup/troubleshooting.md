@@ -27,7 +27,7 @@ show up.
 | `config files not found under …` | The directory has no `general.yaml` or no `secrets.yaml`. The message lists the clusters that have a saved config |
 | `K8s … reached EOL on …` | Bootstrap refuses a Kubernetes version past end of life. Set `cluster.k8sVersion` to a newer minor version. Other commands only warn |
 | `K8s version must be v1.35 or newer` | Same fix, but every command refuses these. See [Kubernetes version support](../reference/kubernetes-version-support.md) |
-| `probing … for KubeAid version …` | The server can't be reached, or `forkURLs.kubeaid.url` is the HTTPS URL of a private repository. Use its SSH URL |
+| `probing … for KubeAid version …` | The server can't be reached, or `forkURLs.kubeaid.url` needs a login. Use an HTTPS URL that can be read without one. On AWS, Azure, Hetzner and BYOH the control plane nodes clone KubeAid from it too, and they have no Git key |
 | `KubeAid version … not found as a tag or branch` | `forkURLs.kubeaid.version` has a typo, or the tag isn't pushed |
 | `… are both <key>. ArgoCD's key goes into the cluster and must be read-only` | The push key and the Argo CD key are the same file. Give `git.privateKeyFilePath` its own key: [Keys you already have](git-ssh-keys.md#keys-you-already-have) |
 | `this token is not valid for …` | The Obmondo token expired, or belongs to another cluster than `--certname` names. Generate a new one in the portal |
