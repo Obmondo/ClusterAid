@@ -950,3 +950,16 @@ func TestRestoreStoppedReportGivesTheCommand(t *testing.T) {
 	assert.Contains(t, report, "run `clusteraid cluster recover --kind restore-in-place` again: it carries on from here")
 	assert.NotContains(t, report, "Databases only")
 }
+
+// Ctrl+C between the first commit and the deletes says not to sync the apps still waiting.
+func TestInterruptNoteWhileRestoring(t *testing.T) {
+	t.Cleanup(func() { setInterruptNote("") })
+	assert.Empty(t, interruptNote(), "nothing to say before the restore")
+
+	setInterruptNote(dontSyncNote([]databaseRestore{crmRestore()}))
+	assert.Contains(t, interruptNote(), " Until then, don't sync ")
+	assert.Contains(t, interruptNote(), "in ArgoCD")
+
+	setInterruptNote("")
+	assert.Empty(t, interruptNote())
+}

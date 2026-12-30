@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	argoCDV1Aplha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
@@ -122,7 +123,10 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	run := &databaseRestores{
 		clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: unfinished != nil,
 	}
+	defer setInterruptNote("")
 	for i := range plan.Databases {
+		// Ctrl+C now leaves this database and the ones after it waiting for the rerun.
+		setInterruptNote(dontSyncNote(run.plan.Databases[i:]))
 		state, err := restoreDatabaseInPlace(ctx, clusterClient, run.plan.Databases[i])
 		if err != nil && state == databaseDeleting {
 			state, err = run.settleInPlace(ctx, i, err)
@@ -843,6 +847,19 @@ func restoreStoppedReport(failed databaseRestore, state databaseState, err error
 		report.WriteString("\n  " + dontSyncNote(unsafe))
 	}
 	return report.String()
+}
+
+// interruptNoteText is what Ctrl+C adds to "run it again", while a restore in place is between its
+// first commit and the deletes.
+var interruptNoteText atomic.Pointer[string]
+
+func setInterruptNote(note string) { interruptNoteText.Store(&note) }
+
+func interruptNote() string {
+	if note := interruptNoteText.Load(); note != nil && *note != "" {
+		return " " + *note
+	}
+	return ""
 }
 
 // dontSyncNote warns about the window between commit 1 and the delete.

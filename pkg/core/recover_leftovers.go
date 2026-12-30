@@ -80,7 +80,7 @@ func (l *recoverLeftovers) offer(ctx context.Context) {
 	}
 
 	if l.stopped.Load() {
-		printLeftoversBox(noteLines([]string{keptLeftoversNote(found, "the run was stopped with Ctrl+C")}))
+		printLeftoversBox(noteLines([]string{stoppedLeftoversNote(found)}))
 		return
 	}
 	printLeftoversBox(leftoverLines(found))
@@ -171,6 +171,15 @@ func leftoverLines(found []leftover) []string {
 
 func keptLeftoversNote(found []leftover, reason string) string {
 	note := "Kept them" + withReason(reason) + ". Delete them before you leave this machine:"
+	for _, item := range found {
+		note += commandLine(item.command)
+	}
+	return note
+}
+
+// stoppedLeftoversNote is for a run stopped with Ctrl+C: the run that carries on uses what's here.
+func stoppedLeftoversNote(found []leftover) string {
+	note := "Kept them: running recover again uses them. Once the recovery is done, delete them:"
 	for _, item := range found {
 		note += commandLine(item.command)
 	}

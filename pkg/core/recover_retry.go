@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -128,6 +129,8 @@ func (r *databaseRestores) settle(ctx context.Context, index int, problem error)
 			r.leave(ctx, index, failedUID, problem)
 			return restoreLeft, nil
 		case stopHere:
+			// The operator chose to stop, and the report says how to carry on.
+			failure.MarkNotAFailure()
 			return restoreStopped, problem
 		}
 	}

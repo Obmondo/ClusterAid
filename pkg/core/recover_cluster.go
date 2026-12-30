@@ -77,10 +77,12 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 	failure.BeforeExit(offerToDeleteLeftovers)
 	// On Ctrl+C the run's work may still be going: nothing is asked or deleted, and it ends at once.
 	stopListening := sync.OnceFunc(onInterruptFn(func() {
+		// The spinner would draw over what follows.
+		progress.StopActive()
 		leftovers.stopped.Store(true)
 		offerToDeleteLeftovers()
 		if globals.CommandPath != "" {
-			fmt.Fprintf(os.Stderr, "  To carry on, run `%s` again.\n", rerunCommand())
+			fmt.Fprintf(os.Stderr, "  To carry on, run `%s` again.%s\n", rerunCommand(), interruptNote())
 		}
 	}))
 	defer stopListening()

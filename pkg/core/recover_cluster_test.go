@@ -539,3 +539,12 @@ func TestNoKeyBackupsNamesTheFolders(t *testing.T) {
 	_, refusal = keyBackupsToRestore(context.Background())
 	assert.NotContains(t, refusal, "It has")
 }
+
+// After Ctrl+C, what's on this machine is what the rerun carries on with, so it isn't to be deleted yet.
+func TestStoppedLeftoversNote(t *testing.T) {
+	note := stoppedLeftoversNote([]leftover{{command: "k3d cluster delete mgmt-acme"}})
+	assert.Contains(t, note, "running recover again uses them")
+	assert.Contains(t, note, "Once the recovery is done, delete them")
+	assert.Contains(t, note, "k3d cluster delete mgmt-acme")
+	assert.NotContains(t, note, "before you leave this machine")
+}
