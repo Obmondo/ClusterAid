@@ -119,7 +119,9 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	}
 
 	bar.Describe("Restoring the databases")
-	run := &databaseRestores{clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
+	run := &databaseRestores{
+		clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: unfinished != nil,
+	}
 	for i := range plan.Databases {
 		state, err := restoreDatabaseInPlace(ctx, clusterClient, run.plan.Databases[i])
 		if err != nil && state == databaseDeleting {
@@ -830,8 +832,8 @@ func restoreStoppedReport(failed databaseRestore, state databaseState, err error
 	for _, restore := range waiting {
 		fmt.Fprintf(report, "\n  The %s database hasn't been looked at in this run.", restore.Instance)
 	}
-	fmt.Fprintf(report, "\n  kubeaid-config still has the recovery settings. Fix the cause, then run `%s` again and pick "+
-		"\"Databases only\": it carries on from here, or lets you choose the restore points again.", rerunCommand())
+	fmt.Fprintf(report, "\n  kubeaid-config still has the recovery settings. Fix the cause, then run `%s` again: "+
+		"it carries on from here, or lets you choose the restore points again.", rerunCommand())
 
 	unsafe := waiting
 	if state == databaseUntouched {

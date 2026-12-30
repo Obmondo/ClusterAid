@@ -346,6 +346,14 @@ func TestUnrecoverableRestoreIsNoticed(t *testing.T) {
 	assert.Less(t, time.Since(started), time.Minute, "it doesn't wait for the timeout")
 	assert.Contains(t, err.Error(), "Postgres: recovery ended before configured recovery target was reached")
 	assert.Contains(t, err.Error(), "Latest restores the same data")
+	assert.NotContains(t, err.Error(), "logs say why", "the reason came from the logs")
 
 	require.NoError(t, unrecoverable(context.Background(), testCRM, "Setting up primary"))
+
+	// Without a reason in the logs, the report says where to look.
+	lastLoggedErrorFn = func(context.Context, string, string) (string, error) { return "", nil }
+	err = waitForRestoredDatabase(context.Background(), clusterClient, crmRestore())
+	require.ErrorIs(t, err, errRestoreGaveUp)
+	assert.Contains(t, err.Error(), `CNPG says "`+cnpgPhaseUnrecoverable)
+	assert.Contains(t, err.Error(), "Its pods' logs say why: kubectl logs -n")
 }

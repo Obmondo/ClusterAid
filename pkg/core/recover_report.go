@@ -82,6 +82,14 @@ func reportDuration(took time.Duration) string {
 	return strings.TrimSuffix(progress.FormatDuration(took.Truncate(time.Minute)), " 0s")
 }
 
+// tookTitle is done, with how long the recovery took. A run that carried on knows only its own time.
+func tookTitle(done, in string, took time.Duration, carriesOn bool) string {
+	if carriesOn {
+		return done + ". Carrying on took " + reportDuration(took)
+	}
+	return done + in + reportDuration(took)
+}
+
 func clusterCommand(command string) string {
 	return clusterdir.Command(command, globals.ConfigsDirectory, config.ParsedGeneralConfig.Cluster.Name)
 }
@@ -91,7 +99,7 @@ func rebuildReport(
 	scope recoveryScope, run *databaseRestores, took time.Duration, keycloakAdminPassword string,
 ) recoveryReport {
 	report := recoveryReport{
-		title:    clusterName() + " is back, in " + reportDuration(took),
+		title:    tookTitle(clusterName()+" is back", ", in ", took, run.carriesOn),
 		complete: len(run.left) == 0 && len(scope.secrets.closed) == 0 && !scope.dumpsLeft(),
 		rows:     []scopeRow{{"Servers", scope.serversText()}, scope.secrets.reportRow()},
 	}
@@ -134,7 +142,7 @@ func rebuildReport(
 // inPlaceReport is for databases restored on a running cluster. backupProblems says why a restored
 // database's first new backup didn't start.
 func inPlaceReport(run *databaseRestores, backupProblems map[string]error, took time.Duration) recoveryReport {
-	report := recoveryReport{title: "Restored in " + reportDuration(took), complete: len(run.left) == 0}
+	report := recoveryReport{title: tookTitle("Restored", " in ", took, run.carriesOn), complete: len(run.left) == 0}
 	if !report.complete {
 		report.title = "Not every database is back"
 	}
@@ -301,8 +309,12 @@ type restoreProblem struct {
 func (p restoreProblem) Unwrap() error { return p.why }
 
 func (p restoreProblem) Error() string {
-	return fmt.Sprintf("the database %s/%s didn't come back: %s. Its pods' logs say why: %s",
-		p.database.namespace, p.database.clusterName(), p.why, databaseLogsCommand(p.database))
+	text := fmt.Sprintf("the database %s/%s didn't come back: %s", p.database.namespace, p.database.clusterName(), p.why)
+	var fromLogs reasonFromLogs
+	if errors.As(p.why, &fromLogs) {
+		return text
+	}
+	return text + ". Its pods' logs say why: " + databaseLogsCommand(p.database)
 }
 
 // shortWhy is a problem without what a report says elsewhere.

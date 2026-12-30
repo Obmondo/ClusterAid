@@ -938,3 +938,15 @@ func TestRestoreInPlaceLastCommitFails(t *testing.T) {
 	assert.Contains(t, report, "it carries on from here and makes that commit")
 	assert.Contains(t, report, "--kind restore-in-place")
 }
+
+// The rerun command already picks restore in place, so the report doesn't ask for it again.
+func TestRestoreStoppedReportGivesTheCommand(t *testing.T) {
+	saved := globals.CommandPath
+	t.Cleanup(func() { globals.CommandPath = saved })
+	globals.CommandPath = "clusteraid cluster recover --kind restore-in-place"
+
+	report := restoreStoppedReport(crmRestore(), databaseUntouched, errors.New("its backups can't be read"), nil)
+
+	assert.Contains(t, report, "run `clusteraid cluster recover --kind restore-in-place` again: it carries on from here")
+	assert.NotContains(t, report, "Databases only")
+}

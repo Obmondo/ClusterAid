@@ -138,6 +138,12 @@ func TestInPlaceReport(t *testing.T) {
 		}
 	})
 
+	t.Run("a run that carried on", func(t *testing.T) {
+		_, run := reportedRun(t)
+		run.carriesOn = true
+		assert.Contains(t, rendered(t, inPlaceReport(run, nil, 4*time.Second)), "✓ Restored. Carrying on took 4s")
+	})
+
 	t.Run("a database that was left, and a backup that didn't start", func(t *testing.T) {
 		_, run := reportedRun(t)
 		leaveKeycloak(run)
@@ -175,4 +181,10 @@ func TestSavedReportHasNoPassword(t *testing.T) {
 	assert.Contains(t, got, "Read the password with:")
 	assert.NotContains(t, got, "s3cret")
 	assert.NotContains(t, got, "\x1b", "no colour codes")
+}
+
+// A run that carried on knows only its own time, so the title doesn't give it as the recovery's.
+func TestTookTitle(t *testing.T) {
+	assert.Equal(t, "acme is back, in 42s", tookTitle("acme is back", ", in ", 42*time.Second, false))
+	assert.Equal(t, "acme is back. Carrying on took 42s", tookTitle("acme is back", ", in ", 42*time.Second, true))
 }

@@ -188,7 +188,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 	bootstrapArgs.AppSteps = scope.dumpSteps
 
 	started := time.Now()
-	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
+	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: unfinished != nil}
 	if len(scope.bareMetal.all()) > 0 {
 		lock.startsChanging()
 	}
@@ -611,6 +611,7 @@ func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, ski
 // notBackToNormalReport is for a rebuild whose last commit failed: everything else is done.
 func notBackToNormalReport(err error) string {
 	return fmt.Sprintf("%s is back and its databases are restored, but kubeaid-config isn't back to normal: "+
-		"the last commit failed: %s.\n  Run `%s` again: it carries on from here and makes that commit.",
-		clusterName(), err, rerunCommand())
+		"the last commit failed: %s.\n  Make it yourself: remove %s and the global.postgresql.recover settings from "+
+		"the cluster's folder in kubeaid-config. A rerun can't, once the restored databases have new backups.",
+		clusterName(), err, recoveryPlanFile)
 }
