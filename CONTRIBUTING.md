@@ -99,5 +99,5 @@ breaks existing users, as in `feat(bootstrap)!:`. See [the release process](docs
 A maintainer reviews and merges the pull request. [MAINTAINERS.md](MAINTAINERS.md) lists who looks after which
 part, and [GOVERNANCE.md](GOVERNANCE.md) says how decisions are made.
 
-Stuck? Ask in `#kubeaid` on the [CNCF Slack](https://cloud-native.slack.com/archives/C0BLNEHJY8K), after getting an
+Stuck? Ask in `#clusteraid` on the [CNCF Slack](https://cloud-native.slack.com/archives/C0BLNEHJY8K), after getting an
 invite at [slack.cncf.io](https://slack.cncf.io/).
