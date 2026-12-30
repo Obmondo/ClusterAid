@@ -8,7 +8,8 @@ in [NetBird VPN architecture](netbird-vpn-architecture.md), and the Keycloak
 setup in [Keycloak bootstrap](keycloak-bootstrap.md).
 
 A VPN cluster has to run on Hetzner with `cloud.hetzner.mode: hcloud`;
-validation stops any other combination.
+validation stops any other combination. It needs a clusteraid release newer
+than `v0.35.0`, and KubeAid `42.0.0` or newer in `forkURLs.kubeaid.version`.
 
 ## Two shapes
 
@@ -20,8 +21,8 @@ Which one you get depends on the control plane and node groups:
 | Node network | Public IPv4, not on the private network | Private network for traffic between nodes, plus a public IPv4 |
 | Outbound traffic | The node's own public IP | Each node's own public IP |
 | API server endpoint | `loadBalancer.endpoint`, a DNS name you point at the node's public IP | A control plane load balancer, created before Cluster API runs |
-| NetBird TURN IP | The node's IP | With more than one control plane node, a floating IP that follows the node running coturn |
-| Extra rules | `loadBalancer.endpoint` is required, and the machine type needs at least 8 GB RAM | none |
+| `stun.` and `turn.` DNS records | Point at the Traefik load balancer | The same, or with more than one control plane node, a floating IP that follows the node running coturn |
+| You also need | `loadBalancer.endpoint`, and a machine type with at least 8 GB RAM | `loadBalancer.endpoint` too: without it the load balancer has no public interface, and bootstrap can't reach the API |
 
 Without node groups the control plane nodes aren't tainted, so Keycloak,
 NetBird and everything else run on them.
@@ -47,11 +48,7 @@ flowchart LR
   class net group
 ```
 
-That is the several-node shape. The
-[`diagrams/vpn-cluster-network.excalidraw`](diagrams/vpn-cluster-network.excalidraw)
-drawing shows it with example IPs, from when nodes had no public IPv4 and went
-out through the NAT gateway; open it at
-[excalidraw.com](https://excalidraw.com) (menu, **Open**).
+That is the several-node shape.
 
 ## What clusteraid creates, and what Cluster API creates
 
@@ -65,9 +62,10 @@ clusteraid creates these before Cluster API runs, in
 - The NAT gateway (`CreateNATGateway`, several-node shape only): a small
   server, `cloud.hetzner.hcloud.natGatewayServerType` (default `cpx22`), that
   masquerades traffic, plus a `0.0.0.0/0` route through it in the network.
-  Nodes haven't used it since KubeAid 38.0.1, which gives every HCloud node
-  a public IPv4, but clusteraid still creates it. `cluster delete main`
-  doesn't delete it.
+  Since KubeAid 38.0.1 every HCloud node goes out through its own public IPv4.
+  Keep the NAT gateway anyway: it's the way in over SSH
+  [when NetBird is down](../setup/post-bootstrap.md#break-glass-reaching-the-cluster-when-netbird-is-down).
+  After `cluster delete main`, [delete it yourself](../setup/hetzner.md#delete-the-cluster).
 - The control plane load balancer (several-node shape only). With
   `loadBalancer.endpoint` set, it gets a public interface and clusteraid
   waits until your DNS record for that name points at it, since the first
@@ -112,14 +110,33 @@ managed mode, and waits for the NetBird operator API key.
 
 Last, in the several-node shape with `loadBalancer.endpoint` set, it turns
 off the control plane load balancer's public interface (skipped if you put
-off the API key). From then on the API endpoint only answers through the
-NetBird mesh, so connect to the mesh before using `kubectl`. See the
-[post-bootstrap guide](../setup/post-bootstrap.md).
+off the API key). From then on `kubectl` goes over the NetBird mesh, through
+the cluster proxy. `config generate` doesn't turn the proxy on, so add
+[`cluster.netbird.clusterProxy`](../setup/post-bootstrap.md#2-set-up-groups-optional)
+to `general.yaml` before you bootstrap. Then
+[use kubectl over the mesh](../setup/post-bootstrap.md#4-use-kubectl-over-the-mesh).
 
-> [!IMPORTANT]
-> This closes the load balancer, not the nodes. clusteraid sets up no firewall
-> on the public IPv4 of HCloud nodes, so add a Hetzner Cloud Firewall if ports
-> such as 6443 and 22 shouldn't be open there.
+### Close the nodes' public ports
+
+The last step closes the load balancer, not the nodes. Every HCloud node has a
+public IPv4 without a firewall on it, so the API server (6443), SSH (22), the
+kubelet (10250) and NodePorts can be reached there. In the several-node shape,
+add a [Hetzner Cloud Firewall](https://docs.hetzner.com/cloud/firewalls/overview/)
+to the nodes. It doesn't filter the private network, which the nodes and load
+balancers use among themselves. Let these in from everywhere, for coturn:
+
+| Port | Protocol | For |
+|---|---|---|
+| 3478 | UDP | STUN and TURN |
+| 5349 | UDP and TCP | TURN over TLS |
+| 61000-63000 | UDP | Relayed connections |
+
+To cover nodes that are added later, apply the firewall to the label
+`caph-cluster-<cluster>=owned`. The NAT gateway has that label too, so also let
+in port 22 from your own address.
+
+A single node isn't on the private network: its load balancer and your `kubectl`
+use the public IPv4, so there 6443 and the NodePorts have to stay open as well.
 
 ## Example
 
@@ -152,11 +169,16 @@ cloud:
         loadBalancer:
           enabled: true
           region: hel1
-          endpoint: api.vpn.example.org   # point this at the node's public IP
+          endpoint: api.vpn.example.org   # DNS name of the node, see below
     nodeGroups:
       hcloud: []                # none: workloads run on the control plane
       bareMetal: []
 ```
+
+Point `endpoint` at the node's public IP as soon as the server shows up in the
+HCloud console. The [Hetzner guide](../setup/hetzner.md#hcloud) says why that
+can't wait, and [which DNS records](../setup/hetzner.md#vpn-clusters) a VPN
+cluster needs.
 
 The NetBird and Keycloak settings under `cluster` are left out here; see the
 [config reference](../reference/config-reference.md).
