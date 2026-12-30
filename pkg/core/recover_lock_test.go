@@ -297,6 +297,15 @@ func TestRecoverGoesOnWithoutALock(t *testing.T) {
 		lock.release(t.Context())
 	})
 
+	t.Run("a control-plane restore goes on without it: its snapshots are elsewhere", func(t *testing.T) {
+		bucket := setUpLockTest(t)
+		bucket.readErr = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		lock, refusal := takeRecoveryLock(t.Context(), recoverKindControlPlane, false)
+		t.Cleanup(func() { endOfProcess(lock) })
+		assert.Empty(t, refusal)
+		lock.release(t.Context())
+	})
+
 	t.Run("read-only keys still see another run's lock", func(t *testing.T) {
 		bucket := setUpLockTest(t)
 		bucket.content, bucket.writeErr = otherLock(t, "other"), objectstore.ErrDenied

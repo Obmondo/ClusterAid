@@ -114,7 +114,7 @@ func takeRecoveryLock(ctx context.Context, kind recoverKind, canAsk bool) (*reco
 
 	for range recoveryLockTries {
 		found, err := lock.read(ctx)
-		if refusal, done := lock.readFailed(err); done {
+		if refusal, done := lock.readFailed(err, kind); done {
 			return lock, refusal
 		}
 		if err == nil {
@@ -160,12 +160,13 @@ func takeRecoveryLock(ctx context.Context, kind recoverKind, canAsk bool) (*reco
 
 // readFailed settles a read of the lock that failed for another reason than its being missing or
 // unreadable to these keys. done is set when the run takes no lock, and refusal when it stops.
-func (l *recoveryLock) readFailed(err error) (refusal string, done bool) {
+func (l *recoveryLock) readFailed(err error, kind recoverKind) (refusal string, done bool) {
 	if err == nil || errors.Is(err, objectstore.ErrNotFound) || errors.Is(err, objectstore.ErrDenied) {
 		return "", false
 	}
-	if bucketUnreachable(err) {
-		// The run reads its backups from here too, so it can't go on.
+	// A rebuild and a restore in place read their backups from here too, so they can't go on. The
+	// etcd snapshots are in a bucket of their own.
+	if bucketUnreachable(err) && kind != recoverKindControlPlane {
 		return fmt.Sprintf("Can't reach the backups bucket %s: %s. Nothing was changed. Run recover again "+
 			"once the store answers.", l.bucketName, err), true
 	}
