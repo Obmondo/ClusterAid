@@ -310,6 +310,20 @@ func pluralWord(count int, noun string) string {
 
 const noTerminalToConfirm = "There's no terminal to confirm the recovery on. Nothing was changed. Run recover in a terminal."
 
+// addAppBackups adds the backups of the apps' own databases: their inventories, unless an
+// unfinished rebuild already picked, and their dumps.
+func (f *clusterFolder) addAppBackups(
+	ctx context.Context, inventories []databaseInventory, canAsk bool, unfinished *recoveryPlan,
+) ([]databaseInventory, error) {
+	if unfinished == nil {
+		var err error
+		if inventories, err = f.addAppInventories(ctx, inventories, canAsk); err != nil {
+			return inventories, err
+		}
+	}
+	return inventories, f.addDumps(ctx, canAsk, unfinished.began())
+}
+
 // planRecovery shows where everything comes back from, asks how to restore the disks and each
 // database the backups buckets hold, shows the plan and has the operator type the cluster's name, with
 // --yes too. With an unfinished rebuild's plan, it shows that one and asks nothing else. It returns a
@@ -336,12 +350,7 @@ func planRecovery(
 		return recoveryPlan{}, recoveryScope{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}
 
-	if unfinished == nil {
-		inventories, err = folder.addAppInventories(ctx, inventories, !args.Yes)
-	}
-	if err == nil {
-		err = folder.addDumps(ctx, !args.Yes, unfinished.began())
-	}
+	inventories, err = folder.addAppBackups(ctx, inventories, !args.Yes, unfinished)
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelledFn()
 		return recoveryPlan{}, recoveryScope{}, cancelledUnchanged
@@ -446,7 +455,7 @@ func recoverRefusal() string {
 		return disasterRecoveryConfigRefusal()
 
 	case constants.CloudProviderLocal:
-		if os.Getenv(constants.EnvNameTestAllowLocalRecover) == "true" {
+		if localRecoverAllowed() {
 			return disasterRecoveryConfigRefusal()
 		}
 	}
