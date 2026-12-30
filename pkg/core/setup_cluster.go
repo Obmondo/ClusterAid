@@ -243,17 +243,9 @@ func SetupCluster(ctx context.Context, args SetupClusterArgs) {
 			slog.String("namespace", constants.NamespaceNetBird))
 	}
 
-	// Same ordering for the DNS-01 issuer's Cloudflare token: its
-	// SealedSecret targets the cert-manager namespace, which the
-	// cert-manager app only creates AFTER the secrets app has synced.
-	if acmeDNS01Enabled() {
-		err := kubernetes.CreateNamespace(ctx, constants.NamespaceCertManager, args.ClusterClient)
-		assert.AssertErrNil(ctx, err, "Failed creating namespace",
-			slog.String("namespace", constants.NamespaceCertManager))
-	}
-
-	// Every other namespace a SealedSecret goes to, such as an app's database backup keys: the
-	// secrets app syncs before the app that would make it.
+	// Every other namespace a SealedSecret goes to, such as the DNS-01 issuer's Cloudflare token in
+	// cert-manager, or an app's database backup keys: the secrets app syncs before the app that would
+	// make it.
 	err = createSealedSecretNamespaces(ctx, utils.GetClusterDir(), args.ClusterClient)
 	assert.AssertErrNil(ctx, err, "Failed creating the namespaces of the SealedSecrets")
 
