@@ -160,13 +160,6 @@ func BackupStatus(ctx context.Context, outputFormat string) {
 	fmt.Print(renderBackupStatus(response, time.Now())) //nolint:forbidigo // operator-facing terminal output
 }
 
-// findBackupExporterService locates backup-exporter's Service by label, looking in
-// backupExporterDefaultNamespace first and falling back to every namespace when that comes up
-// empty or is refused - so a chart installed elsewhere is still found, while the common case
-// needs no cluster-wide list permission. The fallback errors when none or more than one match,
-// naming what it found. Returns the full Service (not just its namespace/name) so callers
-// needing .Spec.Selector or .Spec.Ports - port-forwarding does - don't need a second List/Get
-// round trip, and RBAC stays to `list` on services rather than also needing `get`.
 // errNoBackupExporter is a cluster without kubeaid-agent's backup exporter.
 var errNoBackupExporter = errors.New("no backup exporter")
 
@@ -174,6 +167,13 @@ const noBackupExporterReport = "Can't show the backups: this cluster doesn't run
 	"which backup status reads them from. Turn on kubeaid-backup-exporter in kubeaid-agent's values in kubeaid-config, " +
 	"then run backup status again."
 
+// findBackupExporterService locates backup-exporter's Service by label, looking in
+// backupExporterDefaultNamespace first and falling back to every namespace when that comes up
+// empty or is refused - so a chart installed elsewhere is still found, while the common case
+// needs no cluster-wide list permission. The fallback errors when none or more than one match,
+// naming what it found. Returns the full Service (not just its namespace/name) so callers
+// needing .Spec.Selector or .Spec.Ports - port-forwarding does - don't need a second List/Get
+// round trip, and RBAC stays to `list` on services rather than also needing `get`.
 func findBackupExporterService(ctx context.Context, clientset k8sclientset.Interface) (*coreV1.Service, error) {
 	if services, err := listBackupExporterServices(ctx, clientset, backupExporterDefaultNamespace); err == nil && len(services) == 1 {
 		return &services[0], nil

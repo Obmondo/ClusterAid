@@ -488,7 +488,7 @@ func unrecoverable(ctx context.Context, database backedUpDatabase, phase string)
 		return fmt.Errorf("%w: CNPG says %s", errRestoreGaveUp, strconv.Quote(phase))
 	}
 	if strings.Contains(why, pastBackupsEnd) {
-		why += ". The backups hold no change after that time, so Latest restores the same data: pick it"
+		why += ". The backups may hold no change after that time: Latest restores everything they hold, so pick it"
 	}
 	return fmt.Errorf("%w: %w", errRestoreGaveUp, reasonFromLogs(why))
 }

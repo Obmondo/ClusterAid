@@ -306,7 +306,7 @@ func (s recoveryScope) overviewLines(width int) []string {
 	}...)
 	for _, database := range s.databases {
 		text := ui.Warning("✗ no backup to restore: it starts empty")
-		if len(database.BaseBackups) > 0 && !kubeAidRestoresToAPoint() {
+		if database.backupsNeedNewerKubeAid() {
 			text = ui.Warning("✗ this KubeAid can't restore its backups: it starts empty")
 		}
 		if database.restoresFromBackups() {

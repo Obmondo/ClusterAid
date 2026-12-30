@@ -532,7 +532,7 @@ func TestNoKeyBackupsNamesTheFolders(t *testing.T) {
 
 	_, refusal := keyBackupsToRestore(context.Background())
 	assert.Contains(t, refusal, "holds no key backups")
-	assert.Contains(t, refusal, "It has folder sealed-secret/")
+	assert.Contains(t, refusal, "It has 1 folder: sealed-secret/")
 	assert.Contains(t, refusal, "such as demo-sealed-secrets/sealed-secret, and run recover again")
 
 	keyBackupFoldersFn = func(context.Context) ([]string, error) { return nil, nil }

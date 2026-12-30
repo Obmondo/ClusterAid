@@ -17,7 +17,6 @@ import (
 	appsV1 "k8s.io/api/apps/v1"
 	coreV1 "k8s.io/api/core/v1"
 	storageV1 "k8s.io/api/storage/v1"
-	k8sAPIErrors "k8s.io/apimachinery/pkg/api/errors"
 	metaV1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -120,8 +119,8 @@ func TestWaitForStorageClasses(t *testing.T) {
 	}
 }
 
-// A real API server answers Invalid, not NotFound, for a CSIDriver name with a "/", such as k3s's
-// local-path or OpenEBS's local volumes. Neither is a CSI driver.
+// No CSIDriver can be called by a name with a "/", such as k3s's local-path or OpenEBS's local
+// volumes, and client-go refuses to send one. Neither is a CSI driver.
 //
 //nolint:paralleltest // It shortens the package's waits.
 func TestWaitForStorageClassesWithoutCSIDriver(t *testing.T) {
@@ -136,7 +135,7 @@ func TestWaitForStorageClassesWithoutCSIDriver(t *testing.T) {
 				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if _, ok := obj.(*storageV1.CSIDriver); ok {
 						gets++
-						return k8sAPIErrors.NewInvalid(storageV1.SchemeGroupVersion.WithKind("CSIDriver").GroupKind(), key.Name, nil)
+						return fmt.Errorf("invalid resource name %q: [may not contain '/']", key.Name)
 					}
 					return cl.Get(ctx, key, obj, opts...)
 				},

@@ -342,7 +342,7 @@ func latestPointLines(inventories []databaseInventory, now time.Time) []string {
 		if inventory.LeaveOut {
 			latest = "no backup: left out"
 		}
-		if len(inventory.BaseBackups) > 0 && !kubeAidRestoresToAPoint() {
+		if inventory.backupsNeedNewerKubeAid() {
 			latest = "starts empty: this KubeAid can't restore it"
 		}
 		if inventory.restoresFromBackups() {

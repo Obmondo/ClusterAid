@@ -64,6 +64,12 @@ func (d databaseInventory) restoresFromBackups() bool {
 	return d.Restorable() && kubeAidRestoresToAPoint()
 }
 
+// backupsNeedNewerKubeAid reports whether the database has backups that the cluster's KubeAid
+// can't restore, so it can only start empty.
+func (d databaseInventory) backupsNeedNewerKubeAid() bool {
+	return len(d.BaseBackups) > 0 && !kubeAidRestoresToAPoint()
+}
+
 // kubeAidRestoresToAPoint reports whether the cluster's KubeAid can restore a database from its
 // backups. Before 42.1.0 its kubeaid-addons can't, so a database can only start empty.
 func kubeAidRestoresToAPoint() bool {
