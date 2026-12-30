@@ -84,9 +84,7 @@ this into `values-cilium.yaml`:
   datapath;
 - `hostNetworkPolicy.enabled: false`, so the policy isn't applied yet;
 - `hostNetworkPolicy.allowSshFrom`, from `firewall.allowSshFrom`;
-- `hostNetworkPolicy.apiserverSourceCIDRs`: each node's public IP as a `/32`,
-  when `bareMetal.vSwitch` is set. Without a vSwitch the list stays empty, so
-  add a new node's IP yourself before it joins.
+- `hostNetworkPolicy.apiserverSourceCIDRs`: each node's public IP as a `/32`.
 
 Until the lockdown, every port on the nodes' public IPs is open. The policy
 goes live in the lockdown step at the end of `cluster bootstrap`, once

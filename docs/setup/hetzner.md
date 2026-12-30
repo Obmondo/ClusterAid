@@ -315,6 +315,8 @@ cloud:
 
 A few of these need explaining:
 
+- `vSwitch` is required. It's the private network between the servers, and every
+  `privateIP` must be a free address in its `subnetCIDRBlock`.
 - `vg0.size` is the size in GB of the LVM volume group for the OS, and
   `rootVolumeSize` the root volume inside it.
 - Every node also gets a ZFS pool for container images, pod logs and pod
@@ -334,7 +336,7 @@ A few of these need explaining:
 ### `hybrid`
 
 `hybrid` has the `hcloud` block, the `controlPlane.hcloud` block and the
-`bareMetal` block (with `vSwitch`, which is required here). Workers go in
+`bareMetal` block, including `vSwitch`. Workers go in
 `nodeGroups.bareMetal`, and `nodeGroups.hcloud` is empty unless you add HCloud
 groups yourself.
 
