@@ -102,7 +102,7 @@ sequenceDiagram
   participant GH as GitHub
 
   CLI->>GH: list refs with the Argo CD key, check push access
-  Note over CLI,GH: a refused key is added here too, for configs written by hand
+  Note over CLI,GH: a refused key file is added here too, for configs written by hand
   CLI->>GH: push the branch (SSH)
   CLI->>GH: POST /repos/{owner}/{repo}/pulls
   CLI->>GH: GET /repos/{owner}/{repo}/pulls/{n} (mergeable_state)
@@ -113,7 +113,8 @@ sequenceDiagram
 1. Bootstrap checks both keys before it creates anything. A key GitHub
    refuses, when the error isn't a network or host key problem, is added and
    checked again. This covers a `general.yaml` written by hand or by an older
-   build. When Argo CD's key can push, clusteraid makes it read-only on the
+   build. A key in your SSH agent isn't added, because it may be on your account
+   already: bootstrap stops, and you add the key yourself. When Argo CD's key can push, clusteraid makes it read-only on the
    repository: the key is sealed into the cluster. When it's also the push key,
    as a file or in the SSH agent, it stays writable, and bootstrap warns.
    clusteraid never gives Argo CD's key write access itself: when the push key
@@ -165,8 +166,10 @@ logs in once more.
 
 When a bootstrap used the app, it ends with the app's settings page for the
 repository's owner. There the operator removes the app, or limits it to fewer
-repositories. The deploy keys stay, so Argo CD keeps syncing; without the app,
-later commands show a link to open each pull request by hand.
+repositories. The deploy keys stay, so Argo CD keeps syncing. If you remove the
+app, set `git.disableGitHubApp: true` in `general.yaml`. Later commands then show
+a link to open each pull request by hand. Without that setting they first ask
+for a login and wait for the app to come back.
 
 If GitHub answers 404 (a private repository) or 403 (a public one), clusteraid
 checks whether the app is installed on that repository. The app's token sees a

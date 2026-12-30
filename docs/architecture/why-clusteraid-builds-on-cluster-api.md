@@ -62,8 +62,9 @@ The local K3D management cluster can then be removed.
 `clusteraid cluster delete main`: it moves the CAPI resources back into K3D,
 and the K3D CAPI controllers then delete the target cluster. An operator can do
 the same with `clusterctl move` to manage a cluster from a K3D management
-cluster again, for example to recover or upgrade a cluster whose own CAPI
-controllers are not healthy. ClusterAid has no separate command for that.
+cluster again. Do that only while the cluster is healthy: Cluster API expects
+that no upgrade, scaling or machine replacement is running during a move.
+ClusterAid has no separate command for it.
 
 ## Why this stays outside `clusterctl`
 

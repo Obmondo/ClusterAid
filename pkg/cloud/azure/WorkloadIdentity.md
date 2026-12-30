@@ -7,6 +7,12 @@ client secret is stored for them: a pod exchanges its Kubernetes ServiceAccount
 token for an Entra ID access token. AKS clusters skip all of this; see the
 [AKS design](../../../docs/development/specs/2026-08-11-aks-support-design.md).
 
+Crossplane still signs in with the service principal's client secret, and so
+does Cluster API on AKS. The cluster keeps that secret as a Sealed Secret, and
+it expires after one year. The
+[Azure guide](../../../docs/setup/azure.md#before-you-start) has the command to
+renew it.
+
 ## How a pod gets a token
 
 1. The pod sends its signed ServiceAccount token to Entra ID.
@@ -26,9 +32,21 @@ identity.
 
 ## What clusteraid sets up
 
-- Crossplane creates the storage account, the managed identities, their role
-  assignments and the federated identity credentials, from
-  [`workload-identity-infrastructure.yaml.tmpl`](../../core/templates/infrastructure/azure/workload-identity-infrastructure.yaml.tmpl).
+- Crossplane creates the storage account, the `capi` managed identity, its role
+  assignment and its federated identity credentials. KubeAid's
+  [`crossplane-compositions`](https://github.com/Obmondo/KubeAid/tree/master/argocd-helm-charts/crossplane-compositions)
+  chart defines them, and
+  [`workload-identity-infrastructure.yaml.tmpl`](../../core/templates/infrastructure/azure/workload-identity-infrastructure.yaml.tmpl)
+  passes it the names.
+- With disaster recovery on, Crossplane creates Velero's identity and storage
+  the same way, from
+  [`disaster-recovery-infrastructure.yaml.tmpl`](../../core/templates/infrastructure/azure/disaster-recovery-infrastructure.yaml.tmpl).
 - [`CreateOIDCProvider`](create_oidc_provider.go) generates the discovery and
   JWKS documents, uploads them to a container in that storage account, and
   checks that they can be read publicly.
+
+> [!CAUTION]
+> Don't just replace the signing key of a running cluster: pods lose access to
+> Azure as soon as their tokens are signed with a key Entra ID doesn't know. The
+> new public key has to be in the JWKS document first. Follow the
+> [key rotation steps](https://azure.github.io/azure-workload-identity/docs/topics/self-managed-clusters/service-account-key-rotation.html).
