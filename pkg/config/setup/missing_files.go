@@ -32,6 +32,8 @@ const (
 	privateKeyField = "privateKeyFilePath"
 	useAgentField   = "useSSHAgent"
 	deployKeys      = "cluster.argoCD.deployKeys."
+	yamlTrue        = "true"
+	gitName         = "git"
 )
 
 // namedFiles are the files general.yaml names besides SSH keys.
@@ -77,7 +79,7 @@ func (r *Recovery) findMissingFiles(ctx context.Context) error {
 	}
 
 	for _, file := range missing {
-		if fetchKeyFile != "" && slices.Equal(file.loginTo, []string{"git"}) {
+		if fetchKeyFile != "" && slices.Equal(file.loginTo, []string{gitName}) {
 			file.use(prompt.FoundFile{Path: fetchKeyFile})
 			continue
 		}
@@ -107,12 +109,12 @@ func useKeyFileForGit(root *yaml.Node, keyFile string) bool {
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
 		return false
 	}
-	git := valueOf(root.Content[0], "git")
+	git := valueOf(root.Content[0], gitName)
 	if git == nil || git.Kind != yaml.MappingNode {
 		return false
 	}
 	agent := valueOf(git, useAgentField)
-	if agent == nil || agent.Value != "true" {
+	if agent == nil || agent.Value != yamlTrue {
 		return false
 	}
 	agent.Value = "false"
@@ -157,7 +159,7 @@ func namedFile(mapping *yaml.Node, at, field string) *missingFile {
 	if field != privateKeyField {
 		return nil
 	}
-	if agent := valueOf(mapping, useAgentField); agent != nil && agent.Value == "true" {
+	if agent := valueOf(mapping, useAgentField); agent != nil && agent.Value == yamlTrue {
 		return nil
 	}
 	if fork, ok := strings.CutPrefix(at, deployKeys); ok {
@@ -172,7 +174,7 @@ func namedFile(mapping *yaml.Node, at, field string) *missingFile {
 	}
 	use := "the servers"
 	if at == "git."+field {
-		use = "git"
+		use = gitName
 	}
 	return &missingFile{MissingFile: prompt.MissingFile{What: "The key for " + use, Key: true, CanAgent: true}, loginTo: []string{use}}
 }
@@ -217,7 +219,7 @@ func (f *missingFile) use(found prompt.FoundFile) {
 			agent = &yaml.Node{}
 			mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: useAgentField}, agent)
 		}
-		agent.Kind, agent.Tag, agent.Value = yaml.ScalarNode, "!!bool", "true"
+		agent.Kind, agent.Tag, agent.Value = yaml.ScalarNode, "!!bool", yamlTrue
 	}
 }
 
