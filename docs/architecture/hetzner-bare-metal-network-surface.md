@@ -1,169 +1,158 @@
-# Hetzner bare-metal cluster — network surface
+# Hetzner bare-metal cluster network surface
 
-How a bare-metal kubeaid cluster's traffic divides between the Hetzner
-vSwitch (private) and the public IP, and how the Cilium host firewall
-(`CiliumClusterwideNetworkPolicy`) locks the public side down.
+How a bare-metal cluster's traffic divides between the Hetzner vSwitch
+(private) and the public IP, and how the Cilium host firewall
+(a `CiliumClusterwideNetworkPolicy`, CCNP) closes the public side.
 
 ## Why the Cilium host firewall, not the Hetzner Robot firewall
 
-The public surface is locked down with a Cilium host firewall
-(`--enable-host-firewall` + a `CiliumClusterwideNetworkPolicy` selecting
-all nodes via an empty `nodeSelector.matchLabels`). Earlier versions used
-the Hetzner Robot API firewall. That approach had a hard **10-rule-per-direction
-cap** that cannot express per-node `/32` rules for a 6-node cluster (each
-node's public IP needs its own ACCEPT rule for etcd peer traffic, and a
-6-node cluster's control-plane inbound ruleset exceeds 10 rules once SSH,
-etcd peers, 80/443, ICMP, and return traffic are all in).
+The public side is closed with a Cilium host firewall: Cilium's
+`hostFirewall` mode plus a CCNP that selects every node. Earlier versions
+used the Hetzner Robot firewall, which allows at most 10 rules per
+direction. That can't hold per-node `/32` rules for a 6-node cluster: each
+node's public IP needs its own rule for etcd peer traffic, and with SSH,
+80/443, ICMP and return traffic added, a 6-node control plane passes 10.
 
-The Cilium host firewall removes the cap entirely, uses **identity-based
-matching** (`remote-node`, `kube-apiserver`, `cluster`) so it needs no
-per-IP enumeration and scales automatically as the cluster grows, and is
-**declarative/GitOps** — the policy lives in git and ArgoCD reconciles it
-rather than a clusteraid imperative API call.
+The Cilium host firewall has no rule limit. It matches by identity
+(`remote-node`, `kube-apiserver`, `cluster`), so it needs no list of IPs for
+cluster traffic, and the policy lives in Git where Argo CD applies it,
+instead of clusteraid calling the Robot API.
 
 | | Cilium host firewall | Hetzner Robot firewall |
 |---|---|---|
-| GitOps | ✓ declarative, ArgoCD, self-healing | ✗ imperative (clusteraid GET-diff-POST) |
-| Cloud-agnostic | ✓ one policy on every node (bare-metal + HCloud + any cloud) | ✗ bare-metal Robot API only |
-| Rule cap | ✓ none — identity-based | ✗ hard 10-rule-per-direction cap |
-| Stateful | ✓ conntrack (no `32768-65535` return-traffic hack needed) | ✗ stateless (needs explicit return-traffic allow) |
-| Kernel-resident | ✓ eBPF datapath pinned to kernel — persists across cilium-agent crash/restart | ✗ infrastructure edge — holds during boot, but imperative application |
-| Fresh-node boot gap | ⚠ small gap before cilium-agent first loads (optionally covered by a thin Robot edge) | ✓ holds at the infrastructure edge from first boot |
+| Managed by | Argo CD, from Git | clusteraid API calls (read, diff, write) |
+| Where it works | Any node: bare metal, HCloud, other clouds | Hetzner bare metal only |
+| Rule limit | None | 10 per direction |
+| Stateful | Yes, conntrack | No, return traffic needs its own rules |
+| When cilium-agent restarts | Still enforced: the eBPF programs stay loaded in the kernel | Not affected |
+| A freshly booted node | Open until cilium-agent first loads the policy | Enforced from first boot |
 
-**The "exposed in the cilium-restart window" claim in earlier versions was
-wrong.** The eBPF datapath is pinned in kernel BPF maps and remains enforced
-even when the cilium-agent process is down (crashed, restarting, or being
-upgraded). The only genuine gap is a **fresh node boot** before the
-cilium-agent first loads and pins the maps — a narrow window that can be
-covered by keeping a thin Hetzner Robot firewall that allows only SSH (for
-operator access during bootstrap) while the node initialises.
+The only real gap is a freshly booted node before cilium-agent first loads
+the policy. A small Robot firewall that allows only SSH could cover that
+window. clusteraid doesn't set one up.
 
-**Note on the Robot firewall and vSwitch traffic.** The Robot firewall does
-NOT leave vSwitch / private traffic "physically untouched". In practice we
-have observed the Robot firewall filtering port `10250` on the vSwitch
-interface, which caused kubelet→node health check failures. This is a
-Robot firewall limitation — it applies to all interfaces on the server, not
-only the public NIC. The Cilium host firewall uses identity-based matching
-and can be scoped precisely to `world` traffic, leaving `remote-node` /
-`cluster` / `kube-apiserver` identities fully unrestricted.
+Two more things learned from the Robot firewall:
 
-**Note on NetBird overlay traffic.** NetBird peer traffic arrives over the
-WireGuard overlay with overlay-CIDR source IPs, which Cilium classifies as
-`world` (not cluster identity). The `fromEntities: [world]` ingress rule
-must be ordered and scoped deliberately so it does not inadvertently block
-the NetBird path. The kubeaid CCNP places the identity-based allow (which
-is unrestricted by port) first, so cluster-internal and NetBird overlay
-traffic is always permitted regardless of what the `world` rule says.
+- It applies to every interface on the server, not just the public one. We
+  saw it filter port `10250` on the vSwitch interface, which broke kubelet
+  health checks. The Cilium policy can be scoped to `world` traffic and
+  leave `remote-node`, `cluster` and `kube-apiserver` alone.
+- Cilium allow rules add up, and their order doesn't matter. The identity
+  rule lets node, pod and API server traffic through whatever the `world`
+  rules allow. NetBird traffic from the overlay is classed as `world`, so
+  `kubectl` over NetBird goes through the in-cluster NetBird proxy, which
+  reaches the API server from inside the cluster.
 
-### The `controlPlaneEndpoint` and the public apiserver
+## Traffic split: vSwitch (private) and public IP
 
-The kube-apiserver is reachable on the public failover IP. CAPI's management
-cluster must reach it during bootstrap (before NetBird exists), so the
-apiserver is **public and auth-gated** at bootstrap time. Truly hiding the
-apiserver behind a private kube-vip VIP requires that the VIP be set at
-provisioning time — it is not retrofittable on a live cluster without
-re-generating kubeadm certificates.
+### Stays on the vSwitch
 
-The `publicPorts` in the Cilium CCNP therefore includes `6443` only when
-explicitly added by the operator (the default is `[80, 443]`). For clusters
-that want the apiserver reachable from the internet, add `6443` to
-`hostNetworkPolicy.publicPorts`. For clusters where the apiserver is
-NetBird-only, leave it absent — the identity-based allow rule already permits
-internal cluster traffic to 6443.
-
-## Traffic split: vSwitch (private) vs public IP
-
-### Stays on vSwitch — never touches the public IP
-
-The Hetzner vSwitch is an L2 segment between the bare-metal nodes (and
-to the HCloud network for hybrid mode). Traffic on it never leaves
-Hetzner's datacenter network. Blocking the public IP doesn't affect
-anything in this table.
+The Hetzner vSwitch is an L2 segment between the bare-metal nodes (and to
+the HCloud network in hybrid mode). Its traffic never leaves Hetzner's
+network, and closing the public IP doesn't affect anything in this table.
 
 | Traffic | Source IP | Destination IP | Why it matters |
-|---------|-----------|----------------|----------------|
-| etcd peer-to-peer | `10.0.1.x` (vSwitch) | other masters' `10.0.1.x` | quorum + state replication |
-| kubelet → kube-apiserver | `10.0.1.x` | `controlPlaneEndpoint` | node health / pod status |
-| pod-to-pod (Cilium native routing) | node `10.0.1.x` + pod CIDR | other nodes' `10.0.1.x` + pod CIDR | workload traffic |
-| CCM-managed internal Services / LB | `10.0.1.x` | `10.0.1.x` | intra-cluster service mesh |
+|---|---|---|---|
+| kube-apiserver to kubelet | `10.0.1.x` (vSwitch) | other nodes' `10.0.1.x`, port 10250 | `kubectl logs`, `exec` and `port-forward` |
+| Pod to pod (Cilium VXLAN tunnel, UDP 8472) | node `10.0.1.x` | other nodes' `10.0.1.x` | workload traffic |
+| Internal Services and load balancers | `10.0.1.x` | `10.0.1.x` | in-cluster services |
 
-### Must touch the public IP today
+### Uses the public IP
 
-| Traffic | Why it can't (yet) move off public |
-|---------|-----------------------------------|
-| `controlPlaneEndpoint: <failover-IP>:6443` | failover IP delivered to master's public NIC; kernel routes `:6443` there |
-| cloud-init `apt-get` + `wget` (during install) | egress to apt mirrors / GitHub releases / container registries |
-| Operator's `kubectl` / `argocd` from laptop | public `:6443` today; goal is NetBird-only |
-| Public-facing Traefik (customer routes) | `web` / `websecure` IngressClass on public `:80` / `:443` |
+| Traffic | Why it can't move off the public IP yet |
+|---|---|
+| kubelet to kube-apiserver, through `controlPlaneEndpoint: <failover-IP>:6443` | The failover IP is routed to a control plane node's public interface |
+| etcd peer to peer, 2379 and 2380 | The chart doesn't set etcd's advertise address on bare metal, so kubeadm takes the one on the default route, the public IP |
+| cloud-init `apt-get` and downloads during install | Egress to apt mirrors, GitHub releases and container registries |
+| Your `kubectl` and `argocd` | Public `:6443` until the lockdown step; after it, over NetBird or an SSH tunnel to a control plane node |
+| Public Traefik routes | The `web` and `websecure` ingress classes on public `:80` and `:443` |
 
-## Cilium host-firewall policy
+## The policy
 
-The kubeaid chart (`argocd-helm-charts/cilium`) ships a
-`CiliumClusterwideNetworkPolicy` named `kubeaid-host-firewall`, gated on
-`hostNetworkPolicy.enabled: true` in the chart values. clusteraid renders
-this block automatically for Hetzner bare-metal clusters when
-`firewall.enabled` is not explicitly `false`.
+KubeAid's cilium chart (`argocd-helm-charts/cilium`) ships a CCNP named
+`kubeaid-host-firewall`, created when `hostNetworkPolicy.enabled` is true.
 
-### Ingress rule order (first-match semantics)
+For a Hetzner cluster with bare-metal nodes, unless
+`cloud.hetzner.bareMetal.firewall.enabled` is `false`, clusteraid writes
+this into `values-cilium.yaml`:
 
-1. **Identity allow (unrestricted)** — `fromEntities: [host, remote-node,
-   health, cluster, kube-apiserver]`. Permits all cluster-internal traffic
-   including node↔node etcd/kubelet, pod traffic, apiserver probes, Cilium
-   health checks, and localhost. **This rule comes first** to prevent
-   cluster-internal lockout.
+- `cilium.hostFirewall.enabled: true`, which turns on Cilium's host firewall
+  datapath;
+- `hostNetworkPolicy.enabled: false`, so the policy isn't applied yet;
+- `hostNetworkPolicy.allowSshFrom`, from `firewall.allowSshFrom`;
+- `hostNetworkPolicy.apiserverSourceCIDRs`: each node's public IP as a `/32`.
 
-2. **SSH from specific CIDRs** (rendered when `allowSshFrom` is non-empty)
-   — `fromCIDR` rule accepting port 22/TCP from the listed sources. Bare IPs
-   are normalised to `/32` at render time.
+The policy goes live in the lockdown step at the end of `cluster bootstrap`,
+once `clusterctl move` has moved the Cluster API objects into the cluster.
+clusteraid applies the CCNP to the cluster directly, then pushes a branch
+named `enable-host-firewall-<cluster>` that flips `hostNetworkPolicy.enabled`
+to `true` in kubeaid-config, so Git matches the cluster once you merge it.
+On GitHub the clusteraid app opens the pull request; elsewhere clusteraid
+prints the link to open it. It doesn't merge this one: review and merge it
+yourself, before the next Argo CD sync of `cilium`, or the sync removes the
+policy again and the nodes are open.
+`cluster.lockdown` decides whether it asks first: unset asks, `true` applies
+without asking, `false` skips the step.
 
-3. **World ingress** — `fromEntities: [world]` accepting the ports in
-   `publicPorts` (default: `80`, `443`) plus port `22/TCP` only when
-   `allowSshFrom` is empty (empty list = SSH open to world). Also includes
-   ICMP echo (`type 8, family IPv4`) for operational ping.
+After lockdown, 6443 only answers the node IPs. clusteraid prints how to
+reach the API server: `netbird kubernetes write-kubeconfig <cluster>` when
+`cluster.netbird` is set, otherwise an SSH tunnel such as
+`ssh -L 6443:127.0.0.1:6443 root@<control-plane-ip>` and then
+`kubectl --server https://127.0.0.1:6443`. Add `--tls-server-name kubernetes` to
+that command: the API server's certificate doesn't cover `127.0.0.1`.
 
-### Why 6443 is restricted to `apiserverSourceCIDRs`, not world-public
+### Ingress rules
 
-The kube-apiserver on bare-metal kubeaid clusters is intentionally
-**reachable + auth-gated**: CAPI's management cluster must reach it on the
-public failover IP during bootstrap (before NetBird exists), and retrofitting
-a private kube-vip VIP onto a live cluster is not feasible without re-issuing
-apiserver certificates. But 6443 is **never** in the world `publicPorts`
-default — it is exposed through a *separate* CCNP rule restricted to
-`apiserverSourceCIDRs` (the node public IPs), so only the nodes reach it, not
-the whole internet. Port 6443 is still protected by mTLS + RBAC; the host
-firewall's value is denying every *other* port (scanners, uninvited ingress),
-not hiding the apiserver. Making it world-reachable requires the operator to
-explicitly add `6443` to `hostNetworkPolicy.publicPorts`; locking it down
-further (NetBird-only) is a day-1 change (private-VIP set at provisioning
-time), out of scope for the default policy.
+1. Identity allow, any port: `fromEntities: [host, remote-node, health,
+   cluster, kube-apiserver]`. This covers node-to-node etcd and kubelet
+   traffic, pods, apiserver probes, Cilium health checks and localhost, so
+   the cluster can't lock itself out.
+2. SSH from listed sources, when `allowSshFrom` is set: port 22/TCP from
+   those CIDRs. A bare IP becomes a `/32`.
+3. The API server and etcd from the node IPs, when `apiserverSourceCIDRs` is
+   set: ports 6443, 2379 and 2380/TCP from each node's public IP. Every
+   node's kubelet dials the public failover IP, so every node IP has to be
+   listed.
+4. World: the ports in `publicPorts` (default 80 and 443), plus 22/TCP when
+   `allowSshFrom` is empty.
+5. ICMP echo from the world, for ping.
 
-## Override hooks (in `general.yaml`)
+The chart also supports `dhcpServerCIDRs` and `privateCIDRs` rules.
+clusteraid doesn't set them.
 
-These live under `cloud.hetzner.bareMetal.firewall`.
+### Why 6443 isn't open to the world
+
+During bootstrap the management cluster has to reach the API server on the
+public failover IP, before NetBird exists, so the API server stays on a
+public address. Moving it behind a private kube-vip address later isn't
+possible without reissuing the API server certificates; that has to be
+decided when the cluster is created.
+
+So 6443 is never in the default `publicPorts`. Rule 3 opens it only to the
+node IPs. Port 6443 is still protected by mTLS and RBAC; the host firewall's
+job is to close every other port. To open the API server to the internet,
+add `6443` to `hostNetworkPolicy.publicPorts` in `values-cilium.yaml` in
+kubeaid-config.
+
+## Settings in `general.yaml`
+
+These live under `cloud.hetzner.bareMetal.firewall`:
 
 | Key | Default | Purpose |
-|-----|---------|---------|
-| `firewall.enabled` | `true` | set `false` to opt out — the Cilium CCNP will not be rendered; the cluster relies on an upstream L3 firewall or cloud-provider security groups |
-| `firewall.allowSshFrom` | `[]` | restrict inbound SSH (`22`) to these sources on every node; empty = allow from all. Each entry is an IPv4 address or CIDR (bare address ⇒ `/32`); hostnames are not accepted |
+|---|---|---|
+| `enabled` | `true` | Set `false` to leave the policy out, for example when an upstream firewall already fronts the cluster |
+| `allowSshFrom` | `[]` | Limit SSH (22) on every node to these IPv4 addresses or CIDRs. A bare address means `/32`; host names aren't accepted. Empty allows SSH from anywhere |
 
-The `firewall.allowPublic` field is not rendered into the Cilium CCNP — `publicPorts`
-is fixed at `[80, 443]` in the chart defaults. To expose additional ports
-publicly, add them directly to `hostNetworkPolicy.publicPorts` in the chart values
-overlay (`values-cilium.yaml` in the kubeaid-config repo).
+`firewall.allowPublic` is left over from the Robot firewall. It's parsed and
+validated, and only logs a warning when set. To open more public ports, add them to
+`hostNetworkPolicy.publicPorts` in `values-cilium.yaml` in kubeaid-config.
 
-## Why this matters
+## Why closing the public IPs doesn't break the cluster
 
-The split above is the load-bearing reason kubeaid clusters can have
-their public IPs locked down without breaking cluster operation:
-
-- Inter-node traffic (etcd, kubelet, pods, services) all stays on the
-  vSwitch by design — the chart's `bareMetalHosts[*].privateIP` field
-  populates every relevant `--advertise-address` / `--bind-address`
-  / endpoint configuration. The Cilium identity rule covers this
-  without per-IP enumeration.
-- Pod egress to the internet routes through the host network only
-  for hostNetwork pods (a tiny minority); regular pods egress via the
-  CCM-managed LB or via Cilium's outbound NAT, neither of which
-  touches the host's public-IP firewall directly.
-- The operator-facing surfaces (`kubectl`, SSH, admin UIs) move to
-  NetBird-only access — that's the actual security upgrade.
+- Pod and Service traffic between nodes stays on the vSwitch: the chart sets
+  each node's kubelet `node-ip` to `bareMetalHosts[*].privateIP`.
+- etcd and kubelet traffic that does use the public IPs is allowed by rules
+  1 and 3.
+- Only `hostNetwork` pods send internet traffic from the host's own
+  network. Regular pods go out through Cilium's NAT or a load balancer.
+- Access for people (`kubectl`, SSH, admin UIs) moves to NetBird.
