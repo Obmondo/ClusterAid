@@ -239,6 +239,54 @@ func (d unrestoredDatabase) reportText(volumes bool) string {
 	return d.restoreText()
 }
 
+// backSummary says what came of each database, when not every one is restored from its backups:
+// "keycloak is restored, crm started empty and wiki isn't restored". It's "" when they all are.
+func (r *databaseRestores) backSummary() string {
+	var restored, empty []string
+	for _, restore := range r.plan.Databases {
+		switch {
+		case r.leftIndex(restore.Instance) >= 0:
+		case restore.pointInTime():
+			restored = append(restored, restore.Instance)
+		default:
+			empty = append(empty, restore.Instance)
+		}
+	}
+	if len(empty) == 0 && len(r.left) == 0 {
+		return ""
+	}
+	var parts []string
+	if len(restored) > 0 {
+		parts = append(parts, joinNames(restored)+" "+isOrAre(restored)+" restored")
+	}
+	if len(empty) > 0 {
+		parts = append(parts, joinNames(empty)+" started empty")
+	}
+	if left := r.leftNames(); len(left) > 0 {
+		parts = append(parts, joinNames(left)+" "+isOrAre(left)+"n't restored")
+	}
+	return joinNames(parts)
+}
+
+func (r *databaseRestores) leftNames() []string {
+	return instances(r.left)
+}
+
+func instances(restores []databaseRestore) []string {
+	var names []string
+	for _, restore := range restores {
+		names = append(names, restore.Instance)
+	}
+	return names
+}
+
+func isOrAre(names []string) string {
+	if len(names) == 1 {
+		return "is"
+	}
+	return "are"
+}
+
 // restoreLeftSteps is how to bring back the databases that were left.
 func (r *databaseRestores) restoreLeftSteps() []ui.Step {
 	if len(r.left) == 0 {

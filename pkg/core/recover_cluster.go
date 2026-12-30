@@ -214,7 +214,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		bootstrapArgs.AfterAppsUp = func(ctx context.Context) {
 			err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finish())
 			if err != nil {
-				stop(ctx, notBackToNormalReport(err))
+				stop(ctx, notBackToNormalReport(run, lock, err))
 				return
 			}
 			lock.release(ctx)
@@ -326,11 +326,6 @@ func (f *clusterFolder) addAppBackups(
 func planRecovery(
 	ctx context.Context, args RecoverClusterArgs, keyBackups []kubernetes.SealedSecretsKeyBackup, unfinished *recoveryPlan,
 ) (recoveryPlan, recoveryScope, string) {
-	if !stdinIsTerminal() {
-		failure.MarkNotAFailure()
-		return recoveryPlan{}, recoveryScope{}, noTerminalToConfirm
-	}
-
 	var inventories []databaseInventory
 	var err error
 	if unfinished == nil && len(backedUpDatabases()) > 0 {
@@ -605,9 +600,28 @@ func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, ski
 }
 
 // notBackToNormalReport is for a rebuild whose last commit failed: everything else is done.
-func notBackToNormalReport(err error) string {
-	return fmt.Sprintf("%s is back and its databases are restored, but kubeaid-config isn't back to normal: "+
-		"the last commit failed: %s.\n  Make it yourself: remove %s and the global.postgresql.recover settings from "+
-		"the cluster's folder in kubeaid-config. A rerun can't, once the restored databases have new backups.",
-		clusterName(), err, recoveryPlanFile)
+func notBackToNormalReport(run *databaseRestores, lock *recoveryLock, err error) string {
+	back := " and its databases are restored"
+	if summary := run.backSummary(); summary != "" {
+		back = " (" + summary + ")"
+	} else if len(run.plan.Databases) == 0 {
+		back = ""
+	}
+	report := fmt.Sprintf("%s is back%s, but kubeaid-config isn't back to normal: the last commit failed: %s.",
+		clusterName(), back, err)
+
+	fix := "remove " + recoveryPlanFile + " and the global.postgresql.recover settings from the cluster's folder in kubeaid-config."
+	if len(run.left) > 0 {
+		// That's what the commit does: the plan stays for the restore in place of the ones left.
+		fix = "in the cluster's folder in kubeaid-config, set kind to " + string(recoverKindRestoreInPlace) + " in " +
+			recoveryPlanFile + " and keep only " + joinNames(run.leftNames()) + " in it"
+		if restored := run.restored().Databases; len(restored) > 0 {
+			fix += ", and remove the global.postgresql.recover settings of " + joinNames(instances(restored))
+		}
+		fix += "."
+	}
+	if lock.bucket != nil {
+		fix += " Then delete " + recoveryLockObject + " from " + lock.bucketName + "."
+	}
+	return report + "\n  Make it yourself: " + fix + " A rerun can't, once the restored databases have new backups."
 }

@@ -86,7 +86,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
-	plan, refusal := planRestoreInPlace(ctx, clusterClient, unfinished, args)
+	plan, carriesOn, refusal := planRestoreInPlace(ctx, clusterClient, unfinished, args)
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
@@ -121,7 +121,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 
 	bar.Describe("Restoring the databases")
 	run := &databaseRestores{
-		clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: unfinished != nil,
+		clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: carriesOn,
 	}
 	defer setInterruptNote("")
 	for i := range plan.Databases {
@@ -136,13 +136,22 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 			return
 		}
 	}
+	setInterruptNote("")
 	plan = run.restored()
 	backupProblems := startBaseBackups(ctx, clusterClient, plan)
 
 	bar.Describe("Putting kubeaid-config back to normal")
 	err = commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finishInPlace())
 	if err != nil {
-		report := "The databases are restored and their apps are Healthy, but kubeaid-config isn't back to normal: " +
+		back := "The databases are restored and their apps are Healthy"
+		if len(run.left) > 0 {
+			back = run.backSummary()
+			if len(plan.Databases) > 0 {
+				back += ". The restored ones' apps are Healthy"
+			}
+			back = strings.ToUpper(back[:1]) + back[1:]
+		}
+		report := back + ", but kubeaid-config isn't back to normal: " +
 			"the last commit failed: " + err.Error() + ".\n  Run `" + rerunCommand() + "` again: it carries on from here " +
 			"and makes that commit."
 		if apps := automaticSyncApps(plan); len(apps) > 0 {
@@ -281,10 +290,10 @@ func unfinishedPlanIn(repo *goGit.Repository, file string, kind recoverKind) (*r
 }
 
 // planRestoreInPlace asks which databases to restore and to when, or whether to carry on with an
-// unfinished plan, and has the operator type the cluster's name. It returns a refusal when the run
-// must stop; this run has changed nothing by then.
+// unfinished plan, and has the operator type the cluster's name. carriesOn is set when it carries on
+// with that plan. It returns a refusal when the run must stop; this run has changed nothing by then.
 func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfinished *recoveryPlan, args RecoverClusterArgs,
-) (recoveryPlan, string) {
+) (plan recoveryPlan, carriesOn bool, refusal string) {
 	// The kind question has it already.
 	if args.Kind != "" {
 		fmt.Println(recoverHeading() + "\n")
@@ -292,24 +301,24 @@ func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfini
 
 	plan, carriesOn, err := pickRestoreInPlace(ctx, clusterClient, unfinished, args.SkipPRWorkflow)
 	if errors.Is(err, huh.ErrUserAborted) {
-		return recoveryPlan{}, cancelledInPlace(unfinished)
+		return recoveryPlan{}, false, cancelledInPlace(unfinished)
 	}
 	if err != nil {
-		return recoveryPlan{}, "Couldn't plan the restore: " + err.Error() + ". This run changed nothing."
+		return recoveryPlan{}, false, "Couldn't plan the restore: " + err.Error() + ". This run changed nothing." + unreachableNextStep(err)
 	}
 	if len(plan.Databases) == 0 {
 		failure.MarkNotAFailure()
-		return recoveryPlan{}, "No database was picked. Nothing was changed."
+		return recoveryPlan{}, false, "No database was picked. Nothing was changed."
 	}
 	if refusal := databaseRecoveryRefusal(plan); refusal != "" {
-		return recoveryPlan{}, refusal
+		return recoveryPlan{}, false, refusal
 	}
 	var picked []backedUpDatabase
 	for _, restore := range plan.Databases {
 		picked = append(picked, restore.database)
 	}
 	if refusal := valuesFilesRefusal(picked); refusal != "" {
-		return recoveryPlan{}, refusal
+		return recoveryPlan{}, false, refusal
 	}
 
 	// The box of a plan that's carried on with was shown before the question.
@@ -318,12 +327,12 @@ func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfini
 	}
 	err = askInPlaceConfirm(plan)
 	if errors.Is(err, huh.ErrUserAborted) {
-		return recoveryPlan{}, cancelledInPlace(unfinished)
+		return recoveryPlan{}, false, cancelledInPlace(unfinished)
 	}
 	if err != nil {
-		return recoveryPlan{}, "Couldn't ask to confirm the restore: " + err.Error() + ". This run changed nothing."
+		return recoveryPlan{}, false, "Couldn't ask to confirm the restore: " + err.Error() + ". This run changed nothing."
 	}
-	return plan, ""
+	return plan, carriesOn, ""
 }
 
 func cancelledInPlace(unfinished *recoveryPlan) string {

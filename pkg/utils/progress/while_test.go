@@ -53,6 +53,15 @@ func TestWhile(t *testing.T) {
 	assert.Equal(t, "↻ Reading the backups\033[2K\r", screen.String(), "its line is erased")
 }
 
+func TestStopActiveErasesWhilesLine(t *testing.T) {
+	var screen strings.Builder
+	While(&screen, "Reading the key backups", func() {
+		StopActive()
+		screen.WriteString("To carry on, run it again.")
+	})
+	assert.Equal(t, "To carry on, run it again.", onScreen(t, screen.String()))
+}
+
 func TestNote(t *testing.T) {
 	var screen strings.Builder
 	While(&screen, "Reading git", func() {
