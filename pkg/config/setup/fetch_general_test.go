@@ -53,11 +53,11 @@ func (r mapRepo) Folders() []string {
 func useFetchSeams(t *testing.T, repo configRepo, terminal bool, ask func(KubeAidConfigSource, string) (KubeAidConfigSource, error)) string {
 	t.Helper()
 
-	origOpen, origTerminal, origAsk := openConfigRepoFn, stdinIsTerminal, askSourceFn
+	origOpen, origAuth, origTerminal, origAsk := openConfigRepoFn, configRepoAuthFn, stdinIsTerminal, askSourceFn
 	origDirectory, origName := globals.ConfigsDirectory, globals.ClusterName
 	origFile, origSecrets := globals.GeneralConfigFileName, globals.SecretsDirectory
 	t.Cleanup(func() {
-		openConfigRepoFn, stdinIsTerminal, askSourceFn = origOpen, origTerminal, origAsk
+		openConfigRepoFn, configRepoAuthFn, stdinIsTerminal, askSourceFn = origOpen, origAuth, origTerminal, origAsk
 		globals.ConfigsDirectory, globals.ClusterName = origDirectory, origName
 		globals.GeneralConfigFileName, globals.SecretsDirectory = origFile, origSecrets
 	})
@@ -66,6 +66,7 @@ func useFetchSeams(t *testing.T, repo configRepo, terminal bool, ask func(KubeAi
 	globals.ConfigsDirectory = directory
 	globals.ClusterName = "demo"
 
+	configRepoAuthFn = func(string) (transport.AuthMethod, error) { return nil, nil }
 	openConfigRepoFn = func(_ context.Context, url string, _ transport.AuthMethod) (configRepo, error) {
 		if url != "git@example.com:org/kubeaid-config.git" {
 			return nil, errors.New("unexpected repo " + url)
@@ -259,7 +260,7 @@ func TestConfigRepoAuth(t *testing.T) {
 // Mutates SSH_AUTH_SOCK and os.Stderr — sequential only.
 func TestFetchAsksForATouch(t *testing.T) {
 	useFetchSeams(t, nil, false, nil)
-	openConfigRepoFn = openConfigRepo
+	openConfigRepoFn, configRepoAuthFn = openConfigRepo, configRepoAuth
 	sshagenttest.Start(t, sshagenttest.YubiKeyComment)
 	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
 	require.NoError(t, os.WriteFile(knownHosts, nil, 0o600))

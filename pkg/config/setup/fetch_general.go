@@ -66,6 +66,7 @@ type configRepo interface {
 
 var (
 	openConfigRepoFn = openConfigRepo
+	configRepoAuthFn = configRepoAuth
 	stdinIsTerminal  = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) } //nolint:gosec // G115: file descriptors fit an int.
 	askSourceFn      = askSource
 
@@ -193,7 +194,7 @@ func (r *Recovery) fetchGeneralConfig(ctx context.Context, source KubeAidConfigS
 	}
 
 	// Without an SSH agent this asks for a key file, so it comes before the spinner.
-	auth, err := configRepoAuth(source.RepoURL)
+	auth, err := configRepoAuthFn(source.RepoURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading %s: %w", source.RepoURL, err)
 	}

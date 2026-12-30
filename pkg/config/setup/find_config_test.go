@@ -199,6 +199,9 @@ func TestFetchedGeneralConfigStaysOutOfACheckout(t *testing.T) {
 	put(t, "", home, "repo/.git/HEAD")
 	source := KubeAidConfigSource{RepoURL: "git@example.com:org/kubeaid-config.git", Folder: "demo"}
 	stdinIsTerminal = func() bool { return false }
+	savedAuth := configRepoAuthFn
+	t.Cleanup(func() { configRepoAuthFn = savedAuth })
+	configRepoAuthFn = func(string) (transport.AuthMethod, error) { return nil, nil }
 	openConfigRepoFn = func(context.Context, string, transport.AuthMethod) (configRepo, error) {
 		return mapRepo{"k8s/demo/clusteraid.general.yaml": "cluster: {name: demo}\n"}, nil
 	}
