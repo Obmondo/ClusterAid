@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	sealedsecrets "github.com/bitnami-labs/sealed-secrets/pkg/apis/sealedsecrets/v1alpha1"
@@ -127,6 +128,10 @@ func TestAlertmanagerMainTemplate(t *testing.T) {
 	var alertmanagerConfig struct {
 		Route struct {
 			Receiver string `json:"receiver"`
+			Routes   []struct {
+				Receiver string   `json:"receiver"`
+				Matchers []string `json:"matchers"`
+			} `json:"routes"`
 		} `json:"route"`
 		Receivers []struct {
 			Name           string `json:"name"`
@@ -143,6 +148,21 @@ func TestAlertmanagerMainTemplate(t *testing.T) {
 	}
 	require.NoError(t, yaml.Unmarshal(alertmanagerYAML, &alertmanagerConfig))
 	assert.Equal(t, "obmondo", alertmanagerConfig.Route.Receiver)
+
+	// A route without matchers takes every alert, so none may come before the
+	// route that mutes the Kubernetes end-of-life alerts.
+	muteMatchers := []string{"alertname =~ KubernetesVersionInfoEos|KubernetesVersionInfoEol"}
+	muteRouteFound := false
+	for _, route := range alertmanagerConfig.Route.Routes {
+		if slices.Equal(route.Matchers, muteMatchers) {
+			muteRouteFound = true
+			assert.Equal(t, "null", route.Receiver)
+			break
+		}
+		assert.NotEmpty(t, route.Matchers,
+			"the %q route has no matchers and comes before the mute", route.Receiver)
+	}
+	assert.True(t, muteRouteFound, "the end-of-life alerts must be muted")
 
 	obmondoReceiverFound := false
 	for _, receiver := range alertmanagerConfig.Receivers {
