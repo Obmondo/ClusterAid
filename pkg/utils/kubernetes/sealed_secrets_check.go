@@ -5,6 +5,7 @@ package kubernetes
 
 import (
 	"bytes"
+	"context"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	k8sYAML "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/util/keyutil"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // sealedSecretKindLine tells a SealedSecret's manifest from a file that only mentions one.
@@ -63,6 +65,43 @@ func ReadSealedSecrets(dir string) ([]sealedSecretsV1Aplha1.SealedSecret, error)
 		found = append(found, inFile...)
 	}
 	return found, nil
+}
+
+// SealedSecretNamespaces returns the namespaces that sealed targets, sorted and without
+// repeats, leaving out the ones in alreadyCreated. ReadSealedSecrets gives a SealedSecret
+// in a folder without a namespace the folder's name, so every entry has one unless the file
+// sits at the top of the cluster folder.
+func SealedSecretNamespaces(sealed []sealedSecretsV1Aplha1.SealedSecret, alreadyCreated []string) []string {
+	skip := make(map[string]bool, len(alreadyCreated)+len(sealed))
+	for _, namespace := range alreadyCreated {
+		skip[namespace] = true
+	}
+	var namespaces []string
+	for i := range sealed {
+		namespace := sealed[i].Namespace
+		if namespace == "" || skip[namespace] {
+			continue
+		}
+		skip[namespace] = true
+		namespaces = append(namespaces, namespace)
+	}
+	slices.Sort(namespaces)
+	return namespaces
+}
+
+// EnsureSealedSecretNamespaces creates the namespaces that the SealedSecrets in dir
+// target, skipping the namespaces already created.
+func EnsureSealedSecretNamespaces(ctx context.Context, dir string, clusterClient client.Client, alreadyCreated []string) error {
+	sealed, err := ReadSealedSecrets(dir)
+	if err != nil {
+		return fmt.Errorf("reading SealedSecrets: %w", err)
+	}
+	for _, namespace := range SealedSecretNamespaces(sealed, alreadyCreated) {
+		if err := CreateNamespace(ctx, namespace, clusterClient); err != nil {
+			return fmt.Errorf("creating namespace %q: %w", namespace, err)
+		}
+	}
+	return nil
 }
 
 // DecodeSealedSecrets reads the SealedSecrets in a manifest.

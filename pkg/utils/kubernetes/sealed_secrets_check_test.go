@@ -87,3 +87,20 @@ func TestReadSealedSecretsRefusesABrokenOne(t *testing.T) {
 	_, err := ReadSealedSecrets(dir)
 	require.ErrorContains(t, err, "x.yaml")
 }
+
+func TestSealedSecretNamespaces(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := sealingKey(t)
+	// kubeaid-config keeps a SealedSecret for an app of the user's own in a folder
+	// named after the namespace, and the namespace isn't there on a fresh cluster.
+	sealTo(t, dir, key, "home-assistant", "admin", false)
+	sealTo(t, dir, key, "monitoring", "obmondo-clientcert", true)
+	sealTo(t, dir, key, "home-assistant", "backup", true)
+
+	sealed, err := ReadSealedSecrets(dir)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"home-assistant"},
+		SealedSecretNamespaces(sealed, []string{"crossplane", "monitoring", "sealed-secrets"}))
+	assert.Equal(t, []string{"home-assistant", "monitoring"}, SealedSecretNamespaces(sealed, nil))
+	assert.Empty(t, SealedSecretNamespaces(nil, []string{"monitoring"}))
+}

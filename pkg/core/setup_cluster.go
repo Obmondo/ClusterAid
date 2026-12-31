@@ -213,6 +213,16 @@ func SetupCluster(ctx context.Context, args SetupClusterArgs) {
 		GitAuthMethod:    args.GitAuthMethod,
 	})
 
+	// The `secrets` ArgoCD App syncs second and applies every SealedSecret in
+	// kubeaid-config, before the apps that create their own namespaces. A
+	// SealedSecret for an app namespace of the user's own (for example
+	// k8s/<cluster>/sealed-secrets/home-assistant/admin.yaml) fails with
+	// `namespaces "home-assistant" not found` and never gets better. Create the
+	// namespaces the SealedSecrets target up front too. SetupKubeAidConfig has
+	// just rendered the cluster folder, so a fresh cluster has the manifests.
+	err := kubernetes.EnsureSealedSecretNamespaces(ctx, utils.GetClusterDir(), args.ClusterClient, namespacesToBeCreated)
+	assert.AssertErrNil(ctx, err, "Failed creating namespaces for SealedSecrets")
+
 	// Install and setup ArgoCD.
 	releaseArgoCD := bar.InProgress("Installing and configuring ArgoCD")
 	projectRoleToken, err := kubernetes.InstallAndSetupArgoCD(ctx, utils.GetClusterDir(), args.ClusterClient)
