@@ -825,7 +825,7 @@ re-encryption noise that produced spurious PRs on every run.</p>
 <p>KubePrometheusConfig picks the kube-prometheus release (version), for example v0.19.0. It must
 support the cluster's Kubernetes version. Unset, clusteraid uses the newest one that does.
 
-grafanaURL is Grafana's root URL. It's only used when version is set too.</p>
+grafanaURL is Grafana's root URL.</p>
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

@@ -38,7 +38,9 @@ func TestHydrateKubePrometheusVersion(t *testing.T) {
 	tests := []struct {
 		name              string
 		k8sVersion        string
+		noKPConfig        bool
 		existingKPVersion string
+		grafanaURL        string
 		expectedKPVersion string
 	}{
 		{
@@ -83,6 +85,25 @@ func TestHydrateKubePrometheusVersion(t *testing.T) {
 			existingKPVersion: "v0.15.0",
 			expectedKPVersion: "v0.15.0",
 		},
+		{
+			name:              "keeps GrafanaURL when selecting a version",
+			k8sVersion:        "v1.34.0",
+			grafanaURL:        "https://grafana.example.com",
+			expectedKPVersion: "v0.18.0",
+		},
+		{
+			name:              "creates missing KubePrometheus config",
+			k8sVersion:        "v1.34.0",
+			noKPConfig:        true,
+			expectedKPVersion: "v0.18.0",
+		},
+		{
+			name:              "keeps existing version and GrafanaURL",
+			k8sVersion:        "v1.34.0",
+			existingKPVersion: "v0.17.0",
+			grafanaURL:        "https://grafana.example.com",
+			expectedKPVersion: "v0.17.0",
+		},
 	}
 
 	for _, tt := range tests {
@@ -99,12 +120,18 @@ func TestHydrateKubePrometheusVersion(t *testing.T) {
 					K8sVersion: tt.k8sVersion,
 				},
 				KubePrometheus: &config.KubePrometheusConfig{
-					Version: tt.existingKPVersion,
+					Version:    tt.existingKPVersion,
+					GrafanaURL: tt.grafanaURL,
 				},
+			}
+			if tt.noKPConfig {
+				config.ParsedGeneralConfig.KubePrometheus = nil
 			}
 
 			hydrateKubePrometheusVersion(ctx)
+			require.NotNil(t, config.ParsedGeneralConfig.KubePrometheus)
 			assert.Equal(t, tt.expectedKPVersion, config.ParsedGeneralConfig.KubePrometheus.Version)
+			assert.Equal(t, tt.grafanaURL, config.ParsedGeneralConfig.KubePrometheus.GrafanaURL)
 		})
 	}
 }
