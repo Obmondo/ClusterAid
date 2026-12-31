@@ -4,6 +4,7 @@
 package logger
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
@@ -11,9 +12,11 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/creack/pty"
 	"github.com/go-logr/logr"
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	clusterctlLogger "sigs.k8s.io/cluster-api/cmd/clusterctl/log"
 )
 
@@ -98,6 +101,35 @@ func TestClusterctlLoggerSetsAreIndependent(t *testing.T) {
 	second.Info("two")
 
 	assert.Equal(t, []string{"INFO : one a=1", "INFO : two b=2"}, withoutTimes(out.String()))
+}
+
+// The spinner leaves the cursor at the end of its row, so without the clear an error is glued to it.
+func TestErrorsClearTheSpinnerRowOnlyOnATerminal(t *testing.T) {
+	createTestLogger(t) // Restores the global loggers afterwards.
+
+	screen, terminal, err := pty.Open()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = terminal.Close()
+		_ = screen.Close()
+	})
+
+	file := &bytes.Buffer{}
+	CreateLogger(false, []io.Writer{file, terminal})
+	slog.Error("boom")
+
+	line, err := bufio.NewReader(screen).ReadString('\n')
+	require.NoError(t, err)
+	assert.Regexp(t, `^\x1b\[2K\r\(\d\d:\d\d\) ERROR : boom`, line)
+	assert.NotContains(t, file.String(), "\033", "the log file must stay plain text")
+}
+
+func TestErrorsStayPlainWhenStdoutIsNotATerminal(t *testing.T) {
+	_, stdout := createTestLogger(t)
+
+	slog.Error("boom")
+
+	assert.Regexp(t, `^\(\d\d:\d\d\) ERROR : boom\n$`, stdout.String())
 }
 
 // Drops the "(15:04) " prefix of each line.
