@@ -1,279 +1,240 @@
-# Hetzner k8s with NetBird-gated kube-api — architecture
+# NetBird VPN architecture
 
-> Hetzner HCloud cluster (single-node or 3-node HA control plane) where `kube-apiserver:6443` is never exposed publicly.  
-> NetBird gates network access; Keycloak is NetBird's SSO IdP; kube-apiserver is reached over the mesh via the netbird-operator clusterProxy — no OIDC on the apiserver.  
-> Outcome for end users: Teleport-style "session with role", built from off-the-shelf parts.
+How people reach KubeAid clusters without a public Kubernetes API. One VPN
+cluster runs Keycloak and the NetBird management server. Your laptop and
+your clusters join its [NetBird](https://netbird.io) WireGuard mesh, and
+`kubectl` reaches each cluster's API server over the mesh, through the
+NetBird operator's cluster proxy.
 
-See also: [architecture.md](./architecture.md) for the broader ClusterAid architecture.
+The VPN cluster's infrastructure is in
+[Hetzner HCloud VPN cluster](hetzner-hcloud-vpn-cluster.md), and its
+Keycloak setup in [Keycloak bootstrap](keycloak-bootstrap.md). The steps
+after bootstrap (first user, joining the mesh, `kubectl`) are in the
+[post-bootstrap guide](../setup/post-bootstrap.md).
 
-## Context
+## The pieces
 
-The setup, at a glance:
+| Piece | Runs | Does |
+|---|---|---|
+| VPN cluster (`cluster.type: vpn`) | Hetzner HCloud | Keycloak (managed mode), NetBird Management, Signal, Relay, dashboard and coturn, behind Traefik and a public load balancer |
+| Workload cluster (`cluster.type: workload`) | Any provider | Your workloads. With `cluster.netbird.dns` set it runs the NetBird operator, which joins the mesh with peers of its own |
+| Your laptop | | The NetBird client (`netbird up`) and `kubectl` |
 
-- **Cluster** — Hetzner HCloud Kubernetes. Either a single control-plane node, or a 3-node HA control plane.
-- **Public surface** — `kube-apiserver:6443` is sealed off from the public internet. It lives only on the NetBird WireGuard mesh.
-- **Network gate** — NetBird. The laptop must be on the mesh before kube-api is even reachable.
-- **Identity gate** — NetBird + the clusterProxy. Mesh membership authenticates you; the netbird-operator clusterProxy impersonates your NetBird groups into Kubernetes RBAC. `kube-apiserver` does no JWT/OIDC validation.
-- **kubectl flow** — once the laptop is on the mesh, `kubectl` talks to the clusterProxy peer; there is no OIDC token — your mesh identity is the credential and the proxy impersonates you into RBAC.
+Keycloak only handles logging in to NetBird. No kube-apiserver trusts
+Keycloak or validates any token from it.
 
-Topology notes:
-
-- Single-node and 3-node HA share the exact same architecture.
-- The only thing that changes between them is how many control-plane VMs run the NetBird host agent.
-- Workers always run the agent, in either topology.
-
-### Already in this repo
-- HCloud control-plane LB is created with `PublicInterface` parameterized (`PublicInterface: ptr.To(enablePublicInterface)`, `pkg/cloud/hetzner/loadbalancer.go:46`) — VPN clusters pass `false` to keep the LB private.
-- A `vpn` cluster type is defined in config (`pkg/config/general.go:130`) — this design wires it up so `clusteraid bootstrap` with `cluster.type=vpn` provisions the NetBird/VPN server itself (Phase 0).
-
-### Not yet present (this design adds)
-- NetBird
-- Keycloak (VPN clusters — NetBird's dashboard IdP)
-- The netbird-operator clusterProxy for kubectl access
-
-The stacked code branch implements all of them.
-
-## Three planes
-
-The whole design splits into three independent planes, each with one responsibility:
-
-**1. NetBird / VPN Server** — the only thing publicly reachable.
-- Separate VM, own failure domain (so a workload-cluster outage can't take down auth).
-- Provisioned by `clusteraid` with `cluster.type=vpn`.
-- Sits behind one Hetzner LB + Traefik (TLS termination + path routing).
-- Hosts Keycloak (OIDC IdP) + NetBird Mgmt / Signal / Relay.
-
-**2. Workload k8s cluster** — the actual Kubernetes cluster, with no public surface.
-- 1 or 3 control-plane nodes + N workers, all in a Hetzner private network.
-- NetBird host agent on every node (control-plane and workers).
-- NetBird Operator in-cluster — exposes `kube-apiserver` as a NetBird mesh resource.
-- `kube-apiserver` reachable only through the mesh; the netbird-operator clusterProxy proxies kubectl to it under an impersonated identity. Cert SANs include `k8s-X.netbird` (the mesh DNS name).
-
-**3. User laptop** — the developer's workstation.
-- NetBird client — joins the WireGuard mesh on `netbird up`.
-- `kubectl` — talks to the netbird-operator clusterProxy peer over the mesh; the proxy impersonates the caller's NetBird identity and maps NetBird groups to RBAC. No OIDC, no login helper on the kubectl path.
-
-### What NetBird gives us natively (and what it doesn't)
-
-NetBird has an official [Kubernetes Operator](https://docs.netbird.io/how-to/kubernetes-operator). It covers the network side cleanly but stops short of identity.
-
-**What we use from it:**
-- **Host agent on every node** — joins each node to the mesh via a setup key (installed on master + workers via cloud-init).
-- **`netbird.io/expose: "true"` Service annotation** — Operator publishes `kubernetes.default` as a mesh DNS resource (`k8s-X.netbird`).
-- **`NBPolicy` CRD** — declarative ACLs: group `k8s-cluster-X-*` reaches resource `k8s-X.netbird`.
-- **`NBSetupKey` CRD + sidecar injection** — annotate a pod with `netbird.io/setup-key` to inject a mesh sidecar. Optional, for pods that need outbound mesh egress.
-
-**What's missing — the clusterProxy fills it:**
-- No kubectl access path — the netbird-operator clusterProxy proxies kubectl over the mesh, impersonating the caller's NetBird identity.
-- No k8s RBAC integration — NetBird group membership maps to standard `ClusterRoleBinding`s via the proxy's impersonation.
-
-NetBird = network gate + kubectl identity. Keycloak remains the NetBird dashboard's SSO IdP on VPN clusters.
-
-## Network diagrams
-
-Two diagrams. The first shows the precondition (get on the NetBird mesh — done once per session). The second shows the main flow (`kubectl` over the mesh via the netbird-operator clusterProxy).
-
-### Diagram 1 — NetBird mesh login (precondition)
-
-`netbird up` puts the laptop on the WireGuard mesh by SSO-ing the user against Keycloak. After this step the laptop has a NetBird IP and can resolve / reach `k8s-X.netbird:6443`. Nothing else in this design works until this finishes.
+The VPN cluster runs separately from workload clusters on purpose: if a
+workload cluster breaks, you can still log in to the mesh and fix it.
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
 flowchart LR
-  subgraph laptop["User laptop"]
-    nb_c["NetBird client"]
-    bro["Browser"]
+  subgraph laptop ["Your laptop"]
+    direction TB
+    client["NetBird client"]
+    kubectl["kubectl"]
   end
 
-  subgraph public["Public Internet"]
-    lb["Hetzner LB - tcp/443 + udp/3478"]
+  subgraph vpn ["VPN cluster, public"]
+    direction TB
+    kc["Keycloak"]
+    nbm["NetBird Management,<br/>Signal, Relay"]:::cli
   end
 
-  subgraph mgmt["NetBird / VPN Server - separate failure domain"]
-    traefik["Traefik - TLS terminator"]
-    kc["Keycloak - OIDC IdP"]
-    nbm["NetBird Mgmt + Signal + Relay"]
+  subgraph workload ["Workload cluster, no public API"]
+    direction TB
+    proxy["Cluster proxy peer"]:::good
+    router["Network router peer"]
+    api["kube-apiserver"]
+    proxy --> api
   end
 
-  nb_c -- "a. enroll + heartbeat" --> lb
-  bro -- "b. SSO PKCE (NetBird auth)" --> lb
-  lb --> traefik
-  traefik --> nbm
-  traefik --> kc
+  client -->|"log in"| kc
+  client -->|"join the mesh"| nbm
+  workload -->|"join the mesh"| nbm
+  kubectl ==>|"over the mesh"| proxy
 
-  classDef pub fill:#fde,stroke:#a55;
-  classDef user fill:#efd,stroke:#5a5;
-  class lb pub;
-  class nb_c,bro user;
+  classDef cli fill:#eef2ff,stroke:#6366f1,stroke-width:2px,color:#1e1b4b
+  classDef good fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#052e16
+  classDef default fill:#ffffff,stroke:#94a3b8,color:#0f172a
+  classDef group fill:transparent,stroke:#94a3b8
+  class laptop,vpn,workload group
 ```
 
-Result: the laptop holds a NetBird-issued IP and a peer relationship with the master.
+## From nothing to kubectl
 
-### Diagram 2 — kubectl over the mesh (the main flow)
+1. Once: bootstrap the VPN cluster, create the first Keycloak user and give
+   the operator its NetBird API key. The
+   [post-bootstrap guide](../setup/post-bootstrap.md) has the steps.
+2. For each workload cluster: set `cluster.netbird` in `general.yaml`
+   (`config generate` asks whether the cluster joins a mesh) and bootstrap it.
+   Your laptop doesn't need to be on the mesh for that. Then allow the right
+   groups to reach the cluster in the NetBird dashboard.
+3. For each person: create the user in Keycloak and put them in the groups
+   for the clusters they need. After their first sign-in, approve them in the
+   NetBird dashboard under **Users**. NetBird holds every user after the first
+   until an admin does.
+4. Every day: `netbird up`, then `kubectl`.
 
-Assumes the NetBird mesh is already up (Diagram 1). kubectl reaches the cluster through the netbird-operator's clusterProxy peer, which impersonates the caller's NetBird identity and maps NetBird groups to Kubernetes RBAC. No `clusteraid login`, no klist, no OIDC on the kubectl path — the mesh identity is the credential.
+## What the NetBird operator does
 
-```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart LR
-  subgraph laptop["User laptop (on the NetBird mesh)"]
-    kctl["kubectl"]
-    nb_c["NetBird client"]
-  end
+clusteraid renders the `netbird-operator` app on every VPN cluster, and on
+workload clusters with `cluster.netbird.dns` set. KubeAid's chart wraps the
+[upstream operator](https://docs.netbird.io/use-cases/kubernetes) and
+creates:
 
-  subgraph hcloud["Workload k8s - Hetzner private network"]
-    proxy["netbird-operator clusterProxy - mesh peer"]
-    master_api["Master VM - kube-apiserver"]
-    worker1["Worker - NetBird host agent"]
-    worker2["Worker - NetBird host agent"]
-    proxy --- master_api
-    master_api --- worker1
-    master_api --- worker2
-  end
+- When the network router or cluster proxy is on, two NetBird groups:
+  `k8s-<cluster>` for the cluster's peers and `k8s-<cluster>-access` for
+  the people allowed to reach them.
+- Any groups listed in `cluster.netbird.groups`. Declare each extra group
+  on one cluster only; two clusters declaring the same group makes one
+  operator fail with HTTP 409.
+- A network router peer, when `cluster.netbird.dnsZone` is set. It exposes
+  the `traefik-internal` service to the mesh under that DNS zone. Create the
+  zone first, in the NetBird dashboard under **DNS > Zones**. NetBird refuses a
+  zone with the name of the mesh domain, which is the VPN cluster's `dnsZone`,
+  so give each workload cluster a name below it, such as `prod.mesh.acme.com`.
+- A cluster proxy peer, when `cluster.netbird.clusterProxy.enabled` is true.
+  It forwards `kubectl` to the in-cluster API server.
 
-  %% kubectl over the mesh, via the clusterProxy peer
-  kctl == "1. kubeconfig points at the clusterProxy peer (mesh IP)" ==> proxy
-  proxy == "2. impersonate NetBird identity -> RBAC groups" ==> master_api
+The operator can also inject a NetBird sidecar into Pods, but only in
+namespaces labelled `netbird.io/inject=true`.
 
-  %% joining the mesh (out of band, Diagram 1)
-  nb_c -. "(setup) netbird up: join the mesh" .-> proxy
+The operator talks to NetBird Management with an API key from the
+`netbird-mgmt-api-key` Secret in the `netbird` namespace. With
+`netbird.apiKey` in `secrets.yaml`, bootstrap seals it into kubeaid-config.
+Without it, bootstrap asks near the end: paste a key you created in the
+NetBird dashboard, wait for the Secret, or put it off. A pasted key becomes
+a plain Secret in the cluster only, so add it to `secrets.yaml` afterwards.
+Until the Secret exists the operator can't start, so if you put it off,
+bootstrap skips the lockdown steps and leaves public access on; re-run it
+once the key is in place.
 
-  classDef priv fill:#def,stroke:#56a;
-  classDef user fill:#efd,stroke:#5a5;
-  class proxy,master_api,worker1,worker2 priv;
-  class kctl,nb_c user;
-```
+clusteraid doesn't create NetBird access policies. You create them in the
+NetBird dashboard, for example from `k8s-<cluster>-access` (people) to
+`k8s-<cluster>` (the cluster's peers).
 
-kubectl talks only to the clusterProxy peer's mesh IP; the proxy forwards to the in-cluster apiserver under an impersonated identity derived from the caller's NetBird groups. The host firewall (CCNP) keeps 6443 closed to the public internet, so the mesh is the only path in.
+A new NetBird account has a policy named **Default** that lets every peer reach
+every other peer. As long as it's there, your own policies don't limit
+anything, so delete it once they're in place.
 
-## The full flow
-
-Four phases. Phase 0 happens once. Phase 1 happens per cluster. Phase 2 happens per user. Phase 3 happens every workday.
-
-```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
-flowchart LR
-  p0["Phase 0 - VPN server up - once"]
-  p1["Phase 1 - bootstrap a cluster - per cluster"]
-  p2["Phase 2 - onboard a user - per user"]
-  p3["Phase 3 - day-2 access - every login"]
-  p0 --> p1 --> p2 --> p3
-  p3 -. "new cluster" .-> p1
-  p3 -. "new teammate" .-> p2
-```
-
-Each phase below is the **user-visible** flow. Anything clusteraid does internally (Hetzner API calls, kubeadm init, manifest rendering, ArgoCD wiring, etc.) is collapsed into a single bootstrap step — the operator/developer only types a small number of commands.
-
-### Phase 0 — NetBird/VPN Server provisioning (once)
+## Logging in to the mesh
 
 ```mermaid
 sequenceDiagram
-  autonumber
-  actor Op as Operator
-  participant Cli as clusteraid
-  participant MV as NetBird/VPN Server
-
-  Op->>Cli: clusteraid bootstrap (cluster.type=vpn)
-  Note over Cli,MV: clusteraid provisions VM(s) + Hetzner LB, deploys Keycloak + NetBird Mgmt/Signal/Relay, wires Keycloak realm and OIDC clients
-  Op->>MV: create NetBird setup-key (tag k8s-cluster-bootstrap)
-```
-
-### Phase 1 — Cluster bootstrap (per cluster)
-
-```mermaid
-sequenceDiagram
-  autonumber
-  actor Op as Operator
-  participant Cli as clusteraid
-  participant Cluster as Workload k8s
-  participant Klist as klist repo
-
-  Op->>Cli: netbird up
-  Op->>Cli: clusteraid bootstrap (cluster.type=workload, access.mode=netbird)
-  Note over Cli,Cluster: clusteraid provisions Hetzner VMs with NetBird host agent in cloud-init, runs kubeadm init over the mesh, deploys NetBird Operator, applies ClusterRoleBindings, configures NBPolicy
-  Op->>Klist: open PR adding clusters/<customerid>/<clustername>.yaml
-  Note over Klist: review + merge
-```
-
-### Phase 2 — Onboard a user (per user)
-
-```mermaid
-sequenceDiagram
-  autonumber
-  actor Op as Operator
+  actor You
+  participant NB as NetBird client
   participant KC as Keycloak
-  participant NBM as NetBird Mgmt
+  participant M as NetBird Management
 
-  Op->>KC: assign user to Keycloak group k8s-<cluster>-<role>
-  Op->>NBM: add user to matching NetBird group
-  Note over KC,NBM: Same group name in both — one identity, two enforcement points
+  You->>NB: netbird up --management-url https://netbird.<vpn-dns>
+  NB->>You: open this URL and sign in
+  You->>KC: sign in (device authorization flow)
+  KC-->>NB: token with a groups claim
+  NB->>M: join with the token
+  M-->>NB: mesh IP and peers
 ```
 
-### Phase 3 — Day-2 access (every workday)
+NetBird Management checks the token's audience and expiry. If **JWT group
+sync** is on in the dashboard, it reads the user's Keycloak groups from the
+`groups` claim and can refuse users outside the allowed groups.
+
+## kubectl over the mesh
 
 ```mermaid
 sequenceDiagram
-  autonumber
-  actor Dev as Developer
-  participant Lap as Laptop (kubectl)
-  participant Proxy as netbird-operator clusterProxy
-  participant API as kube-api
+  actor You
+  participant NB as NetBird client
+  participant K as kubectl
+  participant P as Cluster proxy
+  participant A as kube-apiserver
 
-  Dev->>Lap: netbird up
-  Note over Lap: laptop joins the mesh (Diagram 1)
-  Dev->>Lap: kubectl get pods
-  Lap->>Proxy: request to the clusterProxy peer (over the mesh)
-  Proxy->>API: impersonate NetBird identity -> RBAC groups
-  API-->>Proxy: response (RBAC matched on the impersonated groups)
-  Proxy-->>Lap: response
+  You->>NB: netbird kubernetes write-kubeconfig <cluster>
+  NB-->>You: kubeconfig with the proxy's mesh address
+  You->>K: kubectl get pods
+  K->>P: request over the mesh
+  P->>A: same request, impersonating your NetBird identity and groups
+  A-->>P: response, after RBAC on the impersonated groups
+  P-->>K: response
 ```
 
-### Two enforcement points, one identity
+There's no token and no login helper on this path: being on the mesh is the
+credential. `cluster.netbird.clusterProxy.rbac` maps NetBird groups to
+ClusterRoles:
 
-The same NetBird group name (`k8s-cluster-X-dev`) gates both layers — belt and suspenders:
+```yaml
+cluster:
+  netbird:
+    clusterProxy:
+      enabled: true
+      rbac:
+        - group: cluster-admins
+          clusterRole: cluster-admin
+        - group: cluster-viewers
+          clusterRole: view
+```
 
-- **Network** — NetBird `NBPolicy` on resource `k8s-X.netbird`. Remove user from the NetBird group → reachability drops **immediately**.
-- **Auth/RBAC** — NetBird group → clusterProxy impersonation → `ClusterRoleBinding`. Remove user from the NetBird group → the proxy stops impersonating those groups, so kube-apiserver 403s.
+## Two checks, one group name
 
-### Namespace-scoped access
+The same NetBird group is checked twice:
 
-Keycloak handles identity; k8s RBAC handles authorization. To give a user rights in only some namespaces, encode the namespace in the group name and bind it via a `RoleBinding` (namespace-scoped) rather than a `ClusterRoleBinding`.
+- By the network: a NetBird access policy decides whether your peer can
+  reach the cluster's peers at all. Without a policy for one of your groups,
+  nothing gets through.
+- By Kubernetes: the cluster proxy impersonates your groups, and RBAC
+  bindings decide what you may do. Without a binding for one of them, the API
+  server answers 403.
 
-- **Group naming convention** (Keycloak + NetBird): `k8s-<cluster>-<namespace>-<role>` — e.g. `k8s-prod-payments-developer`, `k8s-prod-billing-readonly`.
-- **Bind in the target namespace:** a `RoleBinding` in `payments` referencing the impersonated NetBird group `k8s-prod-payments-developer` → ClusterRole `developer` grants only that namespace's rights to anyone in that group.
-- **A user can be in multiple namespace groups** at once. k8s RBAC ORs the matches, so the user gets the union of rights.
-- **Revoking a single namespace** = removing the user from that one group. The other namespace memberships are untouched, no cluster-level change needed.
+Membership is managed in one place, Keycloak (with JWT group sync) or the
+NetBird dashboard.
 
-For cluster-wide roles (cluster-admin, view across everything), keep using `ClusterRoleBinding` with broader group names (e.g. `k8s-prod-admin`). The two coexist — pick whichever scope each role needs.
+### Access to some namespaces only
 
-### Session lifetime — "X hours per login"
+Put the namespace in the group name and bind it with a `RoleBinding` in
+that namespace instead of a `ClusterRoleBinding`:
 
-Keycloak governs only the **NetBird mesh** login (Keycloak is NetBird's SSO IdP). The token/session TTLs on Keycloak's NetBird SSO client decide how often a user must re-authenticate to **NetBird** — i.e. how often `netbird up` triggers a fresh browser SSO:
+- Name groups `k8s-<cluster>-<namespace>-<role>`, for example
+  `k8s-prod-payments-developer`.
+- In the `payments` namespace, a `RoleBinding` gives the group
+  `k8s-prod-payments-developer` the `edit` ClusterRole, which then only
+  applies in that namespace.
+- A user in several groups gets all of their rights.
+- Removing a user from one group removes only that namespace.
 
-| Setting | Effect |
-|---|---|
-| Access token lifespan | NetBird refreshes its mesh session token at this cadence |
-| Client session max | Hard cap — re-auth via browser SSO required after this |
-| SSO session idle | Refresh fails after this idle window → forces re-auth earlier |
+Keep `ClusterRoleBinding`s for roles that should cover the whole cluster.
+Write these bindings as manifests in kubeaid-config, so Argo CD applies
+them.
 
-Tune these to whatever mesh-session policy you want; the exact values are a NetBird/Keycloak SSO concern and don't touch kube-API access.
+### How long a login lasts
 
-**kube-API access has no separate session.** It lasts exactly as long as you are on the mesh *and* your NetBird group is still bound via `clusterProxy.rbac`. There is no OIDC token, no `kubelogin` refresh, and no per-cluster kube-API TTL on the kubectl path — drop off the mesh or lose the group binding and the clusterProxy stops impersonating you.
+NetBird decides when you have to sign in again, not Keycloak. By default
+that's 24 hours after the last time. In the NetBird dashboard, change it under
+**Settings > Authentication** with **Peer Session Expiration**, to between one
+hour and 180 days. Machines that joined with a setup key don't have to sign in
+again.
 
-For revoking access mid-session or for the next session, see **[Two enforcement points, one identity](#two-enforcement-points-one-identity)** above.
+Kubernetes access has no session of its own. It lasts while you're on the
+mesh and your NetBird group is still bound to a role.
 
-## Why this shape (the missing elements made explicit)
+### Taking access away
 
-- **Identity provider exists at all.** Keycloak is the NetBird dashboard's SSO IdP on VPN clusters — it authenticates users onto the mesh. kubectl access to workload clusters does not touch Keycloak; the mesh identity is the credential.
-- **kube-api access via the clusterProxy.** No OIDC broker, no CSRs on the kubectl path. The netbird-operator clusterProxy proxies kubectl over the mesh and impersonates the caller's NetBird identity — RBAC binds to the impersonated groups.
-- **NetBird/VPN Server is separate from the workload cluster.** Avoids the loop where you need cluster access to fix cluster access. If the workload cluster dies, you can still authenticate, debug, and re-bootstrap.
-- **Single public ingress.** Only the NetBird/VPN Server is reachable on the internet. Workload cluster has zero public attack surface beyond NetBird's WireGuard handshake on the relay.
-- **Bootstrap chicken-and-egg solved by cloud-init.** NetBird agent is installed and enrolled on each node *during boot* via a setup key. The laptop running clusteraid is itself a NetBird peer, so the local k3d bootstrap cluster reaches the new master through the same mesh path kubectl will later use. No temporary public 6443 needed.
-- **Network and identity are decoupled but consistent.** Same group name in both systems. NetBird drops packets if you're not in the group; kube-apiserver returns 403 if the clusterProxy is impersonating a NetBird group with no matching RBAC (no token or claim is involved). Defense in depth.
+NetBird reads a user's Keycloak groups when they sign in. If you remove
+someone from a group in Keycloak, or delete them there, they lose the access
+the next time they have to sign in, by default within 24 hours.
 
-## Trade-offs accepted
+To cut someone off at once, block them in the NetBird dashboard under
+**Users**. That disconnects all their machines from the mesh.
 
-- **NetBird Mgmt needs Keycloak for mesh SSO** (OIDC discovery / JWKS). kube-apiserver needs nothing from Keycloak — it does no OIDC, so there's no JWKS fetch on the kube-api path at all. Acceptable.
-- **Revocation is effectively instant.** Removing the user from the NetBird group both drops their mesh access and stops the clusterProxy impersonating their groups — there's no OIDC token TTL to wait out on the kube path.
-- **Single-control-plane topology trades availability for cost.** For the 1-node variant, a master reboot or NetBird-agent failure on that node makes kube-api unreachable until the agent and operator come back via systemd. Acceptable for non-prod / cost-sensitive use; pick the 3-node HA topology when that downtime is unacceptable. The HA path inherits the same network/auth shape — only the count of NetBird-enrolled control-plane VMs changes.
+## Trade-offs
 
+- NetBird Management depends on Keycloak for logins. The API servers don't
+  depend on Keycloak at all.
+- A group change in Keycloak counts from the user's next sign-in. For
+  someone who has to be out now, [block them in NetBird](#taking-access-away).
+- During bootstrap the new cluster's API server is reachable on a public
+  address, because the management cluster and your laptop need it before
+  the mesh exists. On a VPN cluster with a control plane load balancer,
+  bootstrap turns off its public interface as the last step. The nodes keep
+  a public IPv4, so [close their ports](hetzner-hcloud-vpn-cluster.md#close-the-nodes-public-ports)
+  too.
+- A single-node VPN cluster is cheaper, but if that node is down nobody can
+  log in to the mesh. Use several control plane nodes when that matters.

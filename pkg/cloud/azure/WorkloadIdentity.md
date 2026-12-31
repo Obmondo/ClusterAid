@@ -1,49 +1,52 @@
-# Workload Identity
+# Workload identity on self-managed Azure clusters
 
-Workloads deployed in Kubernetes clusters **require Azure AD application credentials** or managed identities to access Azure AD protected resources, such as Azure Key Vault and Microsoft Graph.
+Pods that call Azure (Cluster API's Azure provider, Velero) need Microsoft
+Entra ID credentials. With
+[Workload Identity](https://azure.github.io/azure-workload-identity/docs/) no
+client secret is stored for them: a pod exchanges its Kubernetes ServiceAccount
+token for an Entra ID access token. AKS clusters skip all of this; see the
+[AKS design](../../../docs/development/specs/2026-08-11-aks-support-design.md).
 
-The Azure AD Pod Identity open-source project provided a way to avoid needing these secrets, by using Azure managed identities.
+Crossplane still signs in with the service principal's client secret, and so
+does Cluster API on AKS. The cluster keeps that secret as a Sealed Secret, and
+it expires after one year. The
+[Azure guide](../../../docs/setup/azure.md#before-you-start) has the command to
+renew it.
 
-`Azure AD Workload Identity for Kubernetes` integrates with the capabilities native to Kubernetes to **federate with external identity providers**. This approach is simpler to use and deploy, and overcomes several limitations in Azure AD Pod Identity :
+## How a pod gets a token
 
-- Removes the scale and performance issues that existed for identity assignment
+1. The pod sends its signed ServiceAccount token to Entra ID.
+2. Entra ID reads the token's issuer URL and fetches the discovery document
+   from it.
+3. The discovery document points at the JWKS document, which holds the public
+   keys the cluster signs ServiceAccount tokens with. Entra ID fetches it too.
+4. Entra ID checks the token's signature with those keys and returns an access
+   token.
 
-- Supports Kubernetes clusters hosted in any cloud or on-premises
+The Azure docs have a
+[sequence diagram](https://azure.github.io/azure-workload-identity/docs/installation/self-managed-clusters/oidc-issuer.html#sequence-diagram).
 
-- Supports both Linux and Windows workloads
+Entra ID only accepts ServiceAccounts it was told about. Each one needs a
+federated identity credential that ties the ServiceAccount to a managed
+identity.
 
-- Removes the need for Custom Resource Definitions and pods that intercept Instance Metadata Service (IMDS) traffic
+## What clusteraid sets up
 
-- Avoids the complication and error-prone installation steps such as cluster role assignment from the previous iteration.
+- Crossplane creates the storage account, the `capi` managed identity, its role
+  assignment and its federated identity credentials. KubeAid's
+  [`crossplane-compositions`](https://github.com/Obmondo/KubeAid/tree/master/argocd-helm-charts/crossplane-compositions)
+  chart defines them, and
+  [`workload-identity-infrastructure.yaml.tmpl`](../../core/templates/infrastructure/azure/workload-identity-infrastructure.yaml.tmpl)
+  passes it the names.
+- With disaster recovery on, Crossplane creates Velero's identity and storage
+  the same way, from
+  [`disaster-recovery-infrastructure.yaml.tmpl`](../../core/templates/infrastructure/azure/disaster-recovery-infrastructure.yaml.tmpl).
+- [`CreateOIDCProvider`](create_oidc_provider.go) generates the discovery and
+  JWKS documents, uploads them to a container in that storage account, and
+  checks that they can be read publicly.
 
-In this model, the **Kubernetes cluster becomes a token issuer, issuing tokens to Kubernetes Service
-Accounts. These service account tokens can be configured to be trusted on Azure AD applications or
-user-assigned managed identities. A workload can exchange a service account token projected to its volume for an Azure AD access token** using the Azure Identity SDKs or the Microsoft Authentication Library (MSAL).
-
-The workflow looks like this :
-
-- The Kubernetes workload sends the signed ServiceAccount token in a request, to Azure Active Directory (AAD).
-
-- AAD will then extract the OpenID provider issuer discovery document URL from the request and fetch it from Azure Storage Container.
-
-- AAD will extract the JWKS document URL from that OpenID provider issuer discovery document and fetch it as well. The JSON Web Key Sets (JWKS) document contains the public signing key(s) that allows AAD to verify the authenticity of the service account token.
-
-- AAD will use the public signing key(s) to verify the authenticity of the ServiceAccount token. And finally, it'll return an AAD token, back to the Kubernetes workload.
-
-Refer to the sequence diagram [here](https://azure.github.io/azure-workload-identity/docs/installation/self-managed-clusters/oidc-issuer.html#sequence-diagram).
-
-## Azure Federated Identity Credential
-
-> Not all ServiceAccount tokens can be exchanged for a valid AAD (Azure Active Directory) token. A federated identity credential between an existing Kubernetes ServiceAccount and an AAD application or user-assigned managed identity has to be created in advance.
-
-Traditionally, developers use certificates or client secrets for their application's credentials to authenticate with and access services in Microsoft Entra ID. To access the services in their Microsoft Entra tenant, developers had to store and manage application credentials outside Azure, introducing the following bottlenecks :
-
-- A maintenance burden for certificates and secrets.
-
-- The risk of leaking secrets.
-
-- Certificates expiring and service disruptions because of failed authentication.
-
-Federated identity credentials are a new type of credential that enables workload identity federation for software workloads. Workload identity federation allows you to access Microsoft Entra protected resources without needing to manage secrets (for supported scenarios).
-
-You create a trust relationship between an external identity provider (IdP) and an app in Microsoft Entra ID by configuring a federated identity credential. The federated identity credential is used to indicate which token from the external IdP your application can trust. After that trust relationship is created, your software workload can exchange trusted tokens from the external identity provider for access tokens from the Microsoft identity platform. Your software workload then uses that access token to access the Microsoft Entra protected resources to which the workload has access.
+> [!CAUTION]
+> Don't just replace the signing key of a running cluster: pods lose access to
+> Azure as soon as their tokens are signed with a key Entra ID doesn't know. The
+> new public key has to be in the JWKS document first. Follow the
+> [key rotation steps](https://azure.github.io/azure-workload-identity/docs/topics/self-managed-clusters/service-account-key-rotation.html).

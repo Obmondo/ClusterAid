@@ -315,6 +315,8 @@ cloud:
 
 A few of these need explaining:
 
+- `vSwitch` is required. It's the private network between the servers, and every
+  `privateIP` must be a free address in its `subnetCIDRBlock`.
 - `vg0.size` is the size in GB of the LVM volume group for the OS, and
   `rootVolumeSize` the root volume inside it.
 - Every node also gets a ZFS pool for container images, pod logs and pod
@@ -334,7 +336,7 @@ A few of these need explaining:
 ### `hybrid`
 
 `hybrid` has the `hcloud` block, the `controlPlane.hcloud` block and the
-`bareMetal` block (with `vSwitch`, which is required here). Workers go in
+`bareMetal` block, including `vSwitch`. Workers go in
 `nodeGroups.bareMetal`, and `nodeGroups.hcloud` is empty unless you add HCloud
 groups yourself.
 
@@ -431,8 +433,10 @@ unless `cluster.lockdown` is `false`. When `cluster.lockdown` isn't set at all,
 bootstrap asks first. The lockdown closes the Kubernetes API to the internet and
 pushes a branch to kubeaid-config that turns the firewall on in Git too. On
 GitHub it opens the pull request, elsewhere it prints the link to open one.
-Review and merge it before the next sync of the `cilium` app, which applies
-what's in Git.
+Review and merge it, so that Argo CD manages the policy from then on. In
+`hybrid` mode, set `cluster.lockdown: false` and
+[turn the policy on yourself](../architecture/hetzner-bare-metal-network-surface.md#hybrid-clusters)
+after the run.
 
 If the run stops halfway, fix the problem and run the same command again. See
 [Troubleshooting](troubleshooting.md), and

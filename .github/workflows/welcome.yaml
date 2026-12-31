@@ -30,7 +30,7 @@ jobs:
           GO_CHANGES: |
             You changed Go code. `make format`, `make lint` and `make test` run what CI runs. If you changed a config struct, a command or a flag, also run `make run-generators` and commit the result.
           GOODBYE: |
-            Questions? Ask here, or in [#kubeaid](https://cloud-native.slack.com/archives/C0BLNEHJY8K) on the CNCF Slack ([get an invite](https://slack.cncf.io/)).
+            Questions? Ask here, or in [#clusteraid](https://cloud-native.slack.com/archives/C0BLNEHJY8K) on the CNCF Slack ([get an invite](https://slack.cncf.io/)).
 
             ⭐ Like ClusterAid? [Give it a star](https://github.com/Obmondo/ClusterAid). It helps other people find the project.
         run: |

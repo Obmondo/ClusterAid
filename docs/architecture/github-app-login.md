@@ -1,19 +1,28 @@
 # GitHub App login
 
-`clusteraid` needs two things from the `kubeaid-config` repository that Git
-itself can't give it: deploy keys on the repository, and merged pull requests.
-Before this change the operator did both by hand. Now, when the repository is
-on github.com, clusteraid logs in to GitHub as the operator and does them
-through the REST API. Anything GitHub refuses falls back to the manual step,
-with GitHub's reason on screen.
+Setting up a cluster used to mean copying two SSH keys into GitHub's settings
+page, ticking the write box on the right one, and going back later to merge a
+pull request. clusteraid now does that for you. You type a short code at
+`github.com/login/device`, and it adds the deploy keys and merges its pull
+requests.
+
+It's a GitHub App, so it only reaches the repositories you install it on. The
+login is kept in memory and ends with the run. If GitHub refuses something,
+clusteraid shows the reason and you do that step by hand. On GitLab, Gitea and
+other servers, every step is by hand.
+
+To set up the keys, read [Git and SSH keys](../setup/git-ssh-keys.md). This page
+is for people who want to know exactly what the app does, or who work on it.
+[Why a GitHub App and not an OAuth app](#why-a-github-app-and-not-an-oauth-app)
+has the reasoning.
 
 The code is in `pkg/utils/githubapp` (login and API) and
 `pkg/config/prompt/github.go` (the questions).
 
 ## config generate
 
-The Git step asks which host the repository is on, or goes on, so a new repository is an answer too. Builds without the app skip this
-question and ask for the SSH URL, as before.
+The Git step asks which host the repository is on, or will be created on.
+Builds without the app skip this question and ask for the SSH URL.
 
 ```
 Git host for kubeaid-config:
@@ -73,8 +82,8 @@ On GitHub:
    repeat: a key that's there already is left alone, and one with the wrong
    access is deleted and added again with the right one, because GitHub can't
    change a deploy key's access in place. If GitHub refuses the new one, the old
-   key goes back, so the repository keeps the access it had. The closing screen lists the keys on
-   the repository, and only keys GitHub refused are left to add by hand.
+   key goes back, so the repository keeps the access it had. The closing screen
+   lists the keys on the repository, and only keys GitHub refused are left to add by hand.
 
 Ctrl+C during the login or a wait ends the prompt the same way it does in a
 question, so it still offers to save the answers. After the config is written,
@@ -93,7 +102,7 @@ sequenceDiagram
   participant GH as GitHub
 
   CLI->>GH: list refs with the Argo CD key, check push access
-  Note over CLI,GH: a refused key is added here too, for configs written by hand
+  Note over CLI,GH: a refused key file is added here too, for configs written by hand
   CLI->>GH: push the branch (SSH)
   CLI->>GH: POST /repos/{owner}/{repo}/pulls
   CLI->>GH: GET /repos/{owner}/{repo}/pulls/{n} (mergeable_state)
@@ -104,7 +113,8 @@ sequenceDiagram
 1. Bootstrap checks both keys before it creates anything. A key GitHub
    refuses, when the error isn't a network or host key problem, is added and
    checked again. This covers a `general.yaml` written by hand or by an older
-   build. When Argo CD's key can push, clusteraid makes it read-only on the
+   build. A key in your SSH agent isn't added, because it may be on your account
+   already: bootstrap stops, and you add the key yourself. When Argo CD's key can push, clusteraid makes it read-only on the
    repository: the key is sealed into the cluster. When it's also the push key,
    as a file or in the SSH agent, it stays writable, and bootstrap warns.
    clusteraid never gives Argo CD's key write access itself: when the push key
@@ -123,8 +133,8 @@ sequenceDiagram
    request, are tried again.
 
 Bootstrap, upgrade, sync, recover and dev env all go through
-`WaitUntilPRMerged`. `cluster lockdown` opens its pull request the same way but
-doesn't merge it: the operator reviews the firewall change first.
+`WaitUntilPRMerged`. The lockdown step at the end of bootstrap opens its
+pull request the same way but doesn't merge it: the operator reviews the firewall change first.
 
 `git.disableGitHubApp: true` in `general.yaml` turns all of this off: no
 login, and every step above is the manual one. `config generate` writes it
@@ -156,8 +166,10 @@ logs in once more.
 
 When a bootstrap used the app, it ends with the app's settings page for the
 repository's owner. There the operator removes the app, or limits it to fewer
-repositories. The deploy keys stay, so Argo CD keeps syncing; without the app,
-later commands show a link to open each pull request by hand.
+repositories. The deploy keys stay, so Argo CD keeps syncing. If you remove the
+app, set `git.disableGitHubApp: true` in `general.yaml`. Later commands then show
+a link to open each pull request by hand. Without that setting they first ask
+for a login and wait for the app to come back.
 
 If GitHub answers 404 (a private repository) or 403 (a public one), clusteraid
 checks whether the app is installed on that repository. The app's token sees a
@@ -230,8 +242,7 @@ a repository variable, `KUBEAID_GITHUB_APP_CLIENT_ID` (`vars` in GitHub
 Actions). The app has no client secret to store.
 
 A build without the client ID, such as `go build` or a fork's release, never
-logs in. It asks for the SSH URL and prints the keys and the compare link, as
-before.
+logs in. It asks for the SSH URL and prints the keys and the compare link.
 
 ## Tests
 

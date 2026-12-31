@@ -117,6 +117,9 @@ On Hetzner this covers the HCloud groups, not the dedicated-server workers
 (`nodeGroups.bareMetal`). Those are single `Machine` objects, with no
 `MachineDeployment` to roll.
 
+On AWS you upgrade the workers in kubeaid-config, once the control plane is
+done. See [AWS workers](#aws-workers).
+
 Every machine is replaced, not updated in place. On Hetzner bare metal that
 means each control plane server is reinstalled with the image in `imagePath`.
 
@@ -124,9 +127,13 @@ means each control plane server is reinstalled with the image in `imagePath`.
 
 What `cluster upgrade` waits for depends on the provider:
 
-- AWS, Azure and Hetzner: it starts the control plane rollout and then each
-  node group's rollout, and exits once they're started. It doesn't wait for
-  the new machines.
+- Azure and Hetzner: it starts the control plane rollout and then each node
+  group's rollout, and exits once they're started. It doesn't wait for the new
+  machines.
+- AWS: it starts the control plane rollout, then stops at the first node group
+  after 30 minutes, with `ArgoCD App capi-cluster didn't get synced`. Don't run
+  it again, because that replaces the control plane a second time. Go on with
+  the [AWS workers](#aws-workers).
 - BYOH: it waits for the control plane to finish before it starts the first
   node group, and for each node group before the next one, up to 90 minutes
   each. BYOH resets each server and installs the new version on it. A control
@@ -152,15 +159,39 @@ clusteraid cluster status
 kubectl get nodes
 ```
 
-Every node should be `Ready` at the new version.
+Every node should be `Ready` at the new version. On AWS that's the control
+plane first, and the workers after the next section.
+
+## AWS workers
+
+Do this on a self-managed AWS cluster when `cluster upgrade` has stopped and
+every control plane machine is `Running` at the new version. Don't leave it for
+later: until it's done, a new worker can start from the control plane's image.
+
+1. In `k8s/<cluster>/argocd-apps/values-capi-cluster.yaml` in kubeaid-config, set
+   `ami.id` of each group under `aws.nodeGroups` to the
+   [AMI you built](../setup/aws.md#machine-images) for its machine type, and merge
+   the change. `cluster upgrade` wrote the control plane's AMI there, which is an
+   Arm image by default, while the workers are x86.
+2. Delete the machine template of each group. It can't be changed in place:
+
+   ```sh
+   kubectl -n capi-cluster delete awsmachinetemplates <cluster>-<group>
+   ```
+
+3. In Argo CD, read the diff of the `capi-cluster` app and sync it. That creates
+   the templates again with the new AMIs, and Cluster API replaces the workers.
+
+Then [watch the rollout](#watch-the-rollout) as before.
 
 ## If it stops halfway
 
 Find out how far it got:
 
 - The machines are rolling: let Cluster API finish. It carries on without
-  clusteraid. On AWS, Azure and Hetzner nothing needs running again once
-  clusteraid has started the rollout of every node group. BYOH starts the node
+  clusteraid. On Azure and Hetzner nothing needs running again once clusteraid
+  has started the rollout of every node group. On AWS go on with the
+  [AWS workers](#aws-workers) once the control plane is done. BYOH starts the node
   groups one after the other, so if clusteraid stopped before the last one, run
   `clusteraid cluster upgrade` again. Servers already at the new version are
   left alone.

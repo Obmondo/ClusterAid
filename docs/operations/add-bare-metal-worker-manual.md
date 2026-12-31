@@ -74,7 +74,19 @@ Edit your kubeaid-config clone, under `k8s/<cluster>/argocd-apps/`.
    `kubectl logs`, `exec` and `port-forward` to its pods fail with
    `Unauthorized`.
 
-3. Add the same host, with its `serverID` and `privateIP`, to the cluster's
+3. If the cluster is locked down, add the new server's public IP to
+   `apiserverSourceCIDRs` in `values-cilium.yaml`. Otherwise the host firewall
+   keeps the new node away from the API server, and it can't join:
+
+   ```yaml
+   hostNetworkPolicy:
+     apiserverSourceCIDRs:
+       - 198.51.100.10/32
+       - 198.51.100.11/32
+       - <new-public-ip>/32
+   ```
+
+4. Add the same host, with its `serverID` and `privateIP`, to the cluster's
    `general.yaml`, in the same change.
 
    The files in kubeaid-config are rendered from `general.yaml`. The next
@@ -82,19 +94,21 @@ Edit your kubeaid-config clone, under `k8s/<cluster>/argocd-apps/`.
    If the host is only in Git, that run removes it, Argo CD deletes the
    node's `Machine`, and CAPH deprovisions the running worker.
 
-4. Commit and push.
+5. Commit and push.
 
-5. Sync the two Argo CD apps, the approver first, so the new kubelet's first
-   certificate request is already allowed:
+6. Sync the Argo CD apps, with `capi-cluster` last, so the host firewall and the
+   approver already know the server when it joins. Leave out `cilium` if you
+   didn't change it:
 
    ```sh
+   argocd app sync cilium
    argocd app sync kubelet-csr-approver
    argocd app sync capi-cluster
    ```
 
    Syncing them from the Argo CD UI or k9s in the same order works too.
 
-6. CAPH provisions the node: rescue boot, install image, cloud-init,
+7. CAPH provisions the node: rescue boot, install image, cloud-init,
    `kubeadm join`. Watch it:
 
    ```sh
