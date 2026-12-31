@@ -5,6 +5,9 @@ package setup
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"io/fs"
 	"os"
@@ -14,8 +17,11 @@ import (
 
 	goGit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	gossh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/Obmondo/clusteraid/internal/sshagenttest"
 	"github.com/Obmondo/clusteraid/pkg/globals"
@@ -47,11 +53,11 @@ func (r mapRepo) Folders() []string {
 func useFetchSeams(t *testing.T, repo configRepo, terminal bool, ask func(KubeAidConfigSource, string) (KubeAidConfigSource, error)) string {
 	t.Helper()
 
-	origOpen, origTerminal, origAsk := openConfigRepoFn, stdinIsTerminal, askSourceFn
+	origOpen, origAuth, origTerminal, origAsk := openConfigRepoFn, configRepoAuthFn, stdinIsTerminal, askSourceFn
 	origDirectory, origName := globals.ConfigsDirectory, globals.ClusterName
 	origFile, origSecrets := globals.GeneralConfigFileName, globals.SecretsDirectory
 	t.Cleanup(func() {
-		openConfigRepoFn, stdinIsTerminal, askSourceFn = origOpen, origTerminal, origAsk
+		openConfigRepoFn, configRepoAuthFn, stdinIsTerminal, askSourceFn = origOpen, origAuth, origTerminal, origAsk
 		globals.ConfigsDirectory, globals.ClusterName = origDirectory, origName
 		globals.GeneralConfigFileName, globals.SecretsDirectory = origFile, origSecrets
 	})
@@ -60,7 +66,8 @@ func useFetchSeams(t *testing.T, repo configRepo, terminal bool, ask func(KubeAi
 	globals.ConfigsDirectory = directory
 	globals.ClusterName = "demo"
 
-	openConfigRepoFn = func(_ context.Context, url string) (configRepo, error) {
+	configRepoAuthFn = func(string) (transport.AuthMethod, error) { return nil, nil }
+	openConfigRepoFn = func(_ context.Context, url string, _ transport.AuthMethod) (configRepo, error) {
 		if url != "git@example.com:org/kubeaid-config.git" {
 			return nil, errors.New("unexpected repo " + url)
 		}
@@ -121,7 +128,7 @@ func TestGetGeneral(t *testing.T) {
 
 	t.Run("leaves an existing general.yaml alone", func(t *testing.T) {
 		directory := useFetchSeams(t, mapRepo{}, false, nil)
-		openConfigRepoFn = func(context.Context, string) (configRepo, error) {
+		openConfigRepoFn = func(context.Context, string, transport.AuthMethod) (configRepo, error) {
 			t.Fatal("fetched although general.yaml exists")
 			return nil, nil
 		}
@@ -193,7 +200,7 @@ func TestOpenConfigRepo(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	configRepo, err := openConfigRepo(context.Background(), directory)
+	configRepo, err := openConfigRepo(context.Background(), directory, nil)
 	require.NoError(t, err)
 
 	content, found, err := committedGeneralConfig(configRepo, "legacy")
@@ -210,6 +217,7 @@ func TestOpenConfigRepo(t *testing.T) {
 // Mutates SSH_AUTH_SOCK — sequential only.
 func TestConfigRepoAuth(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Cleanup(func() { fetchKeyFile = "" })
 
 	for _, url := range []string{"https://example.com/org/kubeaid-config.git", "/srv/kubeaid-config"} {
 		auth, err := configRepoAuth(url)
@@ -217,16 +225,42 @@ func TestConfigRepoAuth(t *testing.T) {
 		assert.Nil(t, auth, url)
 	}
 
+	origTerminal, origAsk := stdinIsTerminal, askKeyFileFn
+	t.Cleanup(func() { stdinIsTerminal, askKeyFileFn = origTerminal, origAsk })
+
+	// Without a terminal it says how to load a key.
+	stdinIsTerminal = func() bool { return false }
 	for _, url := range []string{"git@example.com:org/kubeaid-config.git", "ssh://git@example.com:2222/org/kubeaid-config.git"} {
 		_, err := configRepoAuth(url)
-		require.ErrorContains(t, err, "SSH agent", url)
+		require.ErrorContains(t, err, "ssh-add", url)
 	}
+
+	// On a terminal it asks for a key file instead.
+	stdinIsTerminal = func() bool { return true }
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	block, err := ssh.MarshalPrivateKey(private, "")
+	require.NoError(t, err)
+	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
+	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(block), 0o600))
+	askedFor := ""
+	askKeyFileFn = func(repo string) (string, error) { askedFor = repo; return keyFile, nil }
+
+	auth, err := configRepoAuth("ssh://git@example.com:2222/org/kubeaid-config.git")
+	require.NoError(t, err)
+	assert.Equal(t, "org/kubeaid-config", askedFor)
+	assert.IsType(t, &gossh.PublicKeys{}, auth)
+	assert.Equal(t, keyFile, fetchKeyFile, "general.yaml's key for git won't be asked for again")
+
+	askKeyFileFn = func(string) (string, error) { return filepath.Join(t.TempDir(), "missing"), nil }
+	_, err = configRepoAuth("git@example.com:org/kubeaid-config.git")
+	require.ErrorContains(t, err, "reading the key")
 }
 
 // Mutates SSH_AUTH_SOCK and os.Stderr — sequential only.
 func TestFetchAsksForATouch(t *testing.T) {
 	useFetchSeams(t, nil, false, nil)
-	openConfigRepoFn = openConfigRepo
+	openConfigRepoFn, configRepoAuthFn = openConfigRepo, configRepoAuth
 	sshagenttest.Start(t, sshagenttest.YubiKeyComment)
 	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
 	require.NoError(t, os.WriteFile(knownHosts, nil, 0o600))

@@ -920,3 +920,46 @@ func TestBackupFolderEmpty(t *testing.T) {
 		assert.Equal(t, want, empty, revision)
 	}
 }
+
+// The databases are restored when the last commit fails: the report says so, and how to finish.
+func TestRestoreInPlaceLastCommitFails(t *testing.T) {
+	w := setUpInPlaceTest(t)
+	commit := commitToKubeAidConfigFn
+	commitToKubeAidConfigFn = func(ctx context.Context, skip bool, message string, change clusterFolderChange) error {
+		if message == "back to normal after the recovery" {
+			return errors.New("invalid pkt-len found")
+		}
+		return commit(ctx, skip, message, change)
+	}
+
+	report := w.run(t, RecoverClusterArgs{})
+	assert.Contains(t, report, "The databases are restored and their apps are Healthy")
+	assert.Contains(t, report, "the last commit failed: invalid pkt-len found")
+	assert.Contains(t, report, "it carries on from here and makes that commit")
+	assert.Contains(t, report, "--kind restore-in-place")
+}
+
+// The rerun command already picks restore in place, so the report doesn't ask for it again.
+func TestRestoreStoppedReportGivesTheCommand(t *testing.T) {
+	saved := globals.CommandPath
+	t.Cleanup(func() { globals.CommandPath = saved })
+	globals.CommandPath = "clusteraid cluster recover --kind restore-in-place"
+
+	report := restoreStoppedReport(crmRestore(), databaseUntouched, errors.New("its backups can't be read"), nil)
+
+	assert.Contains(t, report, "run `clusteraid cluster recover --kind restore-in-place` again: it carries on from here")
+	assert.NotContains(t, report, "Databases only")
+}
+
+// Ctrl+C between the first commit and the deletes says not to sync the apps still waiting.
+func TestInterruptNoteWhileRestoring(t *testing.T) {
+	t.Cleanup(func() { setInterruptNote("") })
+	assert.Empty(t, interruptNote(), "nothing to say before the restore")
+
+	setInterruptNote(dontSyncNote([]databaseRestore{crmRestore()}))
+	assert.Contains(t, interruptNote(), " Until then, don't sync ")
+	assert.Contains(t, interruptNote(), "in ArgoCD")
+
+	setInterruptNote("")
+	assert.Empty(t, interruptNote())
+}

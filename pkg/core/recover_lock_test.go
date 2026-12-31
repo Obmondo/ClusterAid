@@ -6,6 +6,7 @@ package core
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -153,14 +154,24 @@ func TestRecoveryLockOfAStoppedRun(t *testing.T) {
 	})
 
 	t.Run("while it still runs here, another run stops", func(t *testing.T) {
-		bucket := setUpLockTest(t)
-		_, _ = takeTestLock(t, true)
-		before := string(bucket.content)
+		for _, canAsk := range []bool{false, true} {
+			bucket := setUpLockTest(t)
+			first, _ := takeTestLock(t, true)
+			before := string(bucket.content)
+			askTakeOverRecoverFn = func(recoveryLockRecord, string) error {
+				t.Error("asked to take over from a run on this machine")
+				return nil
+			}
 
-		second, refusal := takeTestLock(t, false)
-		assert.Contains(t, refusal, whoRecovers())
-		second.leave(t.Context())
-		assert.Equal(t, before, string(bucket.content))
+			t.Cleanup(func() { anotherRunHere = false })
+			second, refusal := takeTestLock(t, canAsk)
+			assert.True(t, anotherRunHere, "what's on this machine is the other run's: it isn't offered for deletion")
+			assert.Contains(t, refusal, "still running on this machine")
+			assert.Contains(t, refusal, "Nothing was changed")
+			second.leave(t.Context())
+			assert.Equal(t, before, string(bucket.content))
+			endOfProcess(first)
+		}
 	})
 
 	t.Run("a cancelled run is cleaned up although its context is over", func(t *testing.T) {
@@ -275,6 +286,25 @@ func TestRecoverGoesOnWithoutALock(t *testing.T) {
 			lock.release(t.Context())
 		})
 	}
+
+	t.Run("a store that refuses the connection stops the run", func(t *testing.T) {
+		bucket := setUpLockTest(t)
+		bucket.readErr = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		lock, refusal := takeTestLock(t, false)
+		assert.Contains(t, refusal, "Can't reach the backups bucket demo-backups")
+		assert.Contains(t, refusal, "connection refused. Nothing was changed.")
+		assert.Nil(t, bucket.content, "no lock is written")
+		lock.release(t.Context())
+	})
+
+	t.Run("a control-plane restore goes on without it: its snapshots are elsewhere", func(t *testing.T) {
+		bucket := setUpLockTest(t)
+		bucket.readErr = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		lock, refusal := takeRecoveryLock(t.Context(), recoverKindControlPlane, false)
+		t.Cleanup(func() { endOfProcess(lock) })
+		assert.Empty(t, refusal)
+		lock.release(t.Context())
+	})
 
 	t.Run("read-only keys still see another run's lock", func(t *testing.T) {
 		bucket := setUpLockTest(t)

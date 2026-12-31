@@ -306,7 +306,10 @@ func (s recoveryScope) overviewLines(width int) []string {
 	}...)
 	for _, database := range s.databases {
 		text := ui.Warning("✗ no backup to restore: it starts empty")
-		if database.Restorable() {
+		if database.backupsNeedNewerKubeAid() {
+			text = ui.Warning("✗ this KubeAid can't restore its backups: it starts empty")
+		}
+		if database.restoresFromBackups() {
 			text = "from its backups, up to " + shortTime(database.Latest) + " UTC"
 			if database.Gap {
 				text += ", where the gap starts"
@@ -421,8 +424,12 @@ func (s recoveryScope) steps(plan recoveryPlan, skipPRWorkflow bool) []string {
 	}
 	steps = append(steps, "You update DNS, if the ingress IP changed")
 	apps := "The apps start"
-	if len(plan.Databases) > 0 || len(s.dumps) > 0 {
+	restores := slices.ContainsFunc(plan.Databases, func(restore databaseRestore) bool { return restore.Restore != restoreEmpty })
+	switch {
+	case restores || len(s.dumps) > 0:
 		apps += ", and the databases are restored"
+	case len(plan.Databases) > 0:
+		apps += ", with empty databases"
 	}
 	steps = append(steps, apps)
 	if !commits {

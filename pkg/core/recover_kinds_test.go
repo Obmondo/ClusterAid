@@ -172,3 +172,20 @@ func stubCancel(t *testing.T) *int {
 	exitCancelledFn = func() { *count++ }
 	return count
 }
+
+// A local cluster is the k3d cluster itself. Only the e2e tests restore databases in place on it,
+// through the k3d cluster's kubeconfig.
+func TestRestoreInPlaceOnALocalCluster(t *testing.T) {
+	setUpDatabaseRecoverTest(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+	globals.CloudProviderName = constants.CloudProviderLocal
+
+	t.Setenv(constants.EnvNameTestAllowLocalRecover, "")
+	assert.Contains(t, restoreInPlaceRefusal(), "doesn't support local clusters")
+
+	t.Setenv(constants.EnvNameTestAllowLocalRecover, "true")
+	assert.Empty(t, restoreInPlaceRefusal())
+	assert.Equal(t, constants.OutputPathManagementClusterHostKubeconfig, runningClusterKubeconfig())
+
+	globals.CloudProviderName = constants.CloudProviderHetzner
+	assert.Equal(t, constants.OutputPathMainClusterKubeconfig, runningClusterKubeconfig())
+}

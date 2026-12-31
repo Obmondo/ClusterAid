@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
+	helmValues "helm.sh/helm/v3/pkg/cli/values"
 	"helm.sh/helm/v3/pkg/engine"
 	coreV1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -225,4 +226,24 @@ func TestKubeAidChartsRestoreInPlace(t *testing.T) {
 			assert.True(t, podReadsSecret(pod, app.database.credentialsSecret()))
 		})
 	}
+}
+
+// A run that carries on finds its planned restore in the values file, target time included. The
+// finder's probe must still see a chart that takes the restore settings.
+func TestKubeAidChartsProbeAfterAPlannedRestore(t *testing.T) {
+	dir := t.TempDir()
+	values := renderTemplateToMap(t, "templates/argocd-apps/values-keycloakx.yaml.tmpl", chartTestValues(t))
+	postgres := subMap(t, subMap(t, values, "global"), "postgresql")
+	postgres["revision"] = 2
+	postgres["recover"] = map[string]any{"enabled": true, "revision": 1, "targetTime": "2026-12-29T06:43:40Z"}
+	planned, err := yaml.Marshal(values)
+	require.NoError(t, err)
+	valuesFile, probeFile := filepath.Join(dir, "values.yaml"), filepath.Join(dir, "probe.yaml")
+	require.NoError(t, os.WriteFile(valuesFile, planned, 0o600))
+	require.NoError(t, os.WriteFile(probeFile, restoreProbeValues(2), 0o600))
+
+	merged, err := (&helmValues.Options{ValueFiles: []string{valuesFile, probeFile}}).MergeValues(nil)
+	require.NoError(t, err)
+	cluster := &unstructured.Unstructured{Object: renderKubeAidChart(t, "keycloakx", merged)["Cluster/"+testKeycloak.clusterName()]}
+	require.NoError(t, checkRestoreSettings(cluster, databaseRestore{Restore: restoreLatest, FromRevision: 2, NewRevision: 3}))
 }

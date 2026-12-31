@@ -959,7 +959,7 @@ With the other providers, an empty name means there is none.</p>
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| bucketName | `string` |  |  |
+| bucketName | `string` |  | BucketName is the bucket. On an S3 store other than AWS, it may end in a folder, such as<br>keys/sealed-secrets, when the key backups are there instead of at the bucket's top level.<br> |
 | endpoint | `string` |  | Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.<br> |
 | region | `string` |  | Region is the bucket's region. Empty means us-east-1, which most S3 stores other than<br>AWS accept.<br> |
 

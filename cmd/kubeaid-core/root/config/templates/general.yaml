@@ -597,6 +597,8 @@ cloud:
     # SealedSecretsBackups is where the sealed-secrets keys are backed up. The bucket's access
     # keys are in secrets.yaml, under disasterRecovery.sealedSecretsBackups.
     sealedSecretsBackups:
+      # BucketName is the bucket. On an S3 store other than AWS, it may end in a folder, such as
+      # keys/sealed-secrets, when the key backups are there instead of at the bucket's top level.
       bucketName:
       # Endpoint is the URL of the S3 store, such as https://s3.example.com. Empty means AWS.
       endpoint:

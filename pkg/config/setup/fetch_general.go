@@ -66,11 +66,13 @@ type configRepo interface {
 
 var (
 	openConfigRepoFn = openConfigRepo
+	configRepoAuthFn = configRepoAuth
 	stdinIsTerminal  = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) } //nolint:gosec // G115: file descriptors fit an int.
 	askSourceFn      = askSource
 
 	openOwnConfigRepoFn = openOwnConfigRepo
 	askClusterFolderFn  = askClusterFolder
+	askKeyFileFn        = askKeyFile
 )
 
 // Recovery is what `cluster recover` needs to start on a machine without the cluster's config files:
@@ -84,6 +86,10 @@ type Recovery struct {
 	// ReadKeyBackups reads the backups of the sealed-secrets keys, with the login in
 	// config.ParsedSecretsConfig.
 	ReadKeyBackups func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error)
+
+	// KeyBackupsHint says where the key backups may be, when the bucket holds none at its top
+	// level, or "".
+	KeyBackupsHint func(context.Context) string
 
 	// Check says, from general.yaml alone, why the recovery can't run, or what it can't do.
 	Check func() (refusal, warning string)
@@ -191,9 +197,14 @@ func (r *Recovery) fetchGeneralConfig(ctx context.Context, source KubeAidConfigS
 			globals.ConfigsDirectory, constants.FlagNameKubeAidConfigURL, constants.FlagNameKubeAidConfigFolder)
 	}
 
+	// Without an SSH agent this asks for a key file, so it comes before the spinner.
+	auth, err := configRepoAuthFn(source.RepoURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("reading %s: %w", source.RepoURL, err)
+	}
 	var repo configRepo
 	progress.While(os.Stderr, "Fetching general.yaml from kubeaid-config", func() {
-		repo, err = openConfigRepoFn(ctx, source.RepoURL)
+		repo, err = openConfigRepoFn(ctx, source.RepoURL, auth)
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("reading %s: %w", source.RepoURL, err)
@@ -338,15 +349,10 @@ func (r gitRepo) Folders() []string {
 	return folders
 }
 
-// openConfigRepo clones the newest commit of kubeaid-config's default branch into memory: nothing
-// lands on disk. Over SSH it authenticates with the SSH agent and checks the host against the
+// openConfigRepo clones the newest commit of kubeaid-config's default branch into memory, with the
+// login from configRepoAuth: nothing lands on disk. Over SSH it checks the host against the
 // operator's known_hosts, as git does.
-func openConfigRepo(ctx context.Context, repoURL string) (configRepo, error) {
-	auth, err := configRepoAuth(repoURL)
-	if err != nil {
-		return nil, err
-	}
-
+func openConfigRepo(ctx context.Context, repoURL string, auth transport.AuthMethod) (configRepo, error) {
 	return cloneConfigRepo(ctx, repoURL, auth)
 }
 
@@ -426,8 +432,46 @@ func configRepoAuth(repoURL string) (transport.AuthMethod, error) {
 	}
 
 	auth, err := gossh.NewSSHAgentAuth(user)
-	if err != nil {
-		return nil, fmt.Errorf("reading kubeaid-config over SSH needs a key that can read it, loaded in the SSH agent: %w", err)
+	if err == nil {
+		return auth, nil
 	}
-	return auth, nil
+	// No SSH agent: a key file works too, as it does for bootstrap.
+	if !stdinIsTerminal() {
+		failure.MarkConfigMistake()
+		return nil, fmt.Errorf("reading kubeaid-config over SSH needs a key that can read it, and there's no SSH agent "+
+			"(%w). Load the key with ssh-add, then run recover again", err)
+	}
+	keyFile, err := askKeyFileFn(repoShortName(repoURL))
+	if err != nil {
+		return nil, err
+	}
+	keyAuth, err := gossh.NewPublicKeysFromFile(user, keyFile, "")
+	if err != nil {
+		failure.MarkConfigMistake()
+		return nil, fmt.Errorf("reading the key %s: %w. A key with a passphrase works from the SSH agent: load it "+
+			"with ssh-add, then run recover again", keyFile, err)
+	}
+	fetchKeyFile = keyFile
+	return keyAuth, nil
+}
+
+// fetchKeyFile is the key file that read kubeaid-config, when there was no SSH agent. If
+// general.yaml's key for git isn't on this machine, it's this one, so it isn't asked for again.
+var fetchKeyFile string
+
+// askKeyFile asks for the private key that reads kubeaid-config, when there's no SSH agent. It
+// returns the key's absolute path.
+func askKeyFile(repo string) (string, error) {
+	keyFile := parser.DefaultSSHPrivateKeyPath
+	err := ui.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Private SSH key that can read " + repo).
+			Description("There's no SSH agent. Give the key's file, or load it with ssh-add and run recover again.").
+			Value(&keyFile).
+			Validate(parser.ValidateSSHPrivateKeyAtPath),
+	)).Run()
+	if err != nil {
+		return "", err
+	}
+	return utils.ToAbsolutePath(strings.TrimSpace(keyFile))
 }

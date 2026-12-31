@@ -382,6 +382,13 @@ func (r *Recovery) askLoginAndReadKeys(
 		problem = fmt.Sprintf("Can't read the backups of the sealed-secrets keys in %s: %s",
 			config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName,
 			cmp.Or(err, errors.New("there are none")))
+		// The keys read the bucket, so other keys won't help: general.yaml has to name the folder.
+		if err == nil && r.KeyBackupsHint != nil {
+			if hint := r.KeyBackupsHint(ctx); hint != "" {
+				failure.MarkConfigMistake()
+				return nil, errors.New(problem + "." + hint)
+			}
+		}
 		// There may be nothing to ask again: a profile in ~/.aws is picked without a question.
 		if onAWS {
 			failure.MarkConfigMistake()

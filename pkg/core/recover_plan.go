@@ -192,7 +192,7 @@ func restorePointOptions(inventory databaseInventory, now time.Time) []huh.Optio
 	if inventory.LeaveOut {
 		empty = restorePointOption("Leave out", "", "don't test this one", restorePoint{kind: restoreEmpty})
 	}
-	if !inventory.Restorable() {
+	if !inventory.restoresFromBackups() {
 		return []huh.Option[restorePoint]{empty}
 	}
 
@@ -252,6 +252,9 @@ func ago(age time.Duration) string {
 // backupsNote says what the list of restore points leaves out, or "".
 func backupsNote(inventory databaseInventory) string {
 	count := len(inventory.BaseBackups)
+	if note := oldKubeAidNote(); note != "" && count > 0 {
+		return note
+	}
 	folder := strings.TrimSuffix(inventory.backupFolder(inventory.Revision), "/")
 	if count == 0 && inventory.Unusable > 0 {
 		return fmt.Sprintf("No backup in %s has all the log files it needs.", folder)
@@ -339,7 +342,10 @@ func latestPointLines(inventories []databaseInventory, now time.Time) []string {
 		if inventory.LeaveOut {
 			latest = "no backup: left out"
 		}
-		if inventory.Restorable() {
+		if inventory.backupsNeedNewerKubeAid() {
+			latest = "starts empty: this KubeAid can't restore it"
+		}
+		if inventory.restoresFromBackups() {
 			latest = fmt.Sprintf("%-14s %s", shortTime(inventory.Latest), ago(now.Sub(inventory.Latest)))
 		}
 		lines = append(lines, fmt.Sprintf("  %-11s %s", inventory.instance, latest))
@@ -446,7 +452,9 @@ func newRecoveryPlan(inventories []databaseInventory, yes bool) (recoveryPlan, e
 
 	useDefaults := yes
 	// With a gap, the latest point misses what was written after it, so each database is asked about.
-	if !yes && !anyGap(inventories) && slices.ContainsFunc(inventories, databaseInventory.Restorable) {
+	// So is each one when none can come back from its backups: on an old KubeAid, starting one empty
+	// is picked by hand, not as the shortcut for "the latest".
+	if !yes && !anyGap(inventories) && slices.ContainsFunc(inventories, databaseInventory.restoresFromBackups) {
 		var err error
 		if useDefaults, err = askAllToLatest(inventories); err != nil {
 			return recoveryPlan{}, err
@@ -477,14 +485,19 @@ func databaseRecoveryRefusal(plan recoveryPlan) string {
 		return ""
 	}
 
-	kubeAidVersion := config.ParsedGeneralConfig.Forks.KubeaidFork.Version
-	older, known := kubeAidVersionOlderThan(kubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion)
-	if !known || !older {
+	return oldKubeAidRefusal(", or pick \"Start empty\" for every database")
+}
+
+// oldKubeAidRefusal says why this cluster's KubeAid can't restore a database from its backups, or "".
+// orElse is the other way out, if there is one.
+func oldKubeAidRefusal(orElse string) string {
+	if kubeAidRestoresToAPoint() {
 		return ""
 	}
+	kubeAidVersion := config.ParsedGeneralConfig.Forks.KubeaidFork.Version
 	return fmt.Sprintf("this cluster runs KubeAid %s (forkURLs.kubeaid.version), older than %s, the first "+
 		"release whose kubeaid-addons restores a database to a point in time and gives it the owner its app "+
 		"logs in with. Nothing was changed. Move the cluster to KubeAid %s or newer in a reviewed pull request "+
-		"to kubeaid-config, or pick \"Start empty\" for every database, then run recover again",
-		kubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion)
+		"to kubeaid-config%s, then run recover again",
+		kubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion, constants.OldestDatabaseRecoveryKubeAidVersion, orElse)
 }

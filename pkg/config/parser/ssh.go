@@ -165,9 +165,9 @@ var (
 	promptSSHPrivateKeyPath = runSSHPrivateKeyPathForm
 )
 
-// defaultSSHPrivateKeyPath is what the prompt starts on: the name almost every
+// DefaultSSHPrivateKeyPath is what the prompt starts on: the name almost every
 // key has, and the one the portal's wizard offers.
-const defaultSSHPrivateKeyPath = "~/.ssh/id_ed25519"
+const DefaultSSHPrivateKeyPath = "~/.ssh/id_ed25519"
 
 // askForSSHPrivateKeyPath asks where the private key is, for a key pair
 // general.yaml named no path for.
@@ -186,7 +186,7 @@ func askForSSHPrivateKeyPath(ctx context.Context) string {
 		"No SSH private key file path set, useSSHAgent is false, and there is no terminal to ask on: set privateKeyFilePath in general.yaml, enable useSSHAgent, or re-run with an install token that delivers the key",
 	)
 
-	path := defaultSSHPrivateKeyPath
+	path := DefaultSSHPrivateKeyPath
 	err := promptSSHPrivateKeyPath(&path)
 	assert.AssertErrNil(ctx, err, "Failed asking for the SSH private key file path")
 
@@ -203,12 +203,14 @@ func runSSHPrivateKeyPathForm(path *string) error {
 				Title("Path to your SSH private key:").
 				Description("general.yaml names no privateKeyFilePath for this key. Where is it on this machine?").
 				Value(path).
-				Validate(validateSSHPrivateKeyAtPath),
+				Validate(ValidateSSHPrivateKeyAtPath),
 		),
 	).Run()
 }
 
-func validateSSHPrivateKeyAtPath(path string) error {
+// ValidateSSHPrivateKeyAtPath says why path isn't an SSH private key clusteraid can read, or nil.
+// The path may start with ~.
+func ValidateSSHPrivateKeyAtPath(path string) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("a path is required")
 	}

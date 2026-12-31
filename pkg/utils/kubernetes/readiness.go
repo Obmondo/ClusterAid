@@ -20,6 +20,7 @@ import (
 	k8sAPIErrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -63,6 +64,10 @@ func waitUntilReady(ctx context.Context, what string, missing func(context.Conte
 	why := ""
 	err := wait.PollUntilContextTimeout(ctx, readinessPollInterval, readinessTimeout, true, func(ctx context.Context) (bool, error) {
 		now, err := missing(ctx)
+		if err != nil && ctx.Err() != nil && why != "" {
+			// The wait ran out during this read: say what it waited for, not that it ran out.
+			return false, nil
+		}
 		if err != nil {
 			now = err.Error()
 		}
@@ -153,8 +158,13 @@ func classesThere(classes []storageV1.StorageClass) string {
 }
 
 // driverMissing says when no node runs the class's CSI driver. A provisioner that isn't a CSI
-// driver, such as OpenEBS's local volumes, has nothing to register on the nodes.
+// driver, such as OpenEBS's local volumes or k3s's local-path, has nothing to register on the
+// nodes. Such a name often has a "/", which no CSIDriver can be called, and which client-go refuses
+// to send, so it isn't looked up.
 func driverMissing(ctx context.Context, clusterClient client.Client, class storageV1.StorageClass) (string, error) {
+	if len(validation.IsDNS1123Subdomain(class.Provisioner)) > 0 {
+		return "", nil
+	}
 	err := clusterClient.Get(ctx, client.ObjectKey{Name: class.Provisioner}, &storageV1.CSIDriver{})
 	if k8sAPIErrors.IsNotFound(err) {
 		return "", nil

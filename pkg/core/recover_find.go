@@ -289,8 +289,7 @@ func parseRevision(server string) (int, bool) {
 func takesRestoreSettings(
 	ctx context.Context, app *argoCDV1Alpha1.Application, cluster string, revision int, repos appRepos,
 ) (bool, error) {
-	file, err := tempValuesFile(fmt.Appendf(nil,
-		"global: {postgresql: {revision: %d, recover: {enabled: true, revision: %d}}}\n", revision+1, revision))
+	file, err := tempValuesFile(restoreProbeValues(revision))
 	if err != nil {
 		return false, err
 	}
@@ -309,6 +308,13 @@ func takesRestoreSettings(
 		}
 	}
 	return false, nil
+}
+
+// restoreProbeValues are the settings takesRestoreSettings tries the chart with. targetTime: null
+// drops one the values file has: a run that carries on finds the restore it planned there.
+func restoreProbeValues(revision int) []byte {
+	return fmt.Appendf(nil,
+		"global: {postgresql: {revision: %d, recover: {enabled: true, revision: %d, targetTime: null}}}\n", revision+1, revision)
 }
 
 // lastValuesFile is the values file that wins over the app's others, when it's in the cluster's folder.

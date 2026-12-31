@@ -399,6 +399,9 @@ func waitForRestoredDatabase(ctx context.Context, clusterClient client.Client, r
 		if gaveUp = restoreGaveUp(ctx, clusterClient, database, cluster.GetUID()); gaveUp != nil {
 			return true, nil
 		}
+		if gaveUp = unrecoverable(ctx, database, phase); gaveUp != nil {
+			return true, nil
+		}
 		return false, fmt.Errorf("CNPG says %q", phase)
 	})
 	if gaveUp != nil {

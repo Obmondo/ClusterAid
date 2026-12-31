@@ -320,6 +320,9 @@ func fetchPinnedRefSpec(ctx context.Context,
 			Auth:     authMethod,
 			CABundle: config.ParsedGeneralConfig.Git.CABundle,
 			RefSpecs: []goGitConfig.RefSpec{refSpec},
+			// The clone is shallow. Without a depth, go-git takes an older ref's commit as one
+			// it has, so a cluster moved to an older KubeAid can't reset to it.
+			Depth: 1,
 		})
 	})
 	if err == nil || errors.Is(err, goGit.NoErrAlreadyUpToDate) {

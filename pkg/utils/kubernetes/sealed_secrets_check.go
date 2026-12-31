@@ -25,7 +25,8 @@ import (
 // sealedSecretKindLine tells a SealedSecret's manifest from a file that only mentions one.
 var sealedSecretKindLine = regexp.MustCompile(`(?m)^\s*"?kind"?:\s*["']?SealedSecret\b`)
 
-// ReadSealedSecrets reads every SealedSecret in dir and the folders below it.
+// ReadSealedSecrets reads every SealedSecret in dir and the folders below it. A file it can't read
+// or parse doesn't stop it: it returns the others, and an error that names each such file.
 func ReadSealedSecrets(dir string) ([]sealedSecretsV1Aplha1.SealedSecret, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
@@ -42,17 +43,20 @@ func ReadSealedSecrets(dir string) ([]sealedSecretsV1Aplha1.SealedSecret, error)
 	}
 
 	var found []sealedSecretsV1Aplha1.SealedSecret
+	var problems []error
 	for _, file := range files {
 		contents, err := os.ReadFile(file)
 		if err != nil {
-			return nil, err
+			problems = append(problems, err)
+			continue
 		}
 		if !sealedSecretKindLine.Match(contents) {
 			continue
 		}
 		inFile, err := DecodeSealedSecrets(contents)
 		if err != nil {
-			return nil, fmt.Errorf("parsing %s: %w", file, err)
+			problems = append(problems, fmt.Errorf("parsing %s: %w", file, err))
+			continue
 		}
 		for i := range inFile {
 			// kubeaid-config keeps them in a folder per namespace.
@@ -62,7 +66,7 @@ func ReadSealedSecrets(dir string) ([]sealedSecretsV1Aplha1.SealedSecret, error)
 		}
 		found = append(found, inFile...)
 	}
-	return found, nil
+	return found, errors.Join(problems...)
 }
 
 // DecodeSealedSecrets reads the SealedSecrets in a manifest.

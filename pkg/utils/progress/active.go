@@ -55,8 +55,13 @@ func CurrentStep() string {
 
 // StopActive silences the running bar so a failure can print and prompt without the spinner
 // writing over it. It clears the spinner's line only on a terminal: in a log file the escape
-// code would just be noise.
+// code would just be noise. While's line is erased too, so what's printed next starts on a line
+// of its own.
 func StopActive() {
+	waiting.Lock()
+	showRows()
+	waiting.Unlock()
+
 	b := runningBar()
 	if b == nil || b.writer == nil {
 		return

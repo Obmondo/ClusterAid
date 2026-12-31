@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 
@@ -78,6 +79,11 @@ func readBucketAsking(ctx context.Context, bucket backupsBucket, database string
 			return err
 		}
 		slog.WarnContext(ctx, "Couldn't read a database's backups", slog.String("database", database), logger.Error(err))
+		// Other keys can't help when the store doesn't answer, and starting the database empty
+		// would lose it: the run stops.
+		if bucketUnreachable(err) {
+			return fmt.Errorf("%w %s: %w", errBucketUnreachable, bucket.name, err)
+		}
 		if !canAsk || skippedBuckets[bucket] {
 			return err
 		}
@@ -94,6 +100,25 @@ func readBucketAsking(ctx context.Context, bucket backupsBucket, database string
 	}
 }
 
+// errBucketUnreachable stops the run: the store with the backups doesn't answer.
+var errBucketUnreachable = errors.New("can't reach the bucket")
+
+// unreachableNextStep is what to do when err is a store that doesn't answer, or "".
+func unreachableNextStep(err error) string {
+	if !errors.Is(err, errBucketUnreachable) {
+		return ""
+	}
+	return " Check that the S3 store is up and this machine can reach it, then run `" + rerunCommand() + "` again."
+}
+
+// bucketUnreachable reports whether err says the store didn't answer, rather than that it refused.
+func bucketUnreachable(err error) bool {
+	var opErr *net.OpError
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	return errors.As(err, &opErr) || errors.As(err, &dnsErr) || (errors.As(err, &netErr) && netErr.Timeout())
+}
+
 // skippedBuckets are the ones the operator gave no keys for, so the next app doesn't ask again.
 var skippedBuckets = map[backupsBucket]bool{}
 
@@ -104,7 +129,7 @@ func readAppInventories(
 ) (inventories []databaseInventory, unread []unrestoredDatabase, err error) {
 	for _, database := range databases {
 		inventory, err := readInventoryAsking(ctx, database.backedUpDatabase, database.revision, canAsk)
-		if isAborted(err) {
+		if isAborted(err) || errors.Is(err, errBucketUnreachable) {
 			return nil, nil, err
 		}
 		if err != nil {

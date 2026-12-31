@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 
@@ -218,6 +219,33 @@ func TestCarryingOnInPlaceAsksForTheBucketKeyAgain(t *testing.T) {
 	assert.Empty(t, w.run(t, RecoverClusterArgs{}))
 	assert.Equal(t, 1, asked)
 	assert.Equal(t, newUID(testCRM), w.uidOf(t, testCRM), "it goes on without them")
+}
+
+// A store that doesn't answer stops the run: other keys can't help, and starting the database empty
+// would lose it.
+func TestUnreachableBucketStopsTheRun(t *testing.T) {
+	savedAsk := askBucketKeys
+	t.Cleanup(func() { askBucketKeys, skippedBuckets = savedAsk, map[backupsBucket]bool{} })
+	asked := 0
+	askBucketKeys = func(string, string) (*config.S3Credentials, error) { asked++; return nil, nil }
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+
+	err := readBucketAsking(context.Background(), backupsBucket{name: "acme-backups"}, "crm", true, func() error {
+		return fmt.Errorf("listing objects: %w", refused)
+	})
+	require.ErrorIs(t, err, errBucketUnreachable)
+	assert.Contains(t, err.Error(), "can't reach the bucket acme-backups")
+	assert.Contains(t, err.Error(), "connection refused")
+	assert.Zero(t, asked, "no keys are asked for")
+	assert.Contains(t, unreachableNextStep(err), "Check that the S3 store is up")
+
+	err = readBucketAsking(context.Background(), backupsBucket{name: "acme-backups"}, "crm", true, func() error {
+		return errors.New("access denied")
+	})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errBucketUnreachable)
+	assert.Equal(t, 1, asked, "a refusal still asks for keys")
+	assert.Empty(t, unreachableNextStep(err))
 }
 
 // A rebuild leaves a database without looking at its app's automatic sync.

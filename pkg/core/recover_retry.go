@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/logger"
 	"github.com/Obmondo/clusteraid/pkg/utils/progress"
@@ -64,6 +66,9 @@ type databaseRestores struct {
 	skipPRWorkflow bool
 	// yes leaves a database that doesn't come back, with nobody to ask.
 	yes bool
+	// carriesOn is set when the run carries on with an earlier run's plan: its report's time is
+	// this run's only.
+	carriesOn bool
 
 	// left holds the restores the run went on without, and leftWhy what went wrong with each.
 	left    []databaseRestore
@@ -124,6 +129,8 @@ func (r *databaseRestores) settle(ctx context.Context, index int, problem error)
 			r.leave(ctx, index, failedUID, problem)
 			return restoreLeft, nil
 		case stopHere:
+			// The operator chose to stop, and the report says how to carry on.
+			failure.MarkNotAFailure()
 			return restoreStopped, problem
 		}
 	}
@@ -451,7 +458,39 @@ func restoreGaveUp(ctx context.Context, clusterClient client.Client, database ba
 	if why == "" {
 		return errRestoreGaveUp
 	}
-	return fmt.Errorf("%w: %s", errRestoreGaveUp, why)
+	return fmt.Errorf("%w: %w", errRestoreGaveUp, reasonFromLogs(why))
+}
+
+// reasonFromLogs is why a restore failed, as the database's logs say. A report that shows it
+// needn't send the user to the logs as well.
+type reasonFromLogs string
+
+func (r reasonFromLogs) Error() string { return string(r) }
+
+// cnpgPhaseUnrecoverable is the phase CNPG gives up in. CNPG 1.31 restores in the instance pod's
+// init container, with no Job to fail, so the phase is the only sign.
+const cnpgPhaseUnrecoverable = "Cluster is unrecoverable and needs manual intervention"
+
+// pastBackupsEnd is what Postgres says when the restore point is after the last change the
+// backups hold.
+const pastBackupsEnd = "recovery ended before configured recovery target was reached"
+
+// unrecoverable returns why CNPG gave up restoring the database, or nil.
+func unrecoverable(ctx context.Context, database backedUpDatabase, phase string) error {
+	if !strings.HasPrefix(phase, cnpgPhaseUnrecoverable) {
+		return nil
+	}
+	why, err := lastLoggedErrorFn(ctx, database.namespace, cnpgClusterLabel+"="+database.clusterName())
+	if err != nil {
+		slog.InfoContext(ctx, "Couldn't read the database's logs", logger.Error(err))
+	}
+	if why == "" {
+		return fmt.Errorf("%w: CNPG says %s", errRestoreGaveUp, strconv.Quote(phase))
+	}
+	if strings.Contains(why, pastBackupsEnd) {
+		why += ". The backups may hold no change after that time: Latest restores everything they hold, so pick it"
+	}
+	return fmt.Errorf("%w: %w", errRestoreGaveUp, reasonFromLogs(why))
 }
 
 // waitForAppDatabases waits for the databases of the apps ClusterAid doesn't set up itself, once

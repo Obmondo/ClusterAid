@@ -112,3 +112,12 @@ func TestRecoveryScreens(t *testing.T) {
 		assert.Contains(t, strings.Join(scope.overviewLines(0), "\n"), "Other disks  from a Velero backup")
 	})
 }
+
+// A plan where every database starts empty doesn't say they're restored.
+func TestStepsWithOnlyEmptyDatabases(t *testing.T) {
+	empty := recoveryPlan{Databases: []databaseRestore{{Instance: "crm", Restore: restoreEmpty}}}
+	assert.Contains(t, recoveryScope{}.steps(empty, false), "The apps start, with empty databases")
+
+	restored := recoveryPlan{Databases: []databaseRestore{{Instance: "crm", Restore: restoreEmpty}, {Instance: "shop", Restore: restoreLatest}}}
+	assert.Contains(t, recoveryScope{}.steps(restored, false), "The apps start, and the databases are restored")
+}

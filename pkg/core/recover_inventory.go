@@ -53,9 +53,39 @@ type databaseInventory struct {
 	LeaveOut bool
 }
 
-// Restorable reports whether a point-in-time restore is possible at all.
+// Restorable reports whether the database has a backup to restore from.
 func (d databaseInventory) Restorable() bool {
 	return len(d.BaseBackups) > 0
+}
+
+// restoresFromBackups reports whether the database can come back from its backups here: it has
+// one, and this KubeAid can restore it.
+func (d databaseInventory) restoresFromBackups() bool {
+	return d.Restorable() && kubeAidRestoresToAPoint()
+}
+
+// backupsNeedNewerKubeAid reports whether the database has backups that the cluster's KubeAid
+// can't restore, so it can only start empty.
+func (d databaseInventory) backupsNeedNewerKubeAid() bool {
+	return len(d.BaseBackups) > 0 && !kubeAidRestoresToAPoint()
+}
+
+// kubeAidRestoresToAPoint reports whether the cluster's KubeAid can restore a database from its
+// backups. Before 42.1.0 its kubeaid-addons can't, so a database can only start empty.
+func kubeAidRestoresToAPoint() bool {
+	older, known := kubeAidVersionOlderThan(config.ParsedGeneralConfig.Forks.KubeaidFork.Version,
+		constants.OldestDatabaseRecoveryKubeAidVersion)
+	return !known || !older
+}
+
+// oldKubeAidNote says why a database with backups can only start empty, or "".
+func oldKubeAidNote() string {
+	if kubeAidRestoresToAPoint() {
+		return ""
+	}
+	return fmt.Sprintf("KubeAid %s can't restore a database from its backups: %s or newer can. Move the "+
+		"cluster to it in a reviewed pull request to kubeaid-config first, or start it empty.",
+		config.ParsedGeneralConfig.Forks.KubeaidFork.Version, constants.OldestDatabaseRecoveryKubeAidVersion)
 }
 
 // barmanTimeLayout is how barman writes begin_time and end_time in backup.info.

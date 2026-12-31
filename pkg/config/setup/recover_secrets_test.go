@@ -307,6 +307,20 @@ func TestTypedSecretsAskAgainWhenTheKeysCantBeRead(t *testing.T) {
 	assert.Contains(t, run.problems[2], "demo-keys: there are none")
 }
 
+// Keys that read the bucket but find no key backups, which are in a folder of it: other keys won't
+// help, so it says to name the folder.
+func TestTypedSecretsNameTheKeyBackupsFolder(t *testing.T) {
+	run := startTyping(t, constants.KeycloakModeExternal)
+	run.ReadKeyBackups = func(context.Context) ([]kubernetes.SealedSecretsKeyBackup, error) { return nil, nil }
+	run.KeyBackupsHint = func(context.Context) string { return "\n  It has 1 folder: sealed-secret/." }
+
+	_, err := run.get(t)
+	require.EqualError(t, err, "Can't read the backups of the sealed-secrets keys in demo-keys: there are none.\n"+
+		"  It has 1 folder: sealed-secret/.")
+	assert.Len(t, run.problems, 1, "the keys aren't asked for again")
+	run.wroteNothing(t)
+}
+
 func TestCancelledSecretsChangeNothing(t *testing.T) {
 	cancelled := func(context.Context, *config.SecretsConfig, string) error { return huh.ErrUserAborted }
 	for name, change := range map[string]func(){

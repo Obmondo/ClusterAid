@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,10 +25,10 @@ import (
 	awsServices "github.com/Obmondo/clusteraid/pkg/cloud/aws/services"
 	"github.com/Obmondo/clusteraid/pkg/cloud/azure"
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/config/clusterdir"
 	"github.com/Obmondo/clusteraid/pkg/constants"
 	"github.com/Obmondo/clusteraid/pkg/globals"
 	"github.com/Obmondo/clusteraid/pkg/utils"
-	"github.com/Obmondo/clusteraid/pkg/utils/assert"
 	"github.com/Obmondo/clusteraid/pkg/utils/failure"
 	"github.com/Obmondo/clusteraid/pkg/utils/kubernetes"
 	"github.com/Obmondo/clusteraid/pkg/utils/objectstore"
@@ -73,7 +75,16 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 	leftovers := newRecoverLeftovers(args.ManagementClusterName, newConsent(args.Yes))
 	offerToDeleteLeftovers := func() { leftovers.offerToDelete(ctx) }
 	failure.BeforeExit(offerToDeleteLeftovers)
-	stopListening := sync.OnceFunc(onInterruptFn(offerToDeleteLeftovers))
+	// On Ctrl+C the run's work may still be going: nothing is asked or deleted, and it ends at once.
+	stopListening := sync.OnceFunc(onInterruptFn(func() {
+		// The spinner would draw over what follows.
+		progress.StopActive()
+		leftovers.stopped.Store(true)
+		offerToDeleteLeftovers()
+		if globals.CommandPath != "" {
+			fmt.Fprintf(os.Stderr, "  To carry on, run `%s` again.%s\n", rerunCommand(), interruptNote())
+		}
+	}))
 	defer stopListening()
 	defer offerToDeleteLeftovers()
 
@@ -82,6 +93,9 @@ func RecoverCluster(ctx context.Context, args RecoverClusterArgs) {
 		stopWithoutReport(ctx, refusal)
 		return
 	}
+	// "Run it again" must pick the same kind, on the same config, the same way.
+	globals.CommandPath = recoverRerunCommand(globals.ConfigsDirectory, clusterName(), kind, args.SkipPRWorkflow,
+		args.ManagementClusterName)
 	switch kind {
 	case recoverKindRestoreInPlace:
 		// This run makes no k3d cluster, and one that's here may still manage the running cluster.
@@ -115,6 +129,12 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 	}
 	if err := checkKubeAidVersion(ctx, config.ParsedGeneralConfig.Forks.KubeaidFork.Version); err != nil {
 		stop(ctx, err.Error())
+		return
+	}
+	// Every rebuild is confirmed by typing the cluster's name, so without a terminal it can't start:
+	// say so before the lock is written or a backup read.
+	if !stdinIsTerminal() {
+		stopWithoutReport(ctx, noTerminalToConfirm)
 		return
 	}
 
@@ -170,7 +190,7 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 	bootstrapArgs.AppSteps = scope.dumpSteps
 
 	started := time.Now()
-	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
+	run := &databaseRestores{plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: unfinished != nil}
 	if len(scope.bareMetal.all()) > 0 {
 		lock.startsChanging()
 	}
@@ -193,7 +213,10 @@ func recoverFromDisaster(ctx context.Context, args RecoverClusterArgs) {
 		}
 		bootstrapArgs.AfterAppsUp = func(ctx context.Context) {
 			err := commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finish())
-			assert.AssertErrNil(ctx, err, "Failed committing kubeaid-config back to normal")
+			if err != nil {
+				stop(ctx, notBackToNormalReport(run, lock, err))
+				return
+			}
 			lock.release(ctx)
 		}
 	}
@@ -253,11 +276,54 @@ func keyBackupsToRestore(ctx context.Context) (backups []kubernetes.SealedSecret
 		return nil, "Couldn't read the sealed-secrets key backups: " + err.Error() + ". Nothing was changed."
 	}
 	if len(backups) == 0 {
+		bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName
 		return nil, fmt.Sprintf("The sealed-secrets bucket %s holds no key backups (*.gz at its top level), "+
-			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.",
-			config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName)
+			"so the cluster's SealedSecrets couldn't be decrypted. Nothing was changed.", bucket) + KeyBackupFolderHint(ctx)
 	}
 	return backups, ""
+}
+
+// KeyBackupFolderHint is for a sealed-secrets bucket with no key backups at its top level: the
+// folders they may be in instead, on a line of its own, or "".
+func KeyBackupFolderHint(ctx context.Context) string {
+	folders, err := keyBackupFoldersFn(ctx)
+	if err != nil || len(folders) == 0 {
+		return ""
+	}
+	bucket := config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName
+	return fmt.Sprintf("\n  It has %s: %s. If the key backups are in one, give it in "+
+		"cloud.disasterRecovery.sealedSecretsBackups.bucketName, such as %s, and run recover again.",
+		pluralize(len(folders), "folder"), strings.Join(folders, ", "), path.Join(bucket, folders[0]))
+}
+
+// keyBackupFolders lists the folders at the top of the sealed-secrets bucket, where the key backups
+// may be instead. Tests replace it.
+var keyBackupFoldersFn = func(ctx context.Context) ([]string, error) {
+	// On AWS and Azure, ClusterAid makes the bucket, and the key backups are at its top level.
+	if globals.CloudProviderName == constants.CloudProviderAzure || globals.CloudProviderName == constants.CloudProviderAWS {
+		return nil, nil
+	}
+	client, err := sealedSecretsBucketClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return awsServices.TopLevelFolders(ctx, client, config.ParsedGeneralConfig.Cloud.DisasterRecovery.SealedSecretsBackups.BucketName)
+}
+
+const noTerminalToConfirm = "There's no terminal to confirm the recovery on. Nothing was changed. Run recover in a terminal."
+
+// addAppBackups adds the backups of the apps' own databases: their inventories, unless an
+// unfinished rebuild already picked, and their dumps.
+func (f *clusterFolder) addAppBackups(
+	ctx context.Context, inventories []databaseInventory, canAsk bool, unfinished *recoveryPlan,
+) ([]databaseInventory, error) {
+	if unfinished == nil {
+		var err error
+		if inventories, err = f.addAppInventories(ctx, inventories, canAsk); err != nil {
+			return inventories, err
+		}
+	}
+	return inventories, f.addDumps(ctx, canAsk, unfinished.began())
 }
 
 // planRecovery shows where everything comes back from, asks how to restore the disks and each
@@ -267,12 +333,6 @@ func keyBackupsToRestore(ctx context.Context) (backups []kubernetes.SealedSecret
 func planRecovery(
 	ctx context.Context, args RecoverClusterArgs, keyBackups []kubernetes.SealedSecretsKeyBackup, unfinished *recoveryPlan,
 ) (recoveryPlan, recoveryScope, string) {
-	if !stdinIsTerminal() {
-		failure.MarkNotAFailure()
-		return recoveryPlan{}, recoveryScope{}, "There's no terminal to confirm the recovery on. " +
-			"Nothing was changed. Run recover in a terminal."
-	}
-
 	var inventories []databaseInventory
 	var err error
 	if unfinished == nil && len(backedUpDatabases()) > 0 {
@@ -287,18 +347,23 @@ func planRecovery(
 		return recoveryPlan{}, recoveryScope{}, "Couldn't read the cluster's folder in kubeaid-config: " + err.Error() + ". Nothing was changed."
 	}
 
-	if unfinished == nil {
-		inventories, err = folder.addAppInventories(ctx, inventories, !args.Yes)
-	}
-	if err == nil {
-		err = folder.addDumps(ctx, !args.Yes, unfinished.began())
-	}
+	inventories, err = folder.addAppBackups(ctx, inventories, !args.Yes, unfinished)
 	if errors.Is(err, huh.ErrUserAborted) {
 		exitCancelledFn()
 		return recoveryPlan{}, recoveryScope{}, cancelledUnchanged
 	}
 	if err != nil {
-		return recoveryPlan{}, recoveryScope{}, "Couldn't read the apps' database backups: " + err.Error() + ". Nothing was changed."
+		return recoveryPlan{}, recoveryScope{}, "Couldn't read the apps' database backups: " + err.Error() + ". Nothing was changed." +
+			unreachableNextStep(err)
+	}
+
+	// --yes means the latest backups, which this KubeAid can't restore. Asked, the operator can
+	// start the databases empty instead.
+	if args.Yes && slices.ContainsFunc(inventories, func(inventory databaseInventory) bool { return len(inventory.BaseBackups) > 0 }) {
+		if refusal := oldKubeAidRefusal(", or run recover without --yes and start the databases empty"); refusal != "" {
+			failure.MarkNotAFailure()
+			return recoveryPlan{}, recoveryScope{}, strings.ToUpper(refusal[:1]) + refusal[1:] + "."
+		}
 	}
 
 	secrets, refusal := checkBackups(args, folder, keyBackups, inventories, unfinished != nil)
@@ -388,7 +453,7 @@ func recoverRefusal() string {
 		return disasterRecoveryConfigRefusal()
 
 	case constants.CloudProviderLocal:
-		if os.Getenv(constants.EnvNameTestAllowLocalRecover) == "true" {
+		if localRecoverAllowed() {
 			return disasterRecoveryConfigRefusal()
 		}
 	}
@@ -523,4 +588,47 @@ func stoppedBeforeAppsReport(problem error) string {
 	}
 	return fmt.Sprintf("Stopped before the apps started: %s.\n  The backups are untouched, and the new servers keep running. "+
 		next, problem, rerunCommand())
+}
+
+// recoverRerunCommand is how to run this recovery again: on the same config, of the same kind, with
+// the same PR workflow, and on the same k3d management cluster, which a rebuild carries on with.
+// --yes isn't kept: it also deletes what the run leaves on this machine.
+func recoverRerunCommand(configsDirectory, cluster string, kind recoverKind, skipPRWorkflow bool,
+	managementClusterName string,
+) string {
+	command := clusterdir.Command("cluster recover", configsDirectory, cluster) + " --" + constants.FlagNameKind + " " + string(kind)
+	if managementClusterName != "" {
+		command += " --" + constants.FlagNameManagementClusterName + " " + managementClusterName
+	}
+	if skipPRWorkflow {
+		command += " --" + constants.FlagNameSkipPRWorkflow
+	}
+	return command
+}
+
+// notBackToNormalReport is for a rebuild whose last commit failed: everything else is done.
+func notBackToNormalReport(run *databaseRestores, lock *recoveryLock, err error) string {
+	back := " and its databases are restored"
+	if summary := run.backSummary(); summary != "" {
+		back = " (" + summary + ")"
+	} else if len(run.plan.Databases) == 0 {
+		back = ""
+	}
+	report := fmt.Sprintf("%s is back%s, but kubeaid-config isn't back to normal: the last commit failed: %s.",
+		clusterName(), back, err)
+
+	fix := "remove " + recoveryPlanFile + " and the global.postgresql.recover settings from the cluster's folder in kubeaid-config."
+	if len(run.left) > 0 {
+		// That's what the commit does: the plan stays for the restore in place of the ones left.
+		fix = "in the cluster's folder in kubeaid-config, set kind to " + string(recoverKindRestoreInPlace) + " in " +
+			recoveryPlanFile + " and keep only " + joinNames(run.leftNames()) + " in it"
+		if restored := run.restored().Databases; len(restored) > 0 {
+			fix += ", and remove the global.postgresql.recover settings of " + joinNames(instances(restored))
+		}
+		fix += "."
+	}
+	if lock.bucket != nil {
+		fix += " Then delete " + recoveryLockObject + " from " + lock.bucketName + "."
+	}
+	return report + "\n  Make it yourself: " + fix + " A rerun can't, once the restored databases have new backups."
 }

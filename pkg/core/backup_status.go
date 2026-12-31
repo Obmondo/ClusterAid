@@ -140,6 +140,11 @@ func BackupStatus(ctx context.Context, outputFormat string) {
 	assert.AssertErrNil(ctx, err, "Failed constructing cluster client from your kubeconfig")
 
 	body, err := fetchBackupStatus(ctx, clientset, restConfig)
+	if errors.Is(err, errNoBackupExporter) {
+		// Not a fault in clusteraid: the cluster doesn't run the app this command asks.
+		stopWithoutReport(ctx, noBackupExporterReport)
+		return
+	}
 	assert.AssertErrNil(ctx, err, "Failed fetching backup status from backup-exporter")
 
 	if outputFormat == outputFormatJSON {
@@ -154,6 +159,13 @@ func BackupStatus(ctx context.Context, outputFormat string) {
 
 	fmt.Print(renderBackupStatus(response, time.Now())) //nolint:forbidigo // operator-facing terminal output
 }
+
+// errNoBackupExporter is a cluster without kubeaid-agent's backup exporter.
+var errNoBackupExporter = errors.New("no backup exporter")
+
+const noBackupExporterReport = "Can't show the backups: this cluster doesn't run kubeaid-agent's backup exporter, " +
+	"which backup status reads them from. Turn on kubeaid-backup-exporter in kubeaid-agent's values in kubeaid-config, " +
+	"then run backup status again."
 
 // findBackupExporterService locates backup-exporter's Service by label, looking in
 // backupExporterDefaultNamespace first and falling back to every namespace when that comes up
@@ -175,8 +187,8 @@ func findBackupExporterService(ctx context.Context, clientset k8sclientset.Inter
 	switch len(services) {
 	case 0:
 		return nil, fmt.Errorf(
-			"no backup-exporter service found (label %s=%s) in any namespace; is kubeaid-agent's kubeaid-backup-exporter enabled?",
-			backupExporterComponentLabelKey, backupExporterLabelValue)
+			"%w: no backup-exporter service found (label %s=%s) in any namespace; is kubeaid-agent's kubeaid-backup-exporter enabled?",
+			errNoBackupExporter, backupExporterComponentLabelKey, backupExporterLabelValue)
 
 	case 1:
 		return &services[0], nil

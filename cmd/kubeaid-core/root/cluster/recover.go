@@ -51,6 +51,7 @@ func prepareRecoverCommand(ctx context.Context) error {
 		Yes:            recoverYes,
 		Check:          func() (refusal, warning string) { return core.CheckBeforeAsking(recoverKind, recoverYes) },
 		ReadKeyBackups: core.ReadSealedSecretsKeyBackups,
+		KeyBackupsHint: core.KeyBackupFolderHint,
 	}); err != nil {
 		return fmt.Errorf("preparing config files: %w", err)
 	}

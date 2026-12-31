@@ -775,7 +775,7 @@ func TestFindBackupExporterService(t *testing.T) {
 		clientset := fake.NewSimpleClientset(unlabeledService)
 
 		_, err := findBackupExporterService(context.Background(), clientset)
-		require.Error(t, err)
+		require.ErrorIs(t, err, errNoBackupExporter, "backup status says so plainly, with no failure report")
 		assert.Contains(t, err.Error(), "no backup-exporter service found")
 	})
 

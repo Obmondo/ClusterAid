@@ -6,6 +6,7 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,51 @@ func TestWaitForStorageClasses(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+// No CSIDriver can be called by a name with a "/", such as k3s's local-path or OpenEBS's local
+// volumes, and client-go refuses to send one. Neither is a CSI driver.
+//
+//nolint:paralleltest // It shortens the package's waits.
+func TestWaitForStorageClassesWithoutCSIDriver(t *testing.T) {
+	for _, provisioner := range []string{"rancher.io/local-path", "openebs.io/local"} {
+		t.Run(provisioner, func(t *testing.T) {
+			class := &storageV1.StorageClass{
+				ObjectMeta:  metaV1.ObjectMeta{Name: "local", Annotations: map[string]string{defaultStorageClassAnnotation: "true"}},
+				Provisioner: provisioner,
+			}
+			gets := 0
+			cl := readinessClient(t, class).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*storageV1.CSIDriver); ok {
+						gets++
+						return fmt.Errorf("invalid resource name %q: [may not contain '/']", key.Name)
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			require.NoError(t, WaitForStorageClasses(context.Background(), cl, []string{""}))
+			assert.Zero(t, gets, "a name no CSIDriver can have isn't looked up")
+		})
+	}
+}
+
+// When the wait runs out during a read, the message says what it waited for.
+//
+//nolint:paralleltest // It shortens the package's waits.
+func TestWaitUntilReadySaysWhatItWaitedFor(t *testing.T) {
+	readinessClient(t)
+	readinessTimeout = 50 * time.Millisecond
+	reads := 0
+	err := waitUntilReady(context.Background(), "the storage", func(ctx context.Context) (string, error) {
+		if reads++; reads == 1 {
+			return "no node runs the storage driver csi.example.com", nil
+		}
+		<-ctx.Done()
+		return "", fmt.Errorf("listing the storage classes: %w", ctx.Err())
+	})
+	require.ErrorContains(t, err, "no node runs the storage driver csi.example.com")
+	assert.NotContains(t, err.Error(), "deadline")
 }
 
 // The API server of a new cluster can be away for a moment.

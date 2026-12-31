@@ -82,6 +82,14 @@ func reportDuration(took time.Duration) string {
 	return strings.TrimSuffix(progress.FormatDuration(took.Truncate(time.Minute)), " 0s")
 }
 
+// tookTitle is done, with how long the recovery took. A run that carried on knows only its own time.
+func tookTitle(done, in string, took time.Duration, carriesOn bool) string {
+	if carriesOn {
+		return done + ". Carrying on took " + reportDuration(took)
+	}
+	return done + in + reportDuration(took)
+}
+
 func clusterCommand(command string) string {
 	return clusterdir.Command(command, globals.ConfigsDirectory, config.ParsedGeneralConfig.Cluster.Name)
 }
@@ -91,7 +99,7 @@ func rebuildReport(
 	scope recoveryScope, run *databaseRestores, took time.Duration, keycloakAdminPassword string,
 ) recoveryReport {
 	report := recoveryReport{
-		title:    clusterName() + " is back, in " + reportDuration(took),
+		title:    tookTitle(clusterName()+" is back", ", in ", took, run.carriesOn),
 		complete: len(run.left) == 0 && len(scope.secrets.closed) == 0 && !scope.dumpsLeft(),
 		rows:     []scopeRow{{"Servers", scope.serversText()}, scope.secrets.reportRow()},
 	}
@@ -134,7 +142,7 @@ func rebuildReport(
 // inPlaceReport is for databases restored on a running cluster. backupProblems says why a restored
 // database's first new backup didn't start.
 func inPlaceReport(run *databaseRestores, backupProblems map[string]error, took time.Duration) recoveryReport {
-	report := recoveryReport{title: "Restored in " + reportDuration(took), complete: len(run.left) == 0}
+	report := recoveryReport{title: tookTitle("Restored", " in ", took, run.carriesOn), complete: len(run.left) == 0}
 	if !report.complete {
 		report.title = "Not every database is back"
 	}
@@ -231,6 +239,54 @@ func (d unrestoredDatabase) reportText(volumes bool) string {
 	return d.restoreText()
 }
 
+// backSummary says what came of each database, when not every one is restored from its backups:
+// "keycloak is restored, crm started empty and wiki isn't restored". It's "" when they all are.
+func (r *databaseRestores) backSummary() string {
+	var restored, empty []string
+	for _, restore := range r.plan.Databases {
+		switch {
+		case r.leftIndex(restore.Instance) >= 0:
+		case restore.pointInTime():
+			restored = append(restored, restore.Instance)
+		default:
+			empty = append(empty, restore.Instance)
+		}
+	}
+	if len(empty) == 0 && len(r.left) == 0 {
+		return ""
+	}
+	var parts []string
+	if len(restored) > 0 {
+		parts = append(parts, joinNames(restored)+" "+isOrAre(restored)+" restored")
+	}
+	if len(empty) > 0 {
+		parts = append(parts, joinNames(empty)+" started empty")
+	}
+	if left := r.leftNames(); len(left) > 0 {
+		parts = append(parts, joinNames(left)+" "+isOrAre(left)+"n't restored")
+	}
+	return joinNames(parts)
+}
+
+func (r *databaseRestores) leftNames() []string {
+	return instances(r.left)
+}
+
+func instances(restores []databaseRestore) []string {
+	var names []string
+	for _, restore := range restores {
+		names = append(names, restore.Instance)
+	}
+	return names
+}
+
+func isOrAre(names []string) string {
+	if len(names) == 1 {
+		return "is"
+	}
+	return "are"
+}
+
 // restoreLeftSteps is how to bring back the databases that were left.
 func (r *databaseRestores) restoreLeftSteps() []ui.Step {
 	if len(r.left) == 0 {
@@ -301,8 +357,12 @@ type restoreProblem struct {
 func (p restoreProblem) Unwrap() error { return p.why }
 
 func (p restoreProblem) Error() string {
-	return fmt.Sprintf("the database %s/%s didn't come back: %s. Its pods' logs say why: %s",
-		p.database.namespace, p.database.clusterName(), p.why, databaseLogsCommand(p.database))
+	text := fmt.Sprintf("the database %s/%s didn't come back: %s", p.database.namespace, p.database.clusterName(), p.why)
+	var fromLogs reasonFromLogs
+	if errors.As(p.why, &fromLogs) {
+		return text
+	}
+	return text + ". Its pods' logs say why: " + databaseLogsCommand(p.database)
 }
 
 // shortWhy is a problem without what a report says elsewhere.

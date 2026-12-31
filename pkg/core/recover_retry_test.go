@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	batchV1 "k8s.io/api/batch/v1"
 	metaV1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -321,4 +322,38 @@ func TestFailedRestoreQuestion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// CNPG 1.31 restores in the instance pod, with no Job to fail. When it gives up, its phase says so,
+// and Postgres's own FATAL line says why.
+func TestUnrecoverableRestoreIsNoticed(t *testing.T) {
+	saved, savedTimeout := lastLoggedErrorFn, databaseRestoreTimeout
+	t.Cleanup(func() { lastLoggedErrorFn, databaseRestoreTimeout = saved, savedTimeout })
+	lastLoggedErrorFn = func(context.Context, string, string) (string, error) {
+		return "Postgres: " + pastBackupsEnd, nil
+	}
+	databaseRestoreTimeout = time.Hour
+
+	cluster := databaseCluster(testCRM, "new", 4, 3, "")
+	require.NoError(t, unstructured.SetNestedMap(cluster.Object, map[string]any{
+		"phase": cnpgPhaseUnrecoverable, "phaseReason": "Instance bootstrap failed for the following Pods: crm-pgsql-1.",
+	}, "status"))
+	clusterClient := fake.NewClientBuilder().WithObjects(cluster).Build()
+
+	started := time.Now()
+	err := waitForRestoredDatabase(context.Background(), clusterClient, crmRestore())
+	require.ErrorIs(t, err, errRestoreGaveUp)
+	assert.Less(t, time.Since(started), time.Minute, "it doesn't wait for the timeout")
+	assert.Contains(t, err.Error(), "Postgres: recovery ended before configured recovery target was reached")
+	assert.Contains(t, err.Error(), "Latest restores everything they hold")
+	assert.NotContains(t, err.Error(), "logs say why", "the reason came from the logs")
+
+	require.NoError(t, unrecoverable(context.Background(), testCRM, "Setting up primary"))
+
+	// Without a reason in the logs, the report says where to look.
+	lastLoggedErrorFn = func(context.Context, string, string) (string, error) { return "", nil }
+	err = waitForRestoredDatabase(context.Background(), clusterClient, crmRestore())
+	require.ErrorIs(t, err, errRestoreGaveUp)
+	assert.Contains(t, err.Error(), `CNPG says "`+cnpgPhaseUnrecoverable)
+	assert.Contains(t, err.Error(), "Its pods' logs say why: kubectl logs -n")
 }

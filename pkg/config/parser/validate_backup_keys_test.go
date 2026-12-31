@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Obmondo/clusteraid/pkg/config"
+	"github.com/Obmondo/clusteraid/pkg/constants"
 )
 
 func TestValidateBackupBucketKeys(t *testing.T) {
@@ -74,4 +75,22 @@ func TestValidateBackupBucketKeys(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErrSub)
 		})
 	}
+}
+
+// Elsewhere a folder in the bucket's name is where the key backups go; on AWS and Azure ClusterAid
+// makes the bucket, so its name can't have one.
+func TestValidateKeyBackupFolder(t *testing.T) {
+	inFolder := &config.DisasterRecoveryConfig{SealedSecretsBackups: config.SealedSecretsBackupsConfig{BucketName: "keys/sealed-secret"}}
+	plain := &config.DisasterRecoveryConfig{SealedSecretsBackups: config.SealedSecretsBackupsConfig{BucketName: "keys"}}
+
+	require.NoError(t, validateKeyBackupFolder(constants.CloudProviderHetzner, inFolder))
+	require.NoError(t, validateKeyBackupFolder(constants.CloudProviderAWS, plain))
+	require.NoError(t, validateKeyBackupFolder(constants.CloudProviderAWS, nil))
+	for _, provider := range []string{constants.CloudProviderAWS, constants.CloudProviderAzure} {
+		assert.ErrorContains(t, validateKeyBackupFolder(provider, inFolder), "has a folder")
+	}
+
+	// The chart adds a slash of its own, so the backups would land under "sealed-secret//".
+	trailing := &config.DisasterRecoveryConfig{SealedSecretsBackups: config.SealedSecretsBackupsConfig{BucketName: "keys/sealed-secret/"}}
+	assert.ErrorContains(t, validateKeyBackupFolder(constants.CloudProviderHetzner, trailing), "ends in a slash")
 }

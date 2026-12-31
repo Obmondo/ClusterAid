@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	argoCDV1Aplha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
@@ -58,6 +59,11 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 			"Run recover in a terminal.")
 		return
 	}
+	// Before any question: on such a KubeAid, no database can come back from its backups.
+	if refusal := oldKubeAidRefusal(""); refusal != "" {
+		stopWithoutReport(ctx, "Couldn't restore in place: "+refusal+".")
+		return
+	}
 
 	clusterClient, disconnect, err := connectToRunningClusterFn(ctx)
 	if err != nil {
@@ -80,7 +86,7 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 		return
 	}
 
-	plan, refusal := planRestoreInPlace(ctx, clusterClient, unfinished, args)
+	plan, carriesOn, refusal := planRestoreInPlace(ctx, clusterClient, unfinished, args)
 	if refusal != "" {
 		stop(ctx, refusal)
 		return
@@ -114,8 +120,13 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 	}
 
 	bar.Describe("Restoring the databases")
-	run := &databaseRestores{clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes}
+	run := &databaseRestores{
+		clusterClient: clusterClient, plan: plan, skipPRWorkflow: args.SkipPRWorkflow, yes: args.Yes, carriesOn: carriesOn,
+	}
+	defer setInterruptNote("")
 	for i := range plan.Databases {
+		// Ctrl+C now leaves this database and the ones after it waiting for the rerun.
+		setInterruptNote(dontSyncNote(run.plan.Databases[i:]))
 		state, err := restoreDatabaseInPlace(ctx, clusterClient, run.plan.Databases[i])
 		if err != nil && state == databaseDeleting {
 			state, err = run.settleInPlace(ctx, i, err)
@@ -125,14 +136,28 @@ func restoreInPlace(ctx context.Context, args RecoverClusterArgs) {
 			return
 		}
 	}
+	setInterruptNote("")
 	plan = run.restored()
 	backupProblems := startBaseBackups(ctx, clusterClient, plan)
 
 	bar.Describe("Putting kubeaid-config back to normal")
 	err = commitToKubeAidConfigFn(ctx, args.SkipPRWorkflow, "back to normal after the recovery", run.finishInPlace())
 	if err != nil {
-		stop(ctx, "The databases are restored and their apps are Healthy, but kubeaid-config isn't back to normal: "+
-			err.Error()+". Run recover again: it carries on from here.")
+		back := "The databases are restored and their apps are Healthy"
+		if len(run.left) > 0 {
+			back = run.backSummary()
+			if len(plan.Databases) > 0 {
+				back += ". The restored ones' apps are Healthy"
+			}
+			back = strings.ToUpper(back[:1]) + back[1:]
+		}
+		report := back + ", but kubeaid-config isn't back to normal: " +
+			"the last commit failed: " + err.Error() + ".\n  Run `" + rerunCommand() + "` again: it carries on from here " +
+			"and makes that commit."
+		if apps := automaticSyncApps(plan); len(apps) > 0 {
+			report += " Until then, automatic sync of " + strings.Join(apps, " and ") + " stays off."
+		}
+		stop(ctx, report)
 		return
 	}
 	lock.release(ctx)
@@ -168,17 +193,26 @@ func clusterNotReachedReport(err error) string {
 	why := err.Error() + "."
 	fix := "connect to NetBird first if the cluster is only reachable over it, then run recover again."
 	if errors.Is(err, fs.ErrNotExist) {
-		why = "This machine has no kubeconfig for it: " + constants.OutputPathMainClusterKubeconfig + " doesn't exist."
+		why = "This machine has no kubeconfig for it: " + runningClusterKubeconfig() + " doesn't exist."
 		fix = "save its kubeconfig there, then run recover again."
 	}
 	return fmt.Sprintf("\"Databases only\" needs the running cluster, and %s can't be reached. Nothing was changed.\n  %s\n"+
 		"\n  If it's running: %s\n  If it's gone:    run recover again and pick \"The whole cluster\".", clusterName(), why, fix)
 }
 
+// runningClusterKubeconfig is the running cluster's kubeconfig. A local cluster is the k3d cluster
+// itself, so it has no main cluster kubeconfig of its own.
+func runningClusterKubeconfig() string {
+	if globals.CloudProviderName == constants.CloudProviderLocal {
+		return constants.OutputPathManagementClusterHostKubeconfig
+	}
+	return constants.OutputPathMainClusterKubeconfig
+}
+
 // connectToRunningCluster checks that the cluster answers, then connects to it and its ArgoCD. The
 // returned function closes the connection.
 func connectToRunningCluster(ctx context.Context) (client.Client, func(), error) {
-	kubeconfig := constants.OutputPathMainClusterKubeconfig
+	kubeconfig := runningClusterKubeconfig()
 	err := checkClusterReachableOnScreen(os.Stderr, func() error {
 		return kubernetes.CheckClusterReachable(ctx, kubeconfig, clusterReachableTimeout)
 	})
@@ -256,10 +290,10 @@ func unfinishedPlanIn(repo *goGit.Repository, file string, kind recoverKind) (*r
 }
 
 // planRestoreInPlace asks which databases to restore and to when, or whether to carry on with an
-// unfinished plan, and has the operator type the cluster's name. It returns a refusal when the run
-// must stop; this run has changed nothing by then.
+// unfinished plan, and has the operator type the cluster's name. carriesOn is set when it carries on
+// with that plan. It returns a refusal when the run must stop; this run has changed nothing by then.
 func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfinished *recoveryPlan, args RecoverClusterArgs,
-) (recoveryPlan, string) {
+) (plan recoveryPlan, carriesOn bool, refusal string) {
 	// The kind question has it already.
 	if args.Kind != "" {
 		fmt.Println(recoverHeading() + "\n")
@@ -267,24 +301,24 @@ func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfini
 
 	plan, carriesOn, err := pickRestoreInPlace(ctx, clusterClient, unfinished, args.SkipPRWorkflow)
 	if errors.Is(err, huh.ErrUserAborted) {
-		return recoveryPlan{}, cancelledInPlace(unfinished)
+		return recoveryPlan{}, false, cancelledInPlace(unfinished)
 	}
 	if err != nil {
-		return recoveryPlan{}, "Couldn't plan the restore: " + err.Error() + ". This run changed nothing."
+		return recoveryPlan{}, false, "Couldn't plan the restore: " + err.Error() + ". This run changed nothing." + unreachableNextStep(err)
 	}
 	if len(plan.Databases) == 0 {
 		failure.MarkNotAFailure()
-		return recoveryPlan{}, "No database was picked. Nothing was changed."
+		return recoveryPlan{}, false, "No database was picked. Nothing was changed."
 	}
 	if refusal := databaseRecoveryRefusal(plan); refusal != "" {
-		return recoveryPlan{}, refusal
+		return recoveryPlan{}, false, refusal
 	}
 	var picked []backedUpDatabase
 	for _, restore := range plan.Databases {
 		picked = append(picked, restore.database)
 	}
 	if refusal := valuesFilesRefusal(picked); refusal != "" {
-		return recoveryPlan{}, refusal
+		return recoveryPlan{}, false, refusal
 	}
 
 	// The box of a plan that's carried on with was shown before the question.
@@ -293,12 +327,12 @@ func planRestoreInPlace(ctx context.Context, clusterClient client.Client, unfini
 	}
 	err = askInPlaceConfirm(plan)
 	if errors.Is(err, huh.ErrUserAborted) {
-		return recoveryPlan{}, cancelledInPlace(unfinished)
+		return recoveryPlan{}, false, cancelledInPlace(unfinished)
 	}
 	if err != nil {
-		return recoveryPlan{}, "Couldn't ask to confirm the restore: " + err.Error() + ". This run changed nothing."
+		return recoveryPlan{}, false, "Couldn't ask to confirm the restore: " + err.Error() + ". This run changed nothing."
 	}
-	return plan, ""
+	return plan, carriesOn, ""
 }
 
 func cancelledInPlace(unfinished *recoveryPlan) string {
@@ -811,8 +845,8 @@ func restoreStoppedReport(failed databaseRestore, state databaseState, err error
 	for _, restore := range waiting {
 		fmt.Fprintf(report, "\n  The %s database hasn't been looked at in this run.", restore.Instance)
 	}
-	fmt.Fprintf(report, "\n  kubeaid-config still has the recovery settings. Fix the cause, then run `%s` again and pick "+
-		"\"Databases only\": it carries on from here, or lets you choose the restore points again.", rerunCommand())
+	fmt.Fprintf(report, "\n  kubeaid-config still has the recovery settings. Fix the cause, then run `%s` again: "+
+		"it carries on from here, or lets you choose the restore points again.", rerunCommand())
 
 	unsafe := waiting
 	if state == databaseUntouched {
@@ -822,6 +856,19 @@ func restoreStoppedReport(failed databaseRestore, state databaseState, err error
 		report.WriteString("\n  " + dontSyncNote(unsafe))
 	}
 	return report.String()
+}
+
+// interruptNoteText is what Ctrl+C adds to "run it again", while a restore in place is between its
+// first commit and the deletes.
+var interruptNoteText atomic.Pointer[string]
+
+func setInterruptNote(note string) { interruptNoteText.Store(&note) }
+
+func interruptNote() string {
+	if note := interruptNoteText.Load(); note != nil && *note != "" {
+		return " " + *note
+	}
+	return ""
 }
 
 // dontSyncNote warns about the window between commit 1 and the delete.

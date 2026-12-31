@@ -138,6 +138,12 @@ func TestInPlaceReport(t *testing.T) {
 		}
 	})
 
+	t.Run("a run that carried on", func(t *testing.T) {
+		_, run := reportedRun(t)
+		run.carriesOn = true
+		assert.Contains(t, rendered(t, inPlaceReport(run, nil, 4*time.Second)), "✓ Restored. Carrying on took 4s")
+	})
+
 	t.Run("a database that was left, and a backup that didn't start", func(t *testing.T) {
 		_, run := reportedRun(t)
 		leaveKeycloak(run)
@@ -175,4 +181,33 @@ func TestSavedReportHasNoPassword(t *testing.T) {
 	assert.Contains(t, got, "Read the password with:")
 	assert.NotContains(t, got, "s3cret")
 	assert.NotContains(t, got, "\x1b", "no colour codes")
+}
+
+// A run that carried on knows only its own time, so the title doesn't give it as the recovery's.
+func TestTookTitle(t *testing.T) {
+	assert.Equal(t, "acme is back, in 42s", tookTitle("acme is back", ", in ", 42*time.Second, false))
+	assert.Equal(t, "acme is back. Carrying on took 42s", tookTitle("acme is back", ", in ", 42*time.Second, true))
+}
+
+// After a rebuild's last commit fails, the report says what came back, and how to finish by hand:
+// with a database left, its plan stays for the restore in place.
+func TestNotBackToNormalReport(t *testing.T) {
+	useRecoveryConfig(t, constants.OldestDatabaseRecoveryKubeAidVersion)
+	lock := &recoveryLock{bucket: &lockBucket{}, bucketName: testBackupsBucket}
+	failed := errors.New("invalid pkt-len found")
+	keycloak := databaseRestore{Instance: "keycloak", Restore: restoreLatest}
+	crm := databaseRestore{Instance: "crm", Restore: restoreLatest}
+	wiki := databaseRestore{Instance: "wiki", Restore: restoreEmpty}
+
+	report := notBackToNormalReport(&databaseRestores{plan: recoveryPlan{Databases: []databaseRestore{keycloak}}}, lock, failed)
+	assert.Contains(t, report, "is back and its databases are restored, but kubeaid-config isn't back to normal")
+	assert.Contains(t, report, "remove recovery-plan.yaml and the global.postgresql.recover settings")
+	assert.Contains(t, report, "Then delete recovery.lock from demo-backups.")
+
+	run := &databaseRestores{plan: recoveryPlan{Databases: []databaseRestore{keycloak, crm, wiki}}, left: []databaseRestore{crm}}
+	report = notBackToNormalReport(run, &recoveryLock{}, failed)
+	assert.Contains(t, report, "is back (keycloak is restored, wiki started empty and crm isn't restored), but")
+	assert.Contains(t, report, "set kind to restore-in-place in recovery-plan.yaml and keep only crm in it, "+
+		"and remove the global.postgresql.recover settings of keycloak and wiki.")
+	assert.NotContains(t, report, "recovery.lock", "there's no lock to delete")
 }
