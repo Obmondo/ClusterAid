@@ -193,9 +193,10 @@ func hydrateKubePrometheusVersion(ctx context.Context) {
 
 	// Oldest first, so the newest is the last.
 	selected := compatibleKubePrometheusVersions[len(compatibleKubePrometheusVersions)-1]
-	config.ParsedGeneralConfig.KubePrometheus = &config.KubePrometheusConfig{
-		Version: selected,
+	if config.ParsedGeneralConfig.KubePrometheus == nil {
+		config.ParsedGeneralConfig.KubePrometheus = &config.KubePrometheusConfig{}
 	}
+	config.ParsedGeneralConfig.KubePrometheus.Version = selected
 
 	slog.InfoContext(ctx, "Auto-selected KubePrometheus version",
 		slog.String("k8s_version", k8sMajorMinorVersion),

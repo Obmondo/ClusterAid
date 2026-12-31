@@ -531,7 +531,7 @@ type (
 	// KubePrometheusConfig picks the kube-prometheus release (version), for example v0.19.0. It must
 	// support the cluster's Kubernetes version. Unset, clusteraid uses the newest one that does.
 	//
-	// grafanaURL is Grafana's root URL. It's only used when version is set too.
+	// grafanaURL is Grafana's root URL.
 	KubePrometheusConfig struct {
 		Version    string `yaml:"version"`
 		GrafanaURL string `yaml:"grafanaURL"`
